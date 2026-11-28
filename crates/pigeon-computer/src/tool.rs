@@ -413,6 +413,21 @@ impl Tool for ComputerTool {
             Ok(d) => d,
             Err(e) => return ToolOutput::error(e),
         };
+        // Tell the UIs before acting, so the banner shows while it happens.
+        if let Some(sv) = &ctx.services {
+            let state = if self.kind_for(&input) == ToolKind::Control {
+                "controlling"
+            } else {
+                "observing"
+            };
+            sv.emit(pigeon_core::AgentEvent::Computer(
+                pigeon_core::ComputerInfo {
+                    state: state.into(),
+                    backend: d.name(),
+                    action: self.describe(&input),
+                },
+            ));
+        }
         let r: Result<ToolOutput, String> = async {
             match a.as_str() {
                 "screenshot" => self.screenshot(&d, ctx).await,

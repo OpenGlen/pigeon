@@ -264,7 +264,17 @@ async fn permission_modes() {
     assert_eq!(errs, vec![false, true, true]);
     // The UIs hear what's going on.
     let (_, _, states) = run_mode_full(Mode::Bypass, PermissionReply::AllowOnce).await;
-    assert_eq!(states, vec!["observing", "controlling", "controlling"]);
+    assert_eq!(
+        states,
+        vec![
+            "observing",
+            "observing",
+            "controlling",
+            "controlling",
+            "controlling",
+            "controlling"
+        ]
+    );
     // bypass: nothing asks.
     let (asked, errs) = run_mode(Mode::Bypass, PermissionReply::AllowOnce).await;
     assert!(asked.is_empty());

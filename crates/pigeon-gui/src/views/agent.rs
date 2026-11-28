@@ -1212,6 +1212,19 @@ impl Render for AgentView {
                         .and_then(|s| s.to_str())
                         .unwrap_or("image")
                         .to_string();
+                    // Clipboard images are stored under a hash name.
+                    let hashed = p
+                        .parent()
+                        .and_then(|d| d.file_name())
+                        .is_some_and(|d| d == "images")
+                        && p.file_stem().and_then(|s| s.to_str()).is_some_and(|s| {
+                            s.len() == 32 && s.chars().all(|c| c.is_ascii_hexdigit())
+                        });
+                    let name = if hashed {
+                        "Pasted image".to_string()
+                    } else {
+                        name
+                    };
                     h_flex()
                         .gap(px(6.))
                         .items_center()
@@ -1253,16 +1266,14 @@ impl Render for AgentView {
                 let p: Vec<_> = paths.paths().to_vec();
                 this.attach_paths(&p, cx);
             }))
-            .capture_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, _, cx| {
-                let m = &ev.keystroke.modifiers;
-                if ev.keystroke.key == "v"
-                    && (m.control || m.platform)
-                    && !m.shift
-                    && this.paste_image(cx)
-                {
-                    cx.stop_propagation();
-                }
-            }))
+            // Ctrl/Cmd+V is the text box's Paste action: take images first, leave text to it.
+            .capture_action(
+                cx.listener(|this, _: &gpui_kit::base::input::Paste, _, cx| {
+                    if this.paste_image(cx) {
+                        cx.stop_propagation();
+                    }
+                }),
+            )
             .children(chips)
             .child(
                 div().p(px(6.)).child(

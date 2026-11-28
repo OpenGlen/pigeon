@@ -306,7 +306,45 @@ fn summarize_input(name: &str, input: &Value) -> String {
         "web_fetch" => s("url"),
         "web_search" => s("query"),
         "glob" | "grep" => s("pattern"),
-        _ => s("path"),
+        "computer" => {
+            let extra = match (&input["text"], input["coordinate"].as_array()) {
+                (Value::String(t), _) => format!(" {}", t.chars().take(40).collect::<String>()),
+                (_, Some(c)) if c.len() == 2 => format!(
+                    " {},{}",
+                    c[0].as_f64().unwrap_or(0.0) as i64,
+                    c[1].as_f64().unwrap_or(0.0) as i64
+                ),
+                _ => String::new(),
+            };
+            format!("{}{extra}", s("action"))
+        }
+        "debug" => format!(
+            "{} {}",
+            s("action"),
+            if s("program").is_empty() {
+                s("file")
+            } else {
+                s("program")
+            }
+        )
+        .trim()
+        .to_string(),
+        "lsp" => format!("{} {}", s("operation"), s("file")),
+        "process_output" | "process_stop" => s("id"),
+        _ => {
+            // Anything else: the first likely field, else the first string.
+            ["path", "file", "url", "query", "action", "name"]
+                .iter()
+                .map(|k| s(k))
+                .find(|v| !v.is_empty())
+                .or_else(|| {
+                    input
+                        .as_object()?
+                        .values()
+                        .find_map(|v| v.as_str().map(|x| x.chars().take(60).collect()))
+                })
+                .unwrap_or_default()
+        }
     }
 }
 
@@ -314,6 +352,33 @@ fn summarize_input(name: &str, input: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn history_summaries() {
+        assert_eq!(
+            summarize_input("computer", &json!({"action": "hold_key", "text": "shift"})),
+            "hold_key shift"
+        );
+        assert_eq!(
+            summarize_input(
+                "computer",
+                &json!({"action": "left_click", "coordinate": [10, 20]})
+            ),
+            "left_click 10,20"
+        );
+        assert_eq!(
+            summarize_input("debug", &json!({"action": "launch", "program": "app.py"})),
+            "launch app.py"
+        );
+        assert_eq!(
+            summarize_input("mcp__x__y", &json!({"selector": "#go"})),
+            "#go"
+        );
+        assert_eq!(
+            summarize_input("read_file", &json!({"path": "a.rs"})),
+            "a.rs"
+        );
+    }
 
     #[test]
     fn streams_text_and_tools() {

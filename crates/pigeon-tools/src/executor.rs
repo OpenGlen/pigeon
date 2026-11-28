@@ -11,7 +11,7 @@ use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-const CWD_MARKER: &str = "__PIGEON_CWD__";
+pub const CWD_MARKER: &str = "__PIGEON_CWD__";
 
 pub struct HostExecutor {
     shell: ShellKind,
@@ -229,10 +229,44 @@ impl Executor for HostExecutor {
     async fn exists(&self, path: &Path) -> bool {
         tokio::fs::metadata(path).await.is_ok()
     }
+
+    fn spawn_child(&self, command: &str, cwd: &Path) -> Result<tokio::process::Child> {
+        let mut cmd = self.command(command);
+        cmd.current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .env("PIGEON", "1")
+            .env("GIT_PAGER", "cat")
+            .env("PAGER", "cat")
+            // Output arrives as it happens, not when a pipe buffer fills.
+            .env("PYTHONUNBUFFERED", "1");
+        #[cfg(unix)]
+        cmd.process_group(0);
+        cmd.spawn()
+            .with_context(|| format!("starting {}", self.shell_name()))
+    }
+
+    fn kill_tree(&self, pid: u32) {
+        #[cfg(unix)]
+        unsafe {
+            // The child leads its own process group, so this reaches grandchildren too.
+            libc::kill(-(pid as i32), libc::SIGKILL);
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = std::process::Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &pid.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
 }
 
 /// Remove the cwd marker line from stderr and return the directory it names.
-fn split_marker(stderr: &str) -> (String, Option<PathBuf>) {
+pub fn split_marker(stderr: &str) -> (String, Option<PathBuf>) {
     let mut cwd = None;
     let mut kept = Vec::new();
     for line in stderr.split_inclusive('\n') {

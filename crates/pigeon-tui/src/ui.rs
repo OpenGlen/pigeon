@@ -209,6 +209,14 @@ fn status(f: &mut Frame, app: &App, r: Rect) {
         None => format!(" ctx {} ", human_tokens(app.ctx_tokens)),
     };
     spans.push(seg(ctx));
+    let bg = app.processes.iter().filter(|p| p.running).count();
+    if bg > 0 {
+        spans.push(sep.clone());
+        spans.push(Span::styled(
+            format!(" {bg} background · /tasks "),
+            Style::default().fg(t.accent).bg(bar_bg),
+        ));
+    }
     // MCP servers that aren't ready yet (or failed).
     if let Some(h) = &app.mcp {
         let st = h.statuses();
@@ -1012,6 +1020,29 @@ fn viewer(f: &mut Frame, app: &mut App, r: Rect) {
                     false,
                 ),
             },
+            Tab::Processes => {
+                let text = app.processes_text();
+                let running = app.processes.iter().filter(|p| p.running).count();
+                let lines: Vec<Line> = text
+                    .lines()
+                    .map(|l| {
+                        let style = if l.starts_with("bg_") {
+                            Style::default().fg(t.fg).add_modifier(Modifier::BOLD)
+                        } else if l.starts_with("──") {
+                            Style::default().fg(t.accent)
+                        } else {
+                            Style::default().fg(t.dim)
+                        };
+                        Line::from(Span::styled(clip(l, w.saturating_sub(2)), style))
+                    })
+                    .collect();
+                (
+                    format!("{running} running · /tasks stop ID"),
+                    Style::default().fg(t.accent),
+                    lines,
+                    false,
+                )
+            }
             Tab::Plan => {
                 let lines: Vec<Line> = if app.todos.is_empty() {
                     vec![Line::from(Span::styled(

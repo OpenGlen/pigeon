@@ -24,6 +24,7 @@ grep-regex.workspace = true
 grep-matcher.workspace = true
 htmd.workspace = true
 futures.workspace = true
+regex = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -31,3 +32,6 @@ libc = "0.2"
 [dev-dependencies]
 tempfile.workspace = true
 wiremock.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"

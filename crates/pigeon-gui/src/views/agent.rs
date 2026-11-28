@@ -26,6 +26,7 @@ enum Tab {
     Output,
     File,
     Plan,
+    Processes,
 }
 
 pub struct AgentView {
@@ -37,6 +38,7 @@ pub struct AgentView {
     selected: Option<String>,
     last_len: usize,
     question: Option<Entity<crate::views::question::QuestionCard>>,
+    selected_process: Option<String>,
 }
 
 impl AgentView {
@@ -84,6 +86,7 @@ impl AgentView {
             selected: None,
             last_len: 0,
             question: None,
+            selected_process: None,
         }
     }
 
@@ -280,6 +283,7 @@ impl AgentView {
             (Tab::Output, "Output"),
             (Tab::File, "File"),
             (Tab::Plan, "Plan"),
+            (Tab::Processes, "Processes"),
         ];
         let tab_bar = h_flex()
             .gap(px(2.))
@@ -310,6 +314,119 @@ impl AgentView {
             .unwrap_or_default();
         // What to show: a pending approval's preview first, then the selected or latest step.
         let (head, body): (String, AnyElement) = match self.tab {
+            Tab::Processes => {
+                let procs = store
+                    .agent(&self.id)
+                    .map(|a| a.processes.clone())
+                    .unwrap_or_default();
+                if procs.is_empty() {
+                    (
+                        "no background commands".into(),
+                        muted(
+                            "Dev servers, watchers and long builds the agent starts in the background show up here.",
+                        ),
+                    )
+                } else {
+                    let running = procs.iter().filter(|p| p.running).count();
+                    let sel = self
+                        .selected_process
+                        .clone()
+                        .filter(|s| procs.iter().any(|p| &p.id == s))
+                        .unwrap_or_else(|| procs.last().unwrap().id.clone());
+                    let tail = store
+                        .process_tails
+                        .get(&(self.id.clone(), sel.clone()))
+                        .cloned();
+                    let mut col = v_flex().gap(px(6.)).p(px(12.));
+                    for p in &procs {
+                        let (id, aid) = (p.id.clone(), self.id.clone());
+                        let state = if p.running {
+                            Status::Running
+                        } else if p.killed || p.exit_code != Some(0) {
+                            Status::Stopped
+                        } else {
+                            Status::Done
+                        };
+                        let mut row = h_flex()
+                            .id(SharedString::from(format!("proc-{}", p.id)))
+                            .gap(px(8.))
+                            .px(px(8.))
+                            .py(px(4.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .bg(if p.id == sel { t.s4 } else { t.s1 })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.selected_process = Some(id.clone());
+                                let (a, i) = (aid.clone(), id.clone());
+                                this.store
+                                    .update(cx, |s, cx| s.fetch_process_output(&a, &i, cx));
+                            }))
+                            .child(ui::dot(state))
+                            .child(
+                                div()
+                                    .font_family(MONO_FONT)
+                                    .text_size(px(12.))
+                                    .child(p.id.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .font_family(MONO_FONT)
+                                    .text_size(px(12.))
+                                    .text_color(t.muted)
+                                    .child(p.command.lines().next().unwrap_or("").to_string()),
+                            );
+                        if p.running {
+                            let (pid, aid) = (p.id.clone(), self.id.clone());
+                            row = row.child(
+                                Button::new(SharedString::from(format!("stop-{}", p.id)))
+                                    .ghost()
+                                    .label("Stop")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let (a, i) = (aid.clone(), pid.clone());
+                                        this.store.update(cx, |s, cx| s.stop_process(&a, &i, cx));
+                                    })),
+                            );
+                        }
+                        col = col.child(row);
+                    }
+                    let (a, i) = (self.id.clone(), sel.clone());
+                    col = col.child(
+                        h_flex()
+                            .gap(px(8.))
+                            .pt(px(6.))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(t.dim)
+                                    .child(format!("{sel} output")),
+                            )
+                            .child(
+                                Button::new("proc-refresh")
+                                    .ghost()
+                                    .label("Refresh")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let (a, i) = (a.clone(), i.clone());
+                                        this.store
+                                            .update(cx, |s, cx| s.fetch_process_output(&a, &i, cx));
+                                    })),
+                            ),
+                    );
+                    col = col.child(ui::code_block(
+                        &tail
+                            .map(|t| {
+                                let lines: Vec<&str> = t.lines().collect();
+                                lines[lines.len().saturating_sub(60)..].join("\n")
+                            })
+                            .unwrap_or_else(|| "Press Refresh to load the output.".into()),
+                    ));
+                    (format!("{running} running"), col.into_any_element())
+                }
+            }
             Tab::Plan => {
                 let (done, total, _) = pigeon_core::todo_progress(&todos);
                 if total == 0 {

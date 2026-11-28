@@ -170,6 +170,10 @@ pub async fn run(init: TuiInit) -> Result<()> {
     let attached = app.remote.as_ref().map(|r| r.id());
     if attached.is_none() {
         app.interrupt();
+        // Background commands stop with the TUI.
+        if let Ok(a) = app.agent.try_lock() {
+            a.ctx.processes.stop_all();
+        }
     }
     app.editor.save_draft();
     restore(enhanced);

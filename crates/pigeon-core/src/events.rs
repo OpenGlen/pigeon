@@ -251,6 +251,8 @@ pub enum AgentEvent {
         id: String,
         answer: String,
     },
+    /// A background process started or ended.
+    Process(crate::process::ProcessInfo),
     /// Something a sub-agent did, for the `task` call `call_id`.
     /// (Its permission prompts and questions are sent unwrapped.)
     SubAgent {
@@ -329,6 +331,7 @@ impl AgentEvent {
                 "type":"turn_finished","stop":stop.label(),"ms":duration_ms}),
             AgentEvent::Error(e) => json!({"type":"error","message":e}),
             AgentEvent::Todos(t) => json!({"type":"todos","todos":t}),
+            AgentEvent::Process(p) => json!({"type":"process","process":p}),
             AgentEvent::Question(q) => json!({"type":"question","question":q.question}),
             AgentEvent::QuestionAnswered { id, answer } => {
                 json!({"type":"question_answered","id":id,"answer":answer})
@@ -396,6 +399,9 @@ impl AgentEvent {
             "warning" => AgentEvent::Warning(s("message")),
             "error" => AgentEvent::Error(s("message")),
             "todos" => AgentEvent::Todos(serde_json::from_value(v.get("todos")?.clone()).ok()?),
+            "process" => {
+                AgentEvent::Process(serde_json::from_value(v.get("process")?.clone()).ok()?)
+            }
             "question_answered" => AgentEvent::QuestionAnswered {
                 id: s("id"),
                 answer: s("answer"),
@@ -431,6 +437,7 @@ impl AgentEvent {
             AgentEvent::TurnFinished { .. } => "TurnFinished",
             AgentEvent::Error(_) => "Error",
             AgentEvent::Todos(_) => "Todos",
+            AgentEvent::Process(_) => "Process",
             AgentEvent::Question(_) => "Question",
             AgentEvent::QuestionAnswered { .. } => "QuestionAnswered",
             AgentEvent::SubAgent { .. } => "SubAgent",
@@ -501,6 +508,16 @@ mod json_tests {
                     input: json!({"pattern":"foo"}),
                 }),
             },
+            AgentEvent::Process(crate::process::ProcessInfo {
+                id: "bg_1".into(),
+                command: "npm run dev".into(),
+                running: true,
+                exit_code: None,
+                killed: false,
+                background: true,
+                log: "/tmp/bg_1.log".into(),
+                seconds: 3,
+            }),
             AgentEvent::Todos(vec![crate::services::Todo {
                 content: "a".into(),
                 status: crate::services::TodoStatus::InProgress,

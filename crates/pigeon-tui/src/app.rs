@@ -65,15 +65,17 @@ pub enum Tab {
     Diff,
     Output,
     Plan,
+    Processes,
     Context,
     Events,
 }
 
-pub const TABS: [Tab; 6] = [
+pub const TABS: [Tab; 7] = [
     Tab::File,
     Tab::Diff,
     Tab::Output,
     Tab::Plan,
+    Tab::Processes,
     Tab::Context,
     Tab::Events,
 ];
@@ -85,6 +87,7 @@ impl Tab {
             Tab::Diff => "Diff",
             Tab::Output => "Output",
             Tab::Plan => "Plan",
+            Tab::Processes => "Processes",
             Tab::Context => "Context",
             Tab::Events => "Events",
         }
@@ -200,6 +203,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "/mcp",
         "MCP servers: status; /mcp retry NAME, /mcp login NAME",
     ),
+    ("/tasks", "background commands; /tasks stop ID"),
     ("/help", "keys and commands"),
     ("/exit", "quit"),
 ];
@@ -283,6 +287,10 @@ pub struct App {
     pub skills: Vec<pigeon_core::skills::SkillEntry>,
     /// This agent's MCP servers (local mode).
     pub mcp: Option<pigeon_mcp::McpHub>,
+    /// Background commands (from events; works in attach mode too).
+    pub processes: Vec<pigeon_core::process::ProcessInfo>,
+    /// The agent's process table (local mode), for live output.
+    pub process_table: Option<Arc<pigeon_core::process::ProcessTable>>,
 }
 
 pub fn plan_text(todos: &[pigeon_core::Todo]) -> String {
@@ -387,6 +395,7 @@ impl App {
         let model_label = agent.config.model_label.clone();
         let model_id = agent.config.model.clone();
         let session_id = agent.session_id().unwrap_or("").to_string();
+        let process_table = Some(agent.ctx.processes.clone());
         let todos = agent
             .session_path()
             .map(session::load_todos)
@@ -468,6 +477,8 @@ impl App {
             question: None,
             skills: Vec::new(),
             mcp: None,
+            processes: Vec::new(),
+            process_table,
         };
         app.skills =
             pigeon_config::skills::discover(&app.dirs, &app.cwd, &app.runtime.cfg.skills.disabled);
@@ -927,6 +938,10 @@ impl App {
                 event,
                 ..
             } => self.on_sub_agent(&call_id, &agent, *event),
+            AgentEvent::Process(p) => match self.processes.iter_mut().find(|x| x.id == p.id) {
+                Some(x) => *x = p,
+                None => self.processes.push(p),
+            },
             AgentEvent::Todos(t) => {
                 // Show the Plan tab when a list first appears.
                 if self.todos.is_empty() && !t.is_empty() && self.viewer.follow {
@@ -1254,6 +1269,7 @@ impl App {
             }
             "/clear" => self.clear(),
             "/mcp" => self.mcp_command(arg),
+            "/tasks" => self.tasks_command(arg),
             "/context" => {
                 self.viewer.tab = Tab::Context;
                 self.show_viewer = true;
@@ -1574,6 +1590,7 @@ impl App {
                     .join("\n"),
             ),
             Tab::Plan => Some(plan_text(&self.todos)),
+            Tab::Processes => Some(self.processes_text()),
             Tab::Context => None,
         }
     }
@@ -2085,6 +2102,66 @@ impl App {
             }
         }
         out
+    }
+
+    /// The Processes tab: each background command, with the tail of the newest one's output.
+    pub fn processes_text(&self) -> String {
+        if self.processes.is_empty() {
+            return "Long-running commands the agent starts in the background (dev servers, watchers, builds) show up here.".into();
+        }
+        let mut out = String::new();
+        for p in &self.processes {
+            let state = if p.running {
+                "running".to_string()
+            } else if p.killed {
+                "stopped".into()
+            } else {
+                format!(
+                    "exit {}",
+                    p.exit_code
+                        .map(|c| c.to_string())
+                        .unwrap_or_else(|| "?".into())
+                )
+            };
+            out.push_str(&format!(
+                "{}  {}  {}\n",
+                p.id,
+                state,
+                p.command.lines().next().unwrap_or("")
+            ));
+        }
+        if let Some(last) = self.processes.last()
+            && let Some(p) = self.process_table.as_ref().and_then(|t| t.get(&last.id))
+        {
+            out.push_str(&format!(
+                "\n── {} output ──\n{}",
+                last.id,
+                strip_ansi(&p.tail(6000))
+            ));
+        }
+        out
+    }
+
+    fn tasks_command(&mut self, arg: &str) {
+        if let Some(id) = arg
+            .strip_prefix("stop")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            match &self.process_table {
+                Some(t) if t.stop(id) => self.toast(format!("Stopped {id}.")),
+                Some(_) => self.toast(format!("No process {id}.")),
+                None => self.toast(
+                    "Background commands of attached agents are stopped from the desktop app.",
+                ),
+            }
+            return;
+        }
+        self.viewer.tab = Tab::Processes;
+        self.show_viewer = true;
+        if self.processes.is_empty() {
+            self.toast("No background commands.");
+        }
     }
 
     fn mcp_command(&mut self, arg: &str) {

@@ -54,6 +54,8 @@ pub mod methods {
     pub const MCP_LOGOUT: &str = "mcp.logout";
     pub const MCP_LOG: &str = "mcp.log";
     pub const MCP_PRESETS: &str = "mcp.presets";
+    pub const PROCESSES_OUTPUT: &str = "processes.output";
+    pub const PROCESSES_STOP: &str = "processes.stop";
 }
 
 /// Event kinds carried in [`EventEnvelope::kind`].
@@ -244,6 +246,15 @@ pub struct AgentInfo {
     /// The agent's MCP servers.
     #[serde(default)]
     pub mcp: Vec<McpState>,
+    /// Background commands it started.
+    #[serde(default)]
+    pub processes: Vec<pigeon_core::process::ProcessInfo>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProcessRef {
+    pub agent_id: String,
+    pub process_id: String,
 }
 
 /// One MCP server of one agent.

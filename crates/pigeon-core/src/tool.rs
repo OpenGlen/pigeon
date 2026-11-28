@@ -113,6 +113,13 @@ pub trait Executor: Send + Sync {
     async fn read(&self, path: &Path) -> std::io::Result<Vec<u8>>;
     async fn write(&self, path: &Path, data: &[u8]) -> std::io::Result<()>;
     async fn exists(&self, path: &Path) -> bool;
+    /// Start a command without waiting (stdin closed, stdout/stderr piped,
+    /// in its own process group where the platform allows).
+    fn spawn_child(&self, _command: &str, _cwd: &Path) -> anyhow::Result<tokio::process::Child> {
+        anyhow::bail!("this executor can't start background processes")
+    }
+    /// Kill a process and everything it started.
+    fn kill_tree(&self, _pid: u32) {}
 }
 
 /// Shared state tools can use.
@@ -140,6 +147,8 @@ pub struct ToolCtx {
     /// Folders outside the project that read-only tools may use without asking
     /// (e.g. skill folders).
     pub read_roots: Arc<Vec<PathBuf>>,
+    /// Commands this agent started (shared with its sub-agents).
+    pub processes: Arc<crate::process::ProcessTable>,
 }
 
 impl ToolCtx {
@@ -156,6 +165,9 @@ impl ToolCtx {
             settings: Arc::new(BTreeMap::new()),
             services: None,
             read_roots: Arc::new(Vec::new()),
+            processes: Arc::new(crate::process::ProcessTable::new(
+                std::env::temp_dir().join(format!("pigeon-processes-{}", std::process::id())),
+            )),
         }
     }
 

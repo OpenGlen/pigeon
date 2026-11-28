@@ -97,6 +97,14 @@ async fn start() -> Env {
                 ]),
                 MockProvider::text("used mcp"),
             ])),
+            "mock:bg" => Arc::new(MockProvider::new(vec![
+                MockProvider::tool_call(
+                    "b1",
+                    "shell",
+                    json!({"command": "echo server-ready; sleep 60 & echo $! > child.pid; wait", "run_in_background": true}),
+                ),
+                MockProvider::text("started"),
+            ])),
             other => panic!("unexpected model {other}"),
         }
     });
@@ -916,5 +924,78 @@ async fn mcp_servers_through_the_service() {
         .await
         .unwrap();
     assert!(list.is_empty());
+    env.daemon.0.shutdown.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn background_commands_stop_with_the_agent() {
+    let env = start().await;
+    let client = Client::connect(&env.endpoint).await.unwrap();
+    let mut events = client.subscribe(Subscribe::default()).await.unwrap();
+    let a: AgentInfo = client
+        .call(
+            methods::AGENTS_CREATE,
+            CreateAgent {
+                project: env.project.display().to_string(),
+                prompt: Some("start it".into()),
+                model: Some("mock:bg".into()),
+                mode: None,
+                title: None,
+            },
+        )
+        .await
+        .unwrap();
+    let e = next_matching(&mut events, |e| e.kind == kinds::APPROVAL_ADDED).await;
+    let ap: ApprovalInfo = serde_json::from_value(e.data).unwrap();
+    let _: Value = client
+        .call(
+            methods::APPROVALS_ANSWER,
+            AnswerApproval {
+                approval_id: ap.id,
+                answer: Answer::AllowOnce,
+                note: None,
+            },
+        )
+        .await
+        .unwrap();
+    next_matching(&mut events, |e| is_status(e, &a.id, AgentStatus::Done)).await;
+    let pidfile = env.project.join("child.pid");
+    let mut pid = None;
+    for _ in 0..100 {
+        if let Some(p) = std::fs::read_to_string(&pidfile)
+            .ok()
+            .and_then(|s| s.trim().parse::<i32>().ok())
+        {
+            pid = Some(p);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let pid = pid.expect("background command ran");
+    let list: Vec<AgentInfo> = client.call(methods::AGENTS_LIST, json!({})).await.unwrap();
+    let info = list.iter().find(|x| x.id == a.id).unwrap();
+    assert_eq!(info.processes.len(), 1);
+    assert!(info.processes[0].running && info.processes[0].background);
+    let out: Value = client
+        .call(
+            methods::PROCESSES_OUTPUT,
+            json!({"agent_id": a.id, "process_id": "bg_1"}),
+        )
+        .await
+        .unwrap();
+    assert!(out["output"].as_str().unwrap().contains("server-ready"));
+    let _: Value = client
+        .call(methods::AGENTS_ARCHIVE, json!({"agent_id": a.id}))
+        .await
+        .unwrap();
+    let mut gone = false;
+    for _ in 0..100 {
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(gone, "archiving the agent stops its background commands");
     env.daemon.0.shutdown.cancel();
 }

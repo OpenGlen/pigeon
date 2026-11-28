@@ -6369,6 +6369,7 @@ dependencies = [
  "ignore",
  "libc",
  "pigeon-core",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

@@ -47,6 +47,8 @@ pub struct Store {
     pub mcp_reports: HashMap<String, pigeon_protocol::McpTestReport>,
     pub mcp_testing: std::collections::HashSet<String>,
     pub mcp_logs: HashMap<String, String>,
+    /// (agent id, process id) -> recent output
+    pub process_tails: HashMap<(String, String), String>,
     pub subagents: Vec<pigeon_core::skills::SubAgentDef>,
     pub timelines: HashMap<String, Timeline>,
     pub summary: LedgerSummary,
@@ -77,6 +79,7 @@ impl Store {
             mcp_reports: HashMap::new(),
             mcp_testing: Default::default(),
             mcp_logs: HashMap::new(),
+            process_tails: HashMap::new(),
             subagents: Vec::new(),
             timelines: HashMap::new(),
             summary: LedgerSummary::default(),
@@ -632,6 +635,39 @@ impl Store {
             move |s, _: Value, cx| {
                 s.approvals.retain(|a| a.id != id);
                 cx.notify();
+            },
+        );
+    }
+
+    // ------------------------------------------------------------ background commands
+
+    pub fn fetch_process_output(
+        &mut self,
+        agent_id: &str,
+        process_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (agent_id.to_string(), process_id.to_string());
+        self.call(
+            methods::PROCESSES_OUTPUT,
+            json!({"agent_id": agent_id, "process_id": process_id}),
+            cx,
+            move |s, v: Value, cx| {
+                s.process_tails
+                    .insert(key, v["output"].as_str().unwrap_or("").to_string());
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn stop_process(&mut self, agent_id: &str, process_id: &str, cx: &mut Context<Self>) {
+        let p = process_id.to_string();
+        self.call(
+            methods::PROCESSES_STOP,
+            json!({"agent_id": agent_id, "process_id": process_id}),
+            cx,
+            move |s, _: Value, cx| {
+                s.toast(format!("Stopped {p}."), cx);
             },
         );
     }

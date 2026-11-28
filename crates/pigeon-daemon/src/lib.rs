@@ -72,6 +72,8 @@ struct AgentSlot {
     sub_cost: f64,
     /// This agent's MCP servers.
     mcp: Option<pigeon_mcp::McpHub>,
+    /// Commands it started (stopped with it).
+    processes: Arc<pigeon_core::process::ProcessTable>,
 }
 
 /// Protocol form of a hub status.
@@ -559,6 +561,28 @@ impl Daemon {
         rules::set_setting(&self.0.opts.dirs.config_file(), path, val)
     }
 
+    // ------------------------------------------------------------ background commands
+
+    fn process(&self, agent_id: &str, process_id: &str) -> Result<Arc<pigeon_core::process::Proc>> {
+        let agents = self.0.agents.lock().unwrap();
+        let slot = agents
+            .get(agent_id)
+            .ok_or_else(|| anyhow!("no agent with id {agent_id}"))?;
+        slot.processes
+            .get(process_id)
+            .ok_or_else(|| anyhow!("no process {process_id}"))
+    }
+
+    /// The end of a background command's output (doesn't count as read for the agent).
+    pub fn process_output(&self, agent_id: &str, process_id: &str) -> Result<String> {
+        Ok(self.process(agent_id, process_id)?.tail(20_000))
+    }
+
+    pub fn process_stop(&self, agent_id: &str, process_id: &str) -> Result<()> {
+        self.process(agent_id, process_id)?.stop();
+        Ok(())
+    }
+
     // ------------------------------------------------------------ MCP servers
 
     fn mcp_cwd(project: Option<&str>) -> Result<PathBuf> {
@@ -937,6 +961,10 @@ impl Daemon {
         let id = short_id();
         let executor = Arc::new(pigeon_tools::HostExecutor::new());
         let mut ctx = ToolCtx::new(project.clone(), executor.clone());
+        ctx.processes = Arc::new(pigeon_core::process::ProcessTable::new(
+            self.0.opts.dirs.state.join("processes").join(&id),
+        ));
+        let processes = ctx.processes.clone();
         ctx.file_guard = self.0.file_guard.clone();
         ctx.agent_id = id.clone();
         let mut settings = BTreeMap::new();
@@ -1066,6 +1094,7 @@ impl Daemon {
                 .as_ref()
                 .map(|h| h.statuses().iter().map(mcp_state).collect())
                 .unwrap_or_default(),
+            processes: Vec::new(),
         };
         let mut info = info;
         info.cost = pigeon_config::pricing::cost(&info.model, &info.usage);
@@ -1084,6 +1113,7 @@ impl Daemon {
                 calls: HashMap::new(),
                 sub_cost: 0.0,
                 mcp,
+                processes,
             },
         );
         self.spawn_forwarder(id.clone(), rx);
@@ -1297,6 +1327,13 @@ impl Daemon {
                     slot.info.todos = t.clone();
                     changed = true;
                 }
+                AgentEvent::Process(p) => {
+                    match slot.info.processes.iter_mut().find(|x| x.id == p.id) {
+                        Some(x) => *x = p.clone(),
+                        None => slot.info.processes.push(p.clone()),
+                    }
+                    changed = true;
+                }
                 AgentEvent::Usage(u) => {
                     slot.info.usage.add(u);
                     if u.input > 0 || u.cache_read > 0 {
@@ -1445,6 +1482,7 @@ impl Daemon {
         if let Some(c) = &slot.cancel {
             c.cancel();
         }
+        slot.processes.stop_all();
         Ok(())
     }
 

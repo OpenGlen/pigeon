@@ -4,6 +4,7 @@ pub mod ask;
 pub mod edit;
 pub mod executor;
 pub mod fs;
+pub mod processes;
 pub mod search;
 pub mod shell;
 pub mod skill;
@@ -27,6 +28,9 @@ pub fn default_tools(http: reqwest::Client) -> ToolRegistry {
     r.register(Arc::new(search::Glob));
     r.register(Arc::new(search::Grep));
     r.register(Arc::new(shell::Shell));
+    r.register(Arc::new(processes::ProcessOutput));
+    r.register(Arc::new(processes::ProcessStop));
+    r.register(Arc::new(processes::ProcessList));
     r.register(Arc::new(web::WebFetch::new(http.clone())));
     r.register(Arc::new(web::WebSearch::new(http)));
     r.register(Arc::new(todo::TodoWrite));

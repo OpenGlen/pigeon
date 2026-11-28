@@ -7,6 +7,7 @@ pub mod agent;
 pub mod events;
 pub mod message;
 pub mod permission;
+pub mod process;
 pub mod prompt;
 pub mod provider;
 pub mod services;

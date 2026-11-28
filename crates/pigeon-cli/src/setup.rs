@@ -150,6 +150,11 @@ pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> 
 
     let executor = Arc::new(HostExecutor::new());
     let mut ctx = ToolCtx::new(cwd.clone(), executor.clone());
+    ctx.processes = Arc::new(pigeon_core::process::ProcessTable::new(
+        dirs.state
+            .join("processes")
+            .join(format!("tui-{}", std::process::id())),
+    ));
     let mut settings = BTreeMap::new();
     if let Some(u) = &cfg.web_search.searxng_url {
         settings.insert("searxng_url".to_string(), u.clone());

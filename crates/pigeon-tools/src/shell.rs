@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use pigeon_core::{ExecSpec, Preview, Tool, ToolCtx, ToolKind, ToolOutput, ToolSpec};
+use pigeon_core::{Preview, Tool, ToolCtx, ToolKind, ToolOutput, ToolSpec};
 use serde_json::{Value, json};
 
 use crate::util::{opt_u64, str_arg};
@@ -23,7 +23,9 @@ impl Tool for Shell {
             name: "shell".into(),
             description: format!(
                 "Run a command in {shell} and return its output and exit code. The working directory persists between calls. \
-                 Commands must not wait for input; use non-interactive flags. Default timeout {DEFAULT_TIMEOUT} s, maximum {MAX_TIMEOUT} s. \
+                 Commands must not wait for input; use non-interactive flags. Default timeout {DEFAULT_TIMEOUT} s, maximum {MAX_TIMEOUT} s; \
+                 a command still running at its timeout keeps running in the background. For servers, watchers and long builds set \
+                 run_in_background: you get an id at once; read new output with process_output and stop it with process_stop. \
                  Use read_file, edit_file, glob and grep instead of cat, sed, find and grep."
             ),
             schema: json!({
@@ -31,6 +33,7 @@ impl Tool for Shell {
                 "properties": {
                     "command": {"type": "string"},
                     "timeout_secs": {"type": "integer", "description": "Timeout in seconds (max 600)"},
+                    "run_in_background": {"type": "boolean", "description": "Start it and return at once (servers, watchers, long builds)"},
                     "description": {"type": "string", "description": "A few words on why you are running this"}
                 },
                 "required": ["command"],
@@ -79,48 +82,76 @@ impl Tool for Shell {
         } else {
             ctx.project_root.clone()
         };
-        let spec = ExecSpec {
-            command,
-            cwd: cwd.clone(),
-            timeout: Duration::from_secs(timeout),
-            on_output: ctx.output.clone(),
-        };
-        let out = match ctx.executor.run(spec, ctx.cancel.clone()).await {
-            Ok(o) => o,
+        let background = input
+            .get("run_in_background")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let proc = match ctx.processes.start(
+            &ctx.executor,
+            &command,
+            &cwd,
+            background,
+            ctx.output.clone(),
+            Some(crate::executor::CWD_MARKER),
+        ) {
+            Ok(p) => p,
             Err(e) => return ToolOutput::error(format!("could not run the command: {e:#}")),
         };
-        if let Some(c) = &out.final_cwd
+        if background {
+            return ToolOutput::ok(format!(
+                "Started in the background as {id}. Output is written to {log}.\nRead new output with process_output {{\"id\": \"{id}\"}}; stop it with process_stop.",
+                id = proc.id,
+                log = proc.log.display()
+            ))
+            .with_summary(format!("background {}", proc.id));
+        }
+        let outcome = proc.wait(Duration::from_secs(timeout), &ctx.cancel).await;
+        let (stdout, stderr_raw) = proc.streams();
+        let (stderr, final_cwd) = crate::executor::split_marker(&stderr_raw);
+        if let Some(c) = &final_cwd
             && c.is_dir()
         {
             *ctx.cwd.lock().unwrap() = c.clone();
         }
         let mut s = String::new();
-        if !out.stdout.trim().is_empty() {
-            s.push_str(out.stdout.trim_end());
+        if !stdout.trim().is_empty() {
+            s.push_str(stdout.trim_end());
             s.push('\n');
         }
-        if !out.stderr.trim().is_empty() {
+        if !stderr.trim().is_empty() {
             if !s.is_empty() {
                 s.push_str("\n[stderr]\n");
             }
-            s.push_str(out.stderr.trim_end());
+            s.push_str(stderr.trim_end());
             s.push('\n');
         }
         if s.is_empty() {
             s.push_str("(no output)\n");
         }
-        let (is_error, summary) = if out.cancelled {
-            s.push_str("\n[cancelled by the user]");
-            (true, "cancelled".to_string())
-        } else if out.timed_out {
-            s.push_str(&format!("\n[timed out after {timeout} s and was stopped]"));
-            (true, format!("timed out after {timeout} s"))
-        } else {
-            let code = out.exit_code.unwrap_or(-1);
-            s.push_str(&format!("\n[exit code {code}]"));
-            (code != 0, format!("exit {code}"))
+        let (is_error, summary) = match outcome {
+            pigeon_core::process::Wait::Cancelled => {
+                proc.stop();
+                ctx.processes.forget(&proc.id);
+                s.push_str("\n[cancelled by the user]");
+                (true, "cancelled".to_string())
+            }
+            pigeon_core::process::Wait::TimedOut => {
+                // Like a background process from now on.
+                ctx.processes.move_to_background(&proc);
+                s.push_str(&format!(
+                    "\n[still running after {timeout} s; it continues in the background as {id}. Read more with process_output {{\"id\": \"{id}\"}}, or stop it with process_stop]",
+                    id = proc.id
+                ));
+                (false, format!("background {} after {timeout} s", proc.id))
+            }
+            pigeon_core::process::Wait::Exited(code) => {
+                ctx.processes.forget(&proc.id);
+                let code = code.unwrap_or(-1);
+                s.push_str(&format!("\n[exit code {code}]"));
+                (code != 0, format!("exit {code}"))
+            }
         };
-        if let Some(c) = &out.final_cwd
+        if let Some(c) = &final_cwd
             && *c != cwd
         {
             s.push_str(&format!("\n[working directory is now {}]", c.display()));

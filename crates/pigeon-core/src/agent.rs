@@ -95,6 +95,7 @@ impl Agent {
         config: AgentConfig,
         events: mpsc::UnboundedSender<AgentEvent>,
     ) -> Self {
+        ctx.processes.set_events(events.clone());
         Self {
             provider,
             tools,

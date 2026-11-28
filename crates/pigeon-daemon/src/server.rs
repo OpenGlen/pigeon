@@ -115,6 +115,16 @@ async fn dispatch(
                 json!({"log": pigeon_mcp::log_tail(&d.0.opts.dirs, &p.name, p.lines.unwrap_or(60))})
             }
             methods::MCP_PRESETS => serde_json::to_value(d.mcp_presets()).unwrap(),
+            methods::PROCESSES_OUTPUT => {
+                let p: pigeon_protocol::ProcessRef = params(req.params)?;
+                to(d.process_output(&p.agent_id, &p.process_id)
+                    .map(|t| json!({"output": t})))?
+            }
+            methods::PROCESSES_STOP => {
+                let p: pigeon_protocol::ProcessRef = params(req.params)?;
+                to(d.process_stop(&p.agent_id, &p.process_id)
+                    .map(|_| json!({"ok": true})))?
+            }
             methods::SKILLS_LIST => {
                 let p: ProjectRef = params(req.params)?;
                 to(d.skills(p.project.as_deref())

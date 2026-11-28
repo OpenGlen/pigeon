@@ -585,7 +585,7 @@ impl Render for McpView {
                     .child(Button::new("mcp-add").primary().label("Add server").on_click(cx.listener(|this, _, window, cx| this.open_form(None, window, cx)))),
             )
             .child(div().text_size(px(12.5)).text_color(t.muted).child(
-                "Tools from other programs and services. Each agent starts its own servers. Tools marked read-only by the server run without asking; others ask first.",
+                "Tools from other programs and services. Each session starts its own servers. Tools marked read-only by the server run without asking; others ask first.",
             ))
             .child(chips)
             .child(preset_row);

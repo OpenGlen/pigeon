@@ -30,7 +30,10 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
 #[derive(Clone, Debug)]
 pub enum Action {
     Go(crate::views::shell::Route),
+    /// A new session in the current project.
     NewAgent,
+    /// Pick a folder and start a session there.
+    OpenFolder,
     StopAgent,
     OpenAgent(String),
     Replay(String),

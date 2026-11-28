@@ -106,17 +106,94 @@ fn snapshot_agent_images_and_banner() {
 
 #[test]
 #[ignore = "renders with the GPU; run with --ignored"]
-fn snapshot_board_badges() {
-    render("board-badges", 1240.0, 600.0, |window, cx| {
+fn snapshot_shell_sessions() {
+    render("shell-sessions", 1280.0, 800.0, |window, cx| {
         let store = cx.new(|_| {
             let mut s = Store::offline();
-            s.agents
-                .push(agent("a1", "Fix the checkout button", Some("controlling")));
-            s.agents.push(agent("a2", "Update the docs", None));
+            let mut a = agent("a1", "Fix the checkout button", Some("controlling"));
+            a.project = "/home/user/work/shop".into();
+            let mut b = agent("a2", "Upgrade payment SDK", None);
+            b.project = "/home/user/work/shop".into();
+            b.status = pigeon_protocol::AgentStatus::Waiting;
+            let mut c = agent("a3", "Explain the parser", None);
+            c.project = "/home/user/work/pigeon".into();
+            c.status = pigeon_protocol::AgentStatus::Done;
+            s.agents = vec![a, b, c];
+            let sess = |id: &str, project: &str, title: &str| -> pigeon_protocol::SessionSummary {
+                serde_json::from_value(json!({"id": id, "project": project, "path": format!("/tmp/{id}.jsonl"), "title": title, "turns": 3, "model": "x", "modified": "2026-11-27T10:00:00Z"})).unwrap()
+            };
+            s.sessions = vec![
+                sess("s1", "/home/user/work/shop", "Add order export"),
+                sess("s2", "/home/user/work/shop", "Migrate to Postgres 17"),
+                sess("s3", "/home/user/work/trademe", "Backtest the XAUUSD strategy"),
+            ];
             s
         });
-        cx.new(|cx| crate::views::board::BoardView::new(store, window, cx))
+        cx.new(|cx| crate::views::shell::Shell::with_store(store, window, cx))
             .into()
+    });
+}
+
+#[test]
+#[ignore = "renders with the GPU; run with --ignored"]
+fn snapshot_subagent_panel() {
+    use crate::state::timeline::{ToolEntry, ToolState};
+    render("subagent-panel", 1280.0, 800.0, |window, cx| {
+        let step = |id: &str, name: &str, summary: &str, state: ToolState| ToolEntry {
+            id: id.into(),
+            name: name.into(),
+            summary: summary.into(),
+            state,
+            result: Some("ok".into()),
+            output: String::new(),
+            preview: None,
+            ms: Some(120),
+            children: vec![],
+        };
+        let mut task = step(
+            "t1",
+            "task",
+            "explore · Check the payment form styles",
+            ToolState::Running,
+        );
+        task.children = vec![
+            step("c1", "grep", "\"pay-button\" in src/", ToolState::Done),
+            step(
+                "c2",
+                "read_file",
+                "src/checkout/PayForm.tsx",
+                ToolState::Done,
+            ),
+            step(
+                "c3",
+                "read_file",
+                "src/styles/checkout.css",
+                ToolState::Running,
+            ),
+        ];
+        let mut done = step(
+            "t2",
+            "task",
+            "explore · Find where the checkout layout is defined",
+            ToolState::Done,
+        );
+        done.children = vec![step("d1", "glob", "src/**/*.tsx", ToolState::Done)];
+        let store = cx.new(|_| {
+            let mut s = Store::offline();
+            s.agents.push(agent("a1", "Fix the checkout button", None));
+            let mut tl = Timeline::default();
+            tl.loaded = true;
+            tl.items.push(Item::User(
+                "The pay button is cut off on mobile. Find the cause and fix it.".into(),
+            ));
+            tl.items.push(Item::Tool(done));
+            tl.items.push(Item::Tool(task));
+            s.timelines.insert("a1".into(), tl);
+            s
+        });
+        let view = cx.new(|cx| crate::views::agent::AgentView::new(store, "a1".into(), window, cx));
+        view.update(cx, |v, _| v.open_sub_panel("t1"));
+        view.into()
     });
 }
 
@@ -178,6 +255,30 @@ fn snapshot_memory() {
         });
         let v = cx.new(|cx| crate::views::skills::SkillsView::new(store, window, cx));
         v.update(cx, |v, _| v.show_memory());
+        v.into()
+    });
+}
+
+#[test]
+#[ignore = "renders with the GPU; run with --ignored"]
+fn snapshot_settings_usage() {
+    render("settings-usage", 1280.0, 800.0, |window, cx| {
+        let store = cx.new(|_| {
+            let mut s = Store::offline();
+            s.summary.model_calls_today = 7;
+            s.summary.tool_calls_today = 2;
+            s.summary.tokens_today = 46_000;
+            s.usage_by_day = vec![
+                row("2026-11-27", 38_000, 9_000),
+                row("2026-11-28", 46_000, 20_000),
+            ];
+            s.usage_by_model = vec![row("dashscope:qwen-plus", 84_000, 1_000)];
+            s
+        });
+        let v = cx.new(|cx| crate::views::settings::SettingsView::new(store, window, cx));
+        v.update(cx, |v, cx| {
+            v.show(crate::views::settings::Section::Usage, cx)
+        });
         v.into()
     });
 }

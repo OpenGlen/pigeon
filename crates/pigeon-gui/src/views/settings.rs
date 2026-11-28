@@ -1,4 +1,5 @@
-//! Settings: providers and keys, defaults, permission rules, keyboard, logs and data.
+//! Settings: providers and keys, defaults, permission rules, keyboard, logs and
+//! data, plus Skills, Sub-agents, Memory, MCP servers, Hooks and Usage.
 
 use std::collections::HashMap;
 
@@ -6,8 +7,9 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{IconName, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
+    div,
 };
 
 use crate::state::Store;
@@ -22,18 +24,41 @@ pub enum Section {
     Permissions,
     Keyboard,
     Data,
+    Skills,
+    Subagents,
+    Memory,
+    Mcp,
+    Hooks,
+    Usage,
 }
 
 impl Section {
-    const ALL: [Section; 6] = [
-        Section::Providers,
-        Section::Defaults,
-        Section::Appearance,
-        Section::Permissions,
-        Section::Keyboard,
-        Section::Data,
+    /// The navigation, in groups.
+    const GROUPS: [(&'static str, &'static [Section]); 3] = [
+        (
+            "Settings",
+            &[
+                Section::Providers,
+                Section::Defaults,
+                Section::Appearance,
+                Section::Permissions,
+                Section::Keyboard,
+                Section::Data,
+            ],
+        ),
+        (
+            "Extend",
+            &[
+                Section::Skills,
+                Section::Subagents,
+                Section::Memory,
+                Section::Mcp,
+                Section::Hooks,
+            ],
+        ),
+        ("Activity", &[Section::Usage]),
     ];
-    fn title(self) -> &'static str {
+    pub fn title(self) -> &'static str {
         match self {
             Section::Providers => "Providers & keys",
             Section::Defaults => "Defaults",
@@ -41,23 +66,34 @@ impl Section {
             Section::Permissions => "Permissions",
             Section::Keyboard => "Keyboard",
             Section::Data => "Logs & data",
+            Section::Skills => "Skills",
+            Section::Subagents => "Sub-agents",
+            Section::Memory => "Memory",
+            Section::Mcp => "MCP servers",
+            Section::Hooks => "Hooks",
+            Section::Usage => "Usage",
         }
     }
 }
+
+/// Settings asks to go back to the sessions.
+pub enum SettingsEvent {
+    Back,
+}
+
+impl EventEmitter<SettingsEvent> for SettingsView {}
 
 pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl K", "Command palette"),
     (
         "Ctrl M",
-        "Change model (agent open) or pick the default model",
+        "Change model (session open) or pick the default model",
     ),
-    ("Ctrl N", "New agent"),
-    ("Ctrl 1", "Agents board"),
+    ("Ctrl N", "New session in the current project"),
+    ("Ctrl O", "Open a folder (new session there)"),
     ("Ctrl 2", "Approvals"),
-    ("Ctrl 3", "Sessions"),
-    ("Ctrl 4", "Projects"),
     ("Ctrl ,", "Settings"),
-    ("Ctrl .", "Stop the open agent"),
+    ("Ctrl .", "Stop the open session"),
     ("Ctrl =  /  Ctrl −", "Zoom in / out"),
     ("Ctrl 0", "Reset zoom"),
     ("J / K", "Move through approvals"),
@@ -76,6 +112,9 @@ pub struct SettingsView {
     idle: Entity<InputState>,
     new_rule: Entity<InputState>,
     loaded_defaults: bool,
+    skills: Entity<crate::views::skills::SkillsView>,
+    mcp: Entity<crate::views::mcp::McpView>,
+    usage: Entity<crate::views::usage::UsageView>,
 }
 
 impl SettingsView {
@@ -123,6 +162,18 @@ impl SettingsView {
                 window,
                 cx,
             ),
+            skills: {
+                let st = store.clone();
+                cx.new(|cx| crate::views::skills::SkillsView::new(st, window, cx).embedded())
+            },
+            mcp: {
+                let st = store.clone();
+                cx.new(|cx| crate::views::mcp::McpView::new(st, cx))
+            },
+            usage: {
+                let st = store.clone();
+                cx.new(|cx| crate::views::usage::UsageView::new(st, cx))
+            },
             store,
             section: Section::Providers,
             keys: HashMap::new(),
@@ -140,7 +191,88 @@ impl SettingsView {
 
     pub fn show(&mut self, section: Section, cx: &mut Context<Self>) {
         self.section = section;
+        match section {
+            Section::Skills | Section::Subagents | Section::Memory => {
+                self.skills.update(cx, |v, cx| {
+                    v.set_tab(section, cx);
+                    v.refresh(cx);
+                });
+            }
+            Section::Mcp => self.mcp.update(cx, |v, cx| v.refresh(cx)),
+            Section::Usage => self.usage.update(cx, |v, cx| v.refresh(cx)),
+            _ => {}
+        }
         cx.notify();
+    }
+
+    /// Hooks from Pigeon's config (and Claude Code's when imported), read here.
+    fn hooks(&self) -> AnyElement {
+        let t = tokens();
+        let mut col = v_flex().gap(px(12.)).child(
+            div()
+                .text_size(px(18.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Hooks"),
+        );
+        col = col.child(div().text_color(t.muted).text_size(px(13.)).child(
+            "Your commands that run on session events (Claude Code's format). Add them as [[hooks.<Event>]] in the config file; a project's own hooks run after `pigeon hooks trust` in it.",
+        ));
+        let Ok(dirs) = pigeon_config::Dirs::detect() else {
+            return col.into_any_element();
+        };
+        let home = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default();
+        let import = pigeon_config::load(&dirs, &home)
+            .map(|l| l.config.hooks.import_claude.unwrap_or(false))
+            .unwrap_or(false);
+        let set = pigeon_hooks::HookSet::load(&dirs, &home, import);
+        if set.entries.is_empty() {
+            col = col.child(
+                div()
+                    .text_color(t.dim)
+                    .child(format!("No hooks in {}.", dirs.config_file().display())),
+            );
+        }
+        for e in &set.entries {
+            col = col.child(
+                v_flex()
+                    .gap(px(4.))
+                    .p(px(12.))
+                    .rounded(px(10.))
+                    .bg(t.s2)
+                    .border_1()
+                    .border_color(t.line)
+                    .child(
+                        h_flex()
+                            .gap(px(10.))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(e.event.clone()),
+                            )
+                            .child(ui::tag(e.matcher.clone().unwrap_or_else(|| "all".into()))),
+                    )
+                    .child(
+                        div()
+                            .font_family(MONO_FONT)
+                            .text_size(px(12.))
+                            .child(e.command.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(t.dim)
+                            .child(e.source.path().display().to_string()),
+                    ),
+            );
+        }
+        col = col.child(div().text_color(t.dim).text_size(px(12.)).child(if import {
+            "Claude Code's settings.json hooks are included ([hooks] import_claude = true)."
+        } else {
+            "Claude Code's settings.json hooks are not used; set [hooks] import_claude = true to include them."
+        }));
+        col.into_any_element()
     }
 
     fn key_input(
@@ -430,7 +562,7 @@ impl SettingsView {
                             })),
                     )
                     .child(div().text_color(t.dim).text_size(px(12.)).child(
-                        "Tell me when an agent needs approval and this window isn't focused.",
+                        "Tell me when a session needs approval and this window isn't focused.",
                     )),
             ))
             .into_any_element()
@@ -447,7 +579,7 @@ impl SettingsView {
             .gap(px(12.))
             .child(Self::heading(
                 "Permissions",
-                "Rules decide what agents may do without asking. Deny rules win over allow rules.",
+                "Rules decide what sessions may do without asking. Deny rules win over allow rules.",
             ))
             .child(
                 h_flex()
@@ -685,52 +817,79 @@ impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens();
         let mut nav = v_flex()
-            .w(px(200.))
+            .w(px(240.))
             .flex_none()
             .h_full()
             .p(px(10.))
             .gap(px(2.))
             .bg(t.s1)
             .border_r_1()
-            .border_color(t.line);
-        for s in Section::ALL {
-            let on = s == self.section;
-            nav = nav.child(
-                div()
-                    .id(SharedString::from(format!("set-{}", s.title())))
+            .border_color(t.line)
+            .child(
+                h_flex()
+                    .id("settings-back")
+                    .gap(px(8.))
                     .px(px(10.))
-                    .py(px(6.))
+                    .py(px(7.))
+                    .mb(px(8.))
                     .rounded(px(7.))
                     .cursor_pointer()
-                    .text_color(if on { t.text } else { t.muted })
-                    .when_some_bg(on.then_some(t.s4))
+                    .text_color(t.muted)
                     .hover(|st| st.bg(t.s3))
-                    .on_click(cx.listener(move |this, _, _, cx| this.show(s, cx)))
-                    .child(s.title()),
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Back)))
+                    .child(gpui_kit::component::Icon::new(IconName::ChevronLeft).size(px(14.)))
+                    .child("Back to sessions"),
             );
+        for (group, sections) in Section::GROUPS {
+            nav = nav.child(ui::section(group));
+            for &s in sections {
+                let on = s == self.section;
+                nav = nav.child(
+                    div()
+                        .id(SharedString::from(format!("set-{}", s.title())))
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(px(7.))
+                        .cursor_pointer()
+                        .text_color(if on { t.text } else { t.muted })
+                        .when_some_bg(on.then_some(t.s4))
+                        .hover(|st| st.bg(t.s3))
+                        .on_click(cx.listener(move |this, _, _, cx| this.show(s, cx)))
+                        .child(s.title()),
+                );
+            }
         }
-        let body = match self.section {
-            Section::Providers => self.providers(window, cx),
-            Section::Defaults => self.defaults(cx),
-            Section::Appearance => self.appearance(cx),
-            Section::Permissions => self.permissions(cx),
-            Section::Keyboard => self.keyboard(),
-            Section::Data => self.data(cx),
+        // Sections that are whole views of their own scroll themselves.
+        let page: AnyElement = match self.section {
+            Section::Skills | Section::Subagents | Section::Memory => {
+                self.skills.clone().into_any_element()
+            }
+            Section::Mcp => self.mcp.clone().into_any_element(),
+            Section::Usage => self.usage.clone().into_any_element(),
+            other => {
+                let body = match other {
+                    Section::Providers => self.providers(window, cx),
+                    Section::Defaults => self.defaults(cx),
+                    Section::Appearance => self.appearance(cx),
+                    Section::Permissions => self.permissions(cx),
+                    Section::Keyboard => self.keyboard(),
+                    Section::Hooks => self.hooks(),
+                    _ => self.data(cx),
+                };
+                div()
+                    .id("settings-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .child(div().max_w(px(860.)).p(px(24.)).child(body))
+                    .into_any_element()
+            }
         };
         h_flex()
             .size_full()
             .min_h_0()
             .bg(t.canvas)
             .child(nav)
-            .child(
-                div()
-                    .id("settings-scroll")
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .child(div().max_w(px(860.)).p(px(24.)).child(body)),
-            )
+            .child(div().flex_1().min_w_0().h_full().child(page))
     }
 }
 

@@ -160,7 +160,7 @@ extensions = { ".zig" = "zig" }
 
 Models that can see images get them wherever they come from:
 - **TUI:** paste one with Ctrl+V, drop or paste an image file's path, or mention it with `@shot.png`. Attached images are listed in the prompt box title; Backspace in an empty prompt removes the last one.
-- **Desktop app:** paste, drag and drop, or use Attach image.
+- **Desktop app:** paste, drag and drop, or use the + button (it also attaches other files).
 - **CLI:** `pigeon agents send <id> "what's wrong here?" --image shot.png`.
 - **Agents themselves:** `read_file` shows image files as images, and screenshots from MCP tools (Playwright, Chrome DevTools) reach the model too.
 
@@ -295,7 +295,12 @@ pigeon daemon status | stop | logs
 
 ## Desktop app (preview)
 
-`crates/pigeon-gui` is the start of Pigeon Desktop, built with GPUI (see [docs/GUI-PLAN.md](docs/GUI-PLAN.md)). It is not functional yet.
+`crates/pigeon-gui` is Pigeon Desktop, built with GPUI (see [docs/GUI-PLAN.md](docs/GUI-PLAN.md)). It talks to `pigeond`.
+
+- **Sessions and projects.** Everything you start is a session that belongs to a project folder. Pick one with **Open folder…** (Ctrl O); with no folder, a session works in your home folder. The sidebar lists sessions from all projects, grouped by project: live ones first, then earlier saved ones (open one to read it, or continue it).
+- **Right rail.** Icons on the right open the Diff, Output, File, Plan, Processes, Problems and Debug panels, and one icon per sub-agent shows that sub-agent's steps. Click the open icon again to close the panel. Sub-agents show collapsed in the chat; expand one to see its latest steps.
+- **Attachments.** The **+** button in the composer attaches images or files. Images go to the model as images; small text files go into the message; other files are passed by path.
+- **Settings** holds Skills, Sub-agents, Memory, MCP servers, Hooks and Usage (today's numbers and the token reports).
 
 ```sh
 cargo run -p pigeon-gui --bin pigeon-desktop            # Wayland (default)
@@ -320,7 +325,7 @@ Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-M
 
 ### Desktop shortcuts
 
-Ctrl K command palette · Ctrl M model picker · Ctrl N new agent · Ctrl 1–4 agents / approvals / sessions / projects · Ctrl , settings · Ctrl . stop agent · Ctrl = / Ctrl − / Ctrl 0 zoom · Ctrl Q quit.
+Ctrl K command palette · Ctrl M model picker · Ctrl N new session · Ctrl O open folder · Ctrl 1 start screen · Ctrl 2 approvals · Ctrl , settings · Ctrl . stop session · Ctrl = / Ctrl − / Ctrl 0 zoom · Ctrl Q quit.
 
 ### Attach the TUI to the service
 

@@ -25,7 +25,10 @@ impl UsageView {
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let days = self.days;
-        self.store.update(cx, |s, cx| s.refresh_usage(days, cx));
+        self.store.update(cx, |s, cx| {
+            s.refresh_usage(days, cx);
+            s.refresh_summary(cx);
+        });
     }
 
     fn table(&self, title: &str, rows: &[Row], cx: &mut Context<Self>) -> AnyElement {
@@ -103,6 +106,47 @@ impl Render for UsageView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens();
         let s = self.store.read(cx);
+        let sum = s.summary.clone();
+        let tile = |label: &str, value: String, note: Option<String>| {
+            v_flex()
+                .gap(px(6.))
+                .p(px(14.))
+                .rounded(px(12.))
+                .bg(t.s2)
+                .border_1()
+                .border_color(t.line)
+                .child(div().text_color(t.muted).child(label.to_string()))
+                .child(
+                    div()
+                        .text_size(px(24.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_family(MONO_FONT)
+                        .child(value),
+                )
+                .children(note.map(|n| div().text_size(px(11.5)).text_color(t.dim).child(n)))
+        };
+        let today = h_flex()
+            .gap(px(12.))
+            .child(div().flex_1().child(tile(
+                "Model calls today",
+                sum.model_calls_today.to_string(),
+                None,
+            )))
+            .child(div().flex_1().child(tile(
+                "Tool calls today",
+                sum.tool_calls_today.to_string(),
+                None,
+            )))
+            .child(
+                div()
+                    .flex_1()
+                    .child(tile("Tokens today", human(sum.tokens_today), None)),
+            )
+            .child(div().flex_1().child(tile(
+                "Denied calls today",
+                sum.denied_today.to_string(),
+                None,
+            )));
         let (by_day, by_project, by_model) = (
             s.usage_by_day.clone(),
             s.usage_by_project.clone(),
@@ -150,6 +194,7 @@ impl Render for UsageView {
                             .child(div().flex_1())
                             .child(ranges),
                     )
+                    .child(today)
                     .child(div().text_size(px(13.)).text_color(t.muted).child(format!(
                         "{} tokens · {cached}% of input read from the prompt cache. Cache reads count a tenth towards budgets ([budget] in config).",
                         human(total)

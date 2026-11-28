@@ -155,7 +155,7 @@ impl Render for ApprovalsView {
             );
         }
         if list.is_empty() && questions.is_empty() {
-            left = left.child(div().px(px(18.)).text_color(t.dim).text_size(px(12.5)).child("Nothing waiting. When an agent wants to do something no rule covers, it shows up here."));
+            left = left.child(div().px(px(18.)).text_color(t.dim).text_size(px(12.5)).child("Nothing waiting. When a session wants to do something no rule covers, it shows up here."));
         }
         for a in &list {
             let on = sel.as_deref() == Some(a.id.as_str());
@@ -215,7 +215,7 @@ impl Render for ApprovalsView {
                 right = right.child(div().flex_1().flex().items_center().justify_center().child(
                     ui::empty_state(
                         "Nothing to approve",
-                        "Requests from every agent collect here.",
+                        "Requests from every session collect here.",
                         None,
                     ),
                 ))
@@ -253,7 +253,7 @@ impl Render for ApprovalsView {
                             .child(
                                 h_flex()
                                     .gap(px(14.))
-                                    .child(div().w(px(110.)).text_color(t.muted).child("Agent"))
+                                    .child(div().w(px(110.)).text_color(t.muted).child("Session"))
                                     .child(a.agent_title.clone()),
                             )
                             .child(

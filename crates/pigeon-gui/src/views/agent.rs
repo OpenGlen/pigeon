@@ -6,7 +6,7 @@ use gpui_kit::StyledImage;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{IconName, h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, Focusable, FontWeight, Hsla, InteractiveElement,
     IntoElement, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
@@ -30,6 +30,23 @@ enum Tab {
     Processes,
     Problems,
     Debug,
+    /// The sub-agent in `sub_open`.
+    SubAgent,
+}
+
+impl Tab {
+    fn title(self) -> &'static str {
+        match self {
+            Tab::Diff => "Diff",
+            Tab::Output => "Output",
+            Tab::File => "File",
+            Tab::Plan => "Plan",
+            Tab::Processes => "Processes",
+            Tab::Problems => "Problems",
+            Tab::Debug => "Debug",
+            Tab::SubAgent => "Sub-agent",
+        }
+    }
 }
 
 pub struct AgentView {
@@ -44,6 +61,14 @@ pub struct AgentView {
     selected_process: Option<String>,
     /// Image files attached to the message being written.
     attachments: Vec<std::path::PathBuf>,
+    /// The side panel next to the rail (closed: the chat takes the width).
+    panel_open: bool,
+    /// The sub-agent (its `task` call id) shown in the panel.
+    sub_open: Option<String>,
+    /// Sub-agent cards expanded in the chat.
+    subs_expanded: std::collections::HashSet<String>,
+    /// An approval's preview already opened the panel.
+    pending_seen: bool,
 }
 
 impl AgentView {
@@ -56,7 +81,7 @@ impl AgentView {
         store.update(cx, |s, cx| s.ensure_timeline(&id, cx));
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Send the agent a message… (Enter sends, Shift+Enter new line)")
+                .placeholder("Send the session a message… (# saves a note, / for commands)")
                 .auto_grow(1, 8)
                 .submit_on_enter(true)
         });
@@ -77,6 +102,18 @@ impl AgentView {
                 this.last_len = len;
                 this.scroll.scroll_to_bottom();
             }
+            // An approval with a diff or command opens the panel on it once.
+            let pending = store
+                .read(cx)
+                .pending_for(&this.id)
+                .is_some_and(|p| p.request.preview.is_some());
+            if pending && !this.pending_seen {
+                this.pending_seen = true;
+                this.panel_open = true;
+                this.tab = Tab::Diff;
+            } else if !pending {
+                this.pending_seen = false;
+            }
             cx.notify();
         })
         .detach();
@@ -93,7 +130,19 @@ impl AgentView {
             question: None,
             selected_process: None,
             attachments: Vec::new(),
+            panel_open: false,
+            sub_open: None,
+            subs_expanded: Default::default(),
+            pending_seen: false,
         }
+    }
+
+    #[cfg(test)]
+    pub fn open_sub_panel(&mut self, call_id: &str) {
+        self.panel_open = true;
+        self.tab = Tab::SubAgent;
+        self.sub_open = Some(call_id.to_string());
+        self.subs_expanded.insert(call_id.to_string());
     }
 
     #[cfg(test)]
@@ -103,22 +152,10 @@ impl AgentView {
 
     /// Attach image files (dropped, picked, or pasted as paths); others are ignored.
     fn attach_paths(&mut self, paths: &[std::path::PathBuf], cx: &mut Context<Self>) {
-        let mut skipped = 0;
         for p in paths {
-            let is_img = std::fs::read(p).is_ok_and(|b| pigeon_core::image::is_image(&b));
-            if is_img && !self.attachments.contains(p) {
+            if p.is_file() && !self.attachments.contains(p) {
                 self.attachments.push(p.clone());
-            } else if !is_img {
-                skipped += 1;
             }
-        }
-        if skipped > 0 {
-            self.store.update(cx, |s, cx| {
-                s.toast(
-                    format!("Only images can be attached ({skipped} skipped)."),
-                    cx,
-                )
-            });
         }
         cx.notify();
     }
@@ -160,7 +197,7 @@ impl AgentView {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Attach images".into()),
+            prompt: Some("Attach images or files".into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await {
@@ -208,7 +245,21 @@ impl AgentView {
                 .update(cx, |s, cx| s.set_value("", window, cx));
             return;
         }
-        let images = std::mem::take(&mut self.attachments);
+        // Images go as images; other files' text goes in the message (small
+        // text files) or their path does (documents, binaries, large files).
+        let (images, files): (Vec<_>, Vec<_>) = std::mem::take(&mut self.attachments)
+            .into_iter()
+            .partition(|p| is_image_file(p));
+        let mut text = text;
+        for f in files {
+            let shown = f.display().to_string();
+            match std::fs::metadata(&f).ok().filter(|m| m.len() <= 100_000).and_then(|_| std::fs::read_to_string(&f).ok()) {
+                Some(content) => text.push_str(&format!("\n\n<file path=\"{shown}\">\n{content}\n</file>")),
+                None => text.push_str(&format!(
+                    "\n\n<file path=\"{shown}\">(attached; not included here because it is binary or larger than 100 KB: read it from this path)</file>"
+                )),
+            }
+        }
         self.store
             .update(cx, |s, cx| s.send_with_images(&id, text, images, cx));
         self.composer
@@ -252,6 +303,13 @@ impl AgentView {
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.selected = Some(id.clone());
+                this.panel_open = true;
+                if name == "task" {
+                    this.sub_open = Some(id.clone());
+                    this.tab = Tab::SubAgent;
+                    cx.notify();
+                    return;
+                }
                 this.tab = if name == "shell"
                     || name.starts_with("web_")
                     || name == "glob"
@@ -292,6 +350,174 @@ impl AgentView {
                     .child(meta),
             )
             .into_any_element()
+    }
+
+    /// The right rail: one icon per panel (with counts), then one per sub-agent.
+    fn rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens();
+        let store = self.store.read(cx);
+        let info = store.agent(&self.id);
+        let (done, total, _) = info
+            .map(|a| pigeon_core::todo_progress(&a.todos))
+            .unwrap_or((0, 0, None));
+        let running = info
+            .map(|a| a.processes.iter().filter(|p| p.running).count())
+            .unwrap_or(0);
+        let errors = info
+            .map(|a| a.problems.iter().filter(|d| d.severity == "error").count())
+            .unwrap_or(0);
+        let debugging = info
+            .and_then(|a| a.debug.as_ref())
+            .is_some_and(|d| matches!(d.state.as_str(), "starting" | "stopped" | "running"));
+        let subs: Vec<(String, ToolState, String)> = store
+            .timelines
+            .get(&self.id)
+            .map(|tl| {
+                tl.items
+                    .iter()
+                    .filter_map(|i| match i {
+                        Item::Tool(e) if e.name == "task" => {
+                            Some((e.id.clone(), e.state, e.summary.clone()))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let badge = |text: String, color: Hsla| {
+            div()
+                .absolute()
+                .top(px(-3.))
+                .right(px(-5.))
+                .px(px(4.))
+                .rounded(px(7.))
+                .bg(color)
+                .text_color(t.canvas)
+                .text_size(px(9.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(text)
+        };
+        let panels = [
+            (Tab::Diff, IconName::Replace, None),
+            (Tab::Output, IconName::SquareTerminal, None),
+            (Tab::File, IconName::File, None),
+            (
+                Tab::Plan,
+                IconName::CircleCheck,
+                (total > 0).then(|| (format!("{done}/{total}"), t.blue)),
+            ),
+            (
+                Tab::Processes,
+                IconName::Cpu,
+                (running > 0).then(|| (running.to_string(), t.blue)),
+            ),
+            (
+                Tab::Problems,
+                IconName::TriangleAlert,
+                (errors > 0).then(|| (errors.to_string(), t.red)),
+            ),
+            (
+                Tab::Debug,
+                IconName::Inspector,
+                debugging.then(|| ("●".to_string(), t.yellow)),
+            ),
+        ];
+        let mut col = v_flex()
+            .w(px(48.))
+            .h_full()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .py(px(10.))
+            .bg(t.s1)
+            .border_l_1()
+            .border_color(t.line);
+        for (tab, icon, b) in panels {
+            let on = self.panel_open && self.tab == tab;
+            col = col.child(
+                div()
+                    .id(SharedString::from(format!("rail-{}", tab.title())))
+                    .relative()
+                    .size(px(34.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .bg(if on { t.s4 } else { t.s1 })
+                    .hover(|s| s.bg(t.s3))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.panel_open && this.tab == tab {
+                            this.panel_open = false;
+                        } else {
+                            this.panel_open = true;
+                            this.tab = tab;
+                        }
+                        cx.notify();
+                    }))
+                    .child(Icon::new(icon).size(px(17.)).text_color(if on {
+                        t.text
+                    } else {
+                        t.muted
+                    }))
+                    .children(b.map(|(text, color)| badge(text, color))),
+            );
+        }
+        if !subs.is_empty() {
+            col = col
+                .child(div().w(px(22.)).h(px(1.)).my(px(4.)).bg(t.line2))
+                .child(div().text_size(px(9.)).text_color(t.dim).child("SUB"));
+            for (id, state, _summary) in subs {
+                let on = self.panel_open
+                    && self.tab == Tab::SubAgent
+                    && self.sub_open.as_deref() == Some(id.as_str());
+                let dot = match state {
+                    ToolState::Running => t.blue,
+                    ToolState::Done => t.green,
+                    ToolState::Error | ToolState::Denied => t.red,
+                };
+                let id2 = id.clone();
+                col = col.child(
+                    div()
+                        .id(SharedString::from(format!("rail-sub-{id}")))
+                        .relative()
+                        .size(px(34.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .bg(if on { t.s4 } else { t.s2 })
+                        .hover(|s| s.bg(t.s3))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.panel_open
+                                && this.tab == Tab::SubAgent
+                                && this.sub_open.as_deref() == Some(id2.as_str())
+                            {
+                                this.panel_open = false;
+                            } else {
+                                this.panel_open = true;
+                                this.tab = Tab::SubAgent;
+                                this.sub_open = Some(id2.clone());
+                            }
+                            cx.notify();
+                        }))
+                        .child(Icon::new(IconName::Bot).size(px(17.)).text_color(t.purple))
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom(px(2.))
+                                .right(px(2.))
+                                .size(px(8.))
+                                .rounded_full()
+                                .bg(dot)
+                                .border_2()
+                                .border_color(t.s1),
+                        ),
+                );
+            }
+        }
+        col
     }
 
     fn approval_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -379,44 +605,65 @@ impl AgentView {
             Some(id) => tl.tool(id).cloned(),
             None => tl.latest_with_preview().cloned(),
         });
-        let tabs = [
-            (Tab::Diff, "Diff"),
-            (Tab::Output, "Output"),
-            (Tab::File, "File"),
-            (Tab::Plan, "Plan"),
-            (Tab::Processes, "Processes"),
-            (Tab::Problems, "Problems"),
-            (Tab::Debug, "Debug"),
-        ];
-        let tab_bar = h_flex()
-            .gap(px(2.))
-            .px(px(10.))
-            .py(px(8.))
-            .border_b_1()
-            .border_color(t.line)
-            .children(tabs.into_iter().map(|(tab, label)| {
-                let on = tab == self.tab;
-                div()
-                    .id(SharedString::from(format!("vtab-{label}")))
-                    .px(px(10.))
-                    .py(px(3.))
-                    .rounded(px(6.))
-                    .text_size(px(12.5))
-                    .cursor_pointer()
-                    .bg(if on { t.s4 } else { t.s1 })
-                    .text_color(if on { t.text } else { t.dim })
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.tab = tab;
-                        cx.notify();
-                    }))
-            }));
         let todos = store
             .agent(&self.id)
             .map(|a| a.todos.clone())
             .unwrap_or_default();
         // What to show: a pending approval's preview first, then the selected or latest step.
         let (head, body): (String, AnyElement) = match self.tab {
+            Tab::SubAgent => match self
+                .sub_open
+                .as_ref()
+                .and_then(|id| timeline.and_then(|tl| tl.tool(id)).cloned())
+            {
+                None => (
+                    "no sub-agent".into(),
+                    muted("Pick a sub-agent in the rail."),
+                ),
+                Some(e) => {
+                    let state = match e.state {
+                        ToolState::Running => "running",
+                        ToolState::Done => "done",
+                        ToolState::Error | ToolState::Denied => "failed",
+                    };
+                    let mut col = v_flex()
+                        .gap(px(8.))
+                        .p(px(12.))
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(e.summary.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(t.dim)
+                                .child(format!("{state} · {} steps", e.children.len())),
+                        );
+                    for c in &e.children {
+                        col = col.child(self.tool_row(c, cx));
+                    }
+                    if e.state != ToolState::Running && !e.output.trim().is_empty() {
+                        col = col.child(
+                            div()
+                                .pt(px(6.))
+                                .text_size(px(12.))
+                                .text_color(t.dim)
+                                .child("Report"),
+                        );
+                        col = col.child(
+                            div()
+                                .p(px(10.))
+                                .rounded(px(8.))
+                                .bg(t.s2)
+                                .text_size(px(12.5))
+                                .child(e.output.chars().take(6000).collect::<String>()),
+                        );
+                    }
+                    (format!("task · {state}"), col.into_any_element())
+                }
+            },
             Tab::Problems => {
                 let probs = store
                     .agent(&self.id)
@@ -771,7 +1018,30 @@ impl AgentView {
             .bg(t.s1)
             .border_l_1()
             .border_color(t.line)
-            .child(tab_bar)
+            .child(
+                h_flex()
+                    .h(px(44.))
+                    .flex_none()
+                    .px(px(12.))
+                    .gap(px(8.))
+                    .border_b_1()
+                    .border_color(t.line)
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.tab.title()),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("panel-close")
+                            .ghost()
+                            .icon(IconName::Close)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.panel_open = false;
+                                cx.notify();
+                            })),
+                    ),
+            )
             .child(
                 h_flex()
                     .px(px(12.))
@@ -990,8 +1260,8 @@ impl Render for AgentView {
                 .items_center()
                 .justify_center()
                 .child(ui::empty_state(
-                    "This agent is gone",
-                    "It was archived or the agent service restarted. Its session is still saved.",
+                    "This session has ended",
+                    "It was archived or the session service restarted. Its history is still saved; continue it from Earlier sessions in the sidebar.",
                     None,
                 ))
                 .into_any_element();
@@ -1054,28 +1324,71 @@ impl Render for AgentView {
                         .selectable(true),
                     )
                     .into_any_element(),
-                Item::Tool(e) if !e.children.is_empty() => {
-                    // A sub-agent's steps, indented under its task step (latest 8).
-                    let skip = e.children.len().saturating_sub(8);
-                    let mut col = v_flex().gap(px(4.)).child(self.tool_row(e, cx));
-                    if skip > 0 {
-                        col = col.child(
+                Item::Tool(e) if e.name == "task" => {
+                    // A sub-agent: one collapsed row; expand for its latest steps,
+                    // or click it to open the whole run in the side panel.
+                    let open = self.subs_expanded.contains(&e.id);
+                    let key = e.id.clone();
+                    let head = h_flex()
+                        .gap(px(6.))
+                        .child(
                             div()
-                                .ml(px(26.))
+                                .id(SharedString::from(format!("sub-fold-{}", e.id)))
+                                .p(px(3.))
+                                .rounded(px(5.))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(t.s3))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if !this.subs_expanded.remove(&key) {
+                                        this.subs_expanded.insert(key.clone());
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(
+                                    Icon::new(if open {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    })
+                                    .size(px(13.))
+                                    .text_color(t.dim),
+                                ),
+                        )
+                        .child(div().flex_1().min_w_0().child(self.tool_row(e, cx)))
+                        .child(
+                            div()
+                                .flex_none()
                                 .text_size(px(11.5))
                                 .text_color(t.dim)
-                                .child(format!("… {skip} earlier steps")),
+                                .child(match e.children.len() {
+                                    1 => "1 step".to_string(),
+                                    n => format!("{n} steps"),
+                                }),
                         );
-                    }
-                    for c in e.children.iter().skip(skip) {
-                        col = col.child(
-                            div()
-                                .ml(px(22.))
-                                .pl(px(8.))
-                                .border_l_2()
-                                .border_color(t.line2)
-                                .child(self.tool_row(c, cx)),
-                        );
+                    let mut col = v_flex().gap(px(4.)).child(head);
+                    if open {
+                        let skip = e.children.len().saturating_sub(8);
+                        if skip > 0 {
+                            col = col.child(
+                                div()
+                                    .ml(px(30.))
+                                    .text_size(px(11.5))
+                                    .text_color(t.dim)
+                                    .child(format!(
+                                        "… {skip} earlier steps (open it in the panel for all)"
+                                    )),
+                            );
+                        }
+                        for c in e.children.iter().skip(skip) {
+                            col = col.child(
+                                div()
+                                    .ml(px(26.))
+                                    .pl(px(8.))
+                                    .border_l_2()
+                                    .border_color(t.line2)
+                                    .child(self.tool_row(c, cx)),
+                            );
+                        }
                     }
                     col.into_any_element()
                 }
@@ -1261,12 +1574,27 @@ impl Render for AgentView {
                         .py(px(4.))
                         .rounded(px(6.))
                         .bg(t.s4)
-                        .child(
+                        .child(if is_image_file(p) {
                             gpui_kit::img(p.clone())
                                 .w(px(36.))
                                 .h(px(36.))
-                                .object_fit(gpui_kit::ObjectFit::Cover),
-                        )
+                                .object_fit(gpui_kit::ObjectFit::Cover)
+                                .into_any_element()
+                        } else {
+                            div()
+                                .size(px(36.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(6.))
+                                .bg(t.s3)
+                                .child(
+                                    Icon::new(IconName::FileText)
+                                        .size(px(18.))
+                                        .text_color(t.muted),
+                                )
+                                .into_any_element()
+                        })
                         .child(div().text_size(px(12.)).child(name))
                         .child(
                             Button::new(SharedString::from(format!("rm-img-{n}")))
@@ -1308,7 +1636,7 @@ impl Render for AgentView {
                 div().p(px(6.)).child(
                     Textarea::new(&self.composer)
                         .bordered(false)
-                        .aria_label("Message to the agent"),
+                        .aria_label("Message to the session"),
                 ),
             )
             .child(
@@ -1323,7 +1651,8 @@ impl Render for AgentView {
                     .child(
                         Button::new("attach")
                             .ghost()
-                            .label("Attach image")
+                            .icon(IconName::Plus)
+                            .tooltip("Attach images or files")
                             .on_click(cx.listener(|this, _, _, cx| this.pick_images(cx))),
                     )
                     .child(div().flex_1())
@@ -1362,7 +1691,17 @@ impl Render for AgentView {
                     )
                     .child(composer),
             )
-            .child(self.viewer(cx))
+            .children(self.panel_open.then(|| self.viewer(cx)))
+            .child(self.rail(cx))
             .into_any_element()
     }
+}
+
+/// Is this file an image (by its first bytes)?
+fn is_image_file(p: &std::path::Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 32];
+    std::fs::File::open(p)
+        .and_then(|mut f| f.read(&mut head))
+        .is_ok_and(|n| pigeon_core::image::is_image(&head[..n]))
 }

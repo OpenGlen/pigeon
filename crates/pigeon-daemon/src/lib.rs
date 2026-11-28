@@ -142,6 +142,9 @@ fn status_for(stop: &StopReason) -> AgentStatus {
     }
 }
 
+/// Title of a session started without a message (replaced by the first one).
+const NEW_SESSION: &str = "New session";
+
 fn title_from(prompt: &str) -> String {
     let first = prompt
         .lines()
@@ -1166,7 +1169,7 @@ impl Daemon {
             req.prompt
                 .as_deref()
                 .map(title_from)
-                .unwrap_or_else(|| "New agent".into())
+                .unwrap_or_else(|| NEW_SESSION.into())
         });
         let info = AgentInfo {
             id: id.clone(),
@@ -1276,6 +1279,9 @@ impl Daemon {
             let slot = agents
                 .get_mut(id)
                 .ok_or_else(|| anyhow!("no agent with id {id}"))?;
+            if slot.info.title == NEW_SESSION && !text.trim().is_empty() {
+                slot.info.title = title_from(&text);
+            }
             let mut refs = Vec::new();
             for im in images {
                 let r = match (&im.path, &im.data) {

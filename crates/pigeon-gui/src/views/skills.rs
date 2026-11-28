@@ -25,6 +25,8 @@ pub struct SkillsView {
     tab: Tab,
     project: Option<String>,
     search: Entity<InputState>,
+    /// Inside Settings: the section picks the tab, so no tab buttons.
+    embedded: bool,
 }
 
 fn matches(q: &str, hay: &str) -> bool {
@@ -46,7 +48,23 @@ impl SkillsView {
             tab: Tab::Skills,
             project: None,
             search,
+            embedded: false,
         }
+    }
+
+    pub fn embedded(mut self) -> Self {
+        self.embedded = true;
+        self
+    }
+
+    pub fn set_tab(&mut self, s: crate::views::settings::Section, cx: &mut Context<Self>) {
+        use crate::views::settings::Section;
+        self.tab = match s {
+            Section::Subagents => Tab::Subagents,
+            Section::Memory => Tab::Memory,
+            _ => Tab::Skills,
+        };
+        cx.notify();
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -335,7 +353,18 @@ impl Render for SkillsView {
                     .gap(px(14.))
                     .px(px(26.))
                     .py(px(20.))
-                    .child(
+                    .child(if self.embedded {
+                        h_flex().child(
+                            div()
+                                .text_size(px(18.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(match self.tab {
+                                    Tab::Skills => "Skills",
+                                    Tab::Subagents => "Sub-agents",
+                                    Tab::Memory => "Memory",
+                                }),
+                        )
+                    } else {
                         h_flex()
                             .gap(px(10.))
                             .child(
@@ -347,8 +376,8 @@ impl Render for SkillsView {
                             .child(div().flex_1())
                             .child(tab("tab-skills", "Skills", Tab::Skills, self, cx))
                             .child(tab("tab-subagents", "Sub-agents", Tab::Subagents, self, cx))
-                            .child(tab("tab-memory", "Memory", Tab::Memory, self, cx)),
-                    )
+                            .child(tab("tab-memory", "Memory", Tab::Memory, self, cx))
+                    })
                     .child(chips)
                     .child(
                         Input::new(&self.search)

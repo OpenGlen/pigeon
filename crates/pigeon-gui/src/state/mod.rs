@@ -164,7 +164,7 @@ impl Store {
                         let _ = this.update(cx, |s, cx| {
                             s.backend = None;
                             s.conn = Conn::Failed(
-                                "Lost the connection to the agent service; reconnecting…".into(),
+                                "Lost the connection to the session service; reconnecting…".into(),
                             );
                             cx.notify();
                         });
@@ -182,10 +182,6 @@ impl Store {
         .detach();
     }
 
-    pub fn connected(&self) -> bool {
-        self.conn == Conn::Connected
-    }
-
     pub fn toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
         self.toast = Some((msg.into(), Instant::now()));
         cx.notify();
@@ -200,7 +196,7 @@ impl Store {
         done: impl FnOnce(&mut Store, R, &mut Context<Store>) + 'static,
     ) {
         let Some(b) = self.backend.clone() else {
-            self.toast("Not connected to the agent service yet.", cx);
+            self.toast("Not connected to the session service yet.", cx);
             return;
         };
         let fut = b.call::<R>(method, params);
@@ -526,7 +522,7 @@ impl Store {
             kinds::MCP_LOGIN_DONE => {
                 let name = e.data["name"].as_str().unwrap_or("").to_string();
                 let msg = if e.data["ok"].as_bool() == Some(true) {
-                    format!("Signed in to {name}. New agents can use it.")
+                    format!("Signed in to {name}. New sessions can use it.")
                 } else {
                     format!(
                         "Sign-in to {name} failed: {}",
@@ -557,7 +553,7 @@ impl Store {
             }
             kinds::FILE_CONFLICT => {
                 let path = e.data["path"].as_str().unwrap_or("a file");
-                self.toast = Some((format!("Two agents edited {path}"), Instant::now()));
+                self.toast = Some((format!("Two sessions edited {path}"), Instant::now()));
             }
             kinds::LAGGED => self.refresh(cx),
             _ => {}
@@ -595,17 +591,12 @@ impl Store {
         self.agents.iter().find(|a| a.id == id)
     }
 
-    pub fn create_agent(
-        &mut self,
-        project: String,
-        prompt: String,
-        model: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
+    /// Start an empty session in `project` (the first message names it).
+    pub fn create_session(&mut self, project: String, cx: &mut Context<Self>) {
         let req = CreateAgent {
             project,
-            prompt: Some(prompt.clone()),
-            model,
+            prompt: None,
+            model: None,
             mode: None,
             title: None,
         };
@@ -614,9 +605,7 @@ impl Store {
             serde_json::to_value(req).unwrap(),
             cx,
             move |s, info: AgentInfo, cx| {
-                let mut t = Timeline::new_loaded();
-                t.push_user(&prompt);
-                s.timelines.insert(info.id.clone(), t);
+                s.timelines.insert(info.id.clone(), Timeline::new_loaded());
                 if !s.agents.iter().any(|a| a.id == info.id) {
                     s.agents.push(info.clone());
                 }
@@ -825,7 +814,7 @@ impl Store {
             json!({"project": project, "name": name, "entry": entry}),
             cx,
             move |s, _: Value, cx| {
-                s.toast(format!("Saved {n}. New agents will use it."), cx);
+                s.toast(format!("Saved {n}. New sessions will use it."), cx);
                 s.refresh_mcp(p, cx);
             },
         );

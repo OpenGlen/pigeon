@@ -6981,6 +6981,7 @@ dependencies = [
  "pigeon-client",
  "pigeon-config",
  "pigeon-core",
+ "pigeon-hooks",
  "pigeon-protocol",
  "serde",
  "serde_json",

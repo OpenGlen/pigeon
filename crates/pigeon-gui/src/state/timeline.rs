@@ -32,9 +32,14 @@ pub struct ToolEntry {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
     User(String),
+    /// Images the user attached (shown as thumbnails).
+    Images(Vec<std::path::PathBuf>),
     Assistant(String),
     Tool(ToolEntry),
-    Notice { error: bool, text: String },
+    Notice {
+        error: bool,
+        text: String,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -112,6 +117,7 @@ impl Timeline {
                             }
                         }
                     }
+                    (Role::User, Block::Image(im)) => self.push_images(vec![im.path.clone()]),
                     _ => {}
                 }
             }
@@ -136,6 +142,17 @@ impl Timeline {
     pub fn push_user(&mut self, text: &str) {
         self.streaming = false;
         self.items.push(Item::User(text.to_string()));
+    }
+
+    /// Thumbnails after the user's message (merged with a row just before).
+    pub fn push_images(&mut self, paths: Vec<std::path::PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        match self.items.last_mut() {
+            Some(Item::Images(v)) => v.extend(paths),
+            _ => self.items.push(Item::Images(paths)),
+        }
     }
 
     /// Apply one `AgentEvent` in its JSON form (event kind `agent`).

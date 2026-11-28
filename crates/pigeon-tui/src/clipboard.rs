@@ -122,6 +122,15 @@ pub fn copy(text: &str) -> Result<&'static str, String> {
     }
 }
 
+/// The image on the system clipboard, if any (X11, Wayland, macOS, Windows).
+pub fn read_image() -> Option<image::DynamicImage> {
+    let mut c = arboard::Clipboard::new().ok()?;
+    let img = c.get_image().ok()?;
+    let buf =
+        image::RgbaImage::from_raw(img.width as u32, img.height as u32, img.bytes.into_owned())?;
+    Some(image::DynamicImage::ImageRgba8(buf))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

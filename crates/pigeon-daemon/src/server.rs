@@ -48,7 +48,8 @@ async fn dispatch(
             }
             methods::AGENTS_SEND => {
                 let p: SendMessage = params(req.params)?;
-                to(d.send(&p.agent_id, p.text).map(|_| json!({"ok": true})))?
+                to(d.send_with_images(&p.agent_id, p.text, p.images)
+                    .map(|_| json!({"ok": true})))?
             }
             methods::AGENTS_STOP => {
                 let p: AgentRef = params(req.params)?;

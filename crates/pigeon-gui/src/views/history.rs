@@ -419,6 +419,17 @@ impl Render for ReplayView {
         }
         for (i, item) in self.timeline.items.iter().enumerate() {
             tl = tl.child(match item {
+                Item::Images(paths) => div()
+                    .text_size(px(12.))
+                    .text_color(t.dim)
+                    .child(
+                        paths
+                            .iter()
+                            .map(|p| format!("[image {}]", p.display()))
+                            .collect::<Vec<_>>()
+                            .join("  "),
+                    )
+                    .into_any_element(),
                 Item::User(text) => div()
                     .max_w(px(640.))
                     .px(px(12.))

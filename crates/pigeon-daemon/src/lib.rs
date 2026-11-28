@@ -63,7 +63,9 @@ struct AgentSlot {
     project: PathBuf,
     session_path: PathBuf,
     cancel: Option<CancellationToken>,
-    queue: VecDeque<String>,
+    queue: VecDeque<(String, Vec<pigeon_core::ImageRef>)>,
+    /// Where this agent's images are stored.
+    images: Arc<pigeon_core::ImageStore>,
     busy: bool,
     runtime: Arc<Runtime>,
     /// tool call id -> (tool, summary), to describe decisions.
@@ -976,7 +978,8 @@ impl Daemon {
             settings.insert("searxng_url".to_string(), u.clone());
         }
         ctx.settings = Arc::new(settings);
-        ctx.images = Arc::new(pigeon_config::image_store(&cfg, &self.0.opts.dirs));
+        let images = Arc::new(pigeon_config::image_store(&cfg, &self.0.opts.dirs));
+        ctx.images = images.clone();
         let mut env = EnvInfo::detect(&project);
         env.shell = executor.shell_name().to_string();
         let files = pigeon_config::instruction_files(&self.0.opts.dirs, &project);
@@ -1129,6 +1132,7 @@ impl Daemon {
                 mcp,
                 processes,
                 debug,
+                images,
             },
         );
         self.spawn_forwarder(id.clone(), rx);
@@ -1170,13 +1174,36 @@ impl Daemon {
 
     /// Queue a message; it starts right away when the agent is idle.
     pub fn send(&self, id: &str, text: String) -> Result<()> {
+        self.send_with_images(id, text, Vec::new())
+    }
+
+    /// Queue a message with images (paths the daemon can read, or bytes).
+    pub fn send_with_images(
+        &self,
+        id: &str,
+        text: String,
+        images: Vec<pigeon_protocol::ImageInput>,
+    ) -> Result<()> {
+        use base64::Engine;
         let text = self.expand_skill(id, text);
         {
             let mut agents = self.0.agents.lock().unwrap();
             let slot = agents
                 .get_mut(id)
                 .ok_or_else(|| anyhow!("no agent with id {id}"))?;
-            slot.queue.push_back(text);
+            let mut refs = Vec::new();
+            for im in images {
+                let r = match (&im.path, &im.data) {
+                    (Some(p), _) => slot.images.store_file(std::path::Path::new(p)),
+                    (None, Some(d)) => base64::engine::general_purpose::STANDARD
+                        .decode(d.as_bytes())
+                        .map_err(|e| anyhow!("bad image data: {e}"))
+                        .and_then(|b| slot.images.store_bytes(&b)),
+                    (None, None) => continue,
+                };
+                refs.push(r.map_err(|e| anyhow!("can't use an attached image: {e:#}"))?);
+            }
+            slot.queue.push_back((text, refs));
             slot.info.queued = slot.queue.len().saturating_sub(usize::from(!slot.busy));
         }
         self.kick(id);
@@ -1222,6 +1249,7 @@ impl Daemon {
                 // Status changes come from the agent's own events (TurnStarted /
                 // TurnFinished) in the event relay, so they stay in order with its messages.
                 // MCP prompts (`/mcp__server__prompt …`) and `@server:uri` resources.
+                let (prompt, images) = prompt;
                 let prompt = match &hub {
                     Some(h) => {
                         let p = match h.expand_prompt(&prompt).await {
@@ -1235,7 +1263,11 @@ impl Daemon {
                     }
                     None => prompt,
                 };
-                agent.lock().await.run(prompt, cancel).await;
+                agent
+                    .lock()
+                    .await
+                    .run_with_images(prompt, images, cancel)
+                    .await;
                 d.touch();
             }
         });

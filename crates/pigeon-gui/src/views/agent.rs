@@ -2,6 +2,7 @@
 //! the diff, command output or file behind the selected step.
 
 use crate::theme::px;
+use gpui_kit::StyledImage;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::text::TextView;
@@ -41,6 +42,8 @@ pub struct AgentView {
     last_len: usize,
     question: Option<Entity<crate::views::question::QuestionCard>>,
     selected_process: Option<String>,
+    /// Image files attached to the message being written.
+    attachments: Vec<std::path::PathBuf>,
 }
 
 impl AgentView {
@@ -89,7 +92,77 @@ impl AgentView {
             last_len: 0,
             question: None,
             selected_process: None,
+            attachments: Vec::new(),
         }
+    }
+
+    /// Attach image files (dropped, picked, or pasted as paths); others are ignored.
+    fn attach_paths(&mut self, paths: &[std::path::PathBuf], cx: &mut Context<Self>) {
+        let mut skipped = 0;
+        for p in paths {
+            let is_img = std::fs::read(p).is_ok_and(|b| pigeon_core::image::is_image(&b));
+            if is_img && !self.attachments.contains(p) {
+                self.attachments.push(p.clone());
+            } else if !is_img {
+                skipped += 1;
+            }
+        }
+        if skipped > 0 {
+            self.store.update(cx, |s, cx| {
+                s.toast(
+                    format!("Only images can be attached ({skipped} skipped)."),
+                    cx,
+                )
+            });
+        }
+        cx.notify();
+    }
+
+    /// Ctrl/Cmd+V with an image on the clipboard: save it and attach it.
+    fn paste_image(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(item) = cx.read_from_clipboard() else {
+            return false;
+        };
+        let mut attached = false;
+        for e in item.entries() {
+            match e {
+                gpui_kit::ClipboardEntry::Image(img) => {
+                    let store = pigeon_config::Dirs::detect()
+                        .map(|d| pigeon_core::ImageStore::new(d.data.join("images")))
+                        .unwrap_or_default();
+                    if let Ok(r) = store.store_bytes(&img.bytes) {
+                        self.attachments.push(r.path);
+                        attached = true;
+                    }
+                }
+                gpui_kit::ClipboardEntry::ExternalPaths(p) => {
+                    let paths: Vec<_> = p.paths().to_vec();
+                    let before = self.attachments.len();
+                    self.attach_paths(&paths, cx);
+                    attached |= self.attachments.len() > before;
+                }
+                _ => {}
+            }
+        }
+        if attached {
+            cx.notify();
+        }
+        attached
+    }
+
+    fn pick_images(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach images".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = this.update(cx, |this, cx| this.attach_paths(&paths, cx));
+            }
+        })
+        .detach();
     }
 
     /// Start the message with `text` (e.g. `/skill `) and focus it.
@@ -107,11 +180,13 @@ impl AgentView {
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().to_string();
-        if text.trim().is_empty() {
+        if text.trim().is_empty() && self.attachments.is_empty() {
             return;
         }
         let id = self.id.clone();
-        self.store.update(cx, |s, cx| s.send(&id, text, cx));
+        let images = std::mem::take(&mut self.attachments);
+        self.store
+            .update(cx, |s, cx| s.send_with_images(&id, text, images, cx));
         self.composer
             .update(cx, |s, cx| s.set_value("", window, cx));
         self.scroll.scroll_to_bottom();
@@ -919,6 +994,27 @@ impl Render for AgentView {
                     .border_color(t.line)
                     .child(text.clone())
                     .into_any_element(),
+                Item::Images(paths) => h_flex()
+                    .gap(px(8.))
+                    .flex_wrap()
+                    .children(paths.iter().enumerate().map(|(n, p)| {
+                        let path = p.clone();
+                        div()
+                            .id(SharedString::from(format!("timg-{i}-{n}")))
+                            .rounded(px(8.))
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(t.line)
+                            .cursor_pointer()
+                            .on_click(move |_, _, cx| cx.open_with_system(&path))
+                            .child(
+                                gpui_kit::img(p.clone())
+                                    .max_w(px(240.))
+                                    .max_h(px(180.))
+                                    .object_fit(gpui_kit::ObjectFit::Contain),
+                            )
+                    }))
+                    .into_any_element(),
                 Item::Assistant(text) => div()
                     .max_w(px(680.))
                     .child(
@@ -1058,7 +1154,47 @@ impl Render for AgentView {
                     }))
                     .into_any_element()
             });
+        let chips = (!self.attachments.is_empty()).then(|| {
+            h_flex()
+                .gap(px(6.))
+                .px(px(10.))
+                .pt(px(8.))
+                .flex_wrap()
+                .children(self.attachments.iter().enumerate().map(|(n, p)| {
+                    let name = p
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("image")
+                        .to_string();
+                    h_flex()
+                        .gap(px(6.))
+                        .items_center()
+                        .px(px(6.))
+                        .py(px(4.))
+                        .rounded(px(6.))
+                        .bg(t.s4)
+                        .child(
+                            gpui_kit::img(p.clone())
+                                .w(px(36.))
+                                .h(px(36.))
+                                .object_fit(gpui_kit::ObjectFit::Cover),
+                        )
+                        .child(div().text_size(px(12.)).child(name))
+                        .child(
+                            Button::new(SharedString::from(format!("rm-img-{n}")))
+                                .ghost()
+                                .label("×")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if n < this.attachments.len() {
+                                        this.attachments.remove(n);
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                }))
+        });
         let composer = v_flex()
+            .id("composer")
             .mx(px(18.))
             .mb(px(14.))
             .mt(px(6.))
@@ -1066,6 +1202,22 @@ impl Render for AgentView {
             .border_1()
             .border_color(t.line2)
             .bg(t.s2)
+            .drag_over::<gpui_kit::ExternalPaths>(move |s, _, _, _| s.border_color(t.blue))
+            .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, _, cx| {
+                let p: Vec<_> = paths.paths().to_vec();
+                this.attach_paths(&p, cx);
+            }))
+            .capture_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, _, cx| {
+                let m = &ev.keystroke.modifiers;
+                if ev.keystroke.key == "v"
+                    && (m.control || m.platform)
+                    && !m.shift
+                    && this.paste_image(cx)
+                {
+                    cx.stop_propagation();
+                }
+            }))
+            .children(chips)
             .child(
                 div().p(px(6.)).child(
                     Textarea::new(&self.composer)
@@ -1082,6 +1234,12 @@ impl Render for AgentView {
                     .border_color(t.line)
                     .child(ui::tag(info.model.clone()))
                     .child(ui::tag(info.mode.clone()))
+                    .child(
+                        Button::new("attach")
+                            .ghost()
+                            .label("Attach image")
+                            .on_click(cx.listener(|this, _, _, cx| this.pick_images(cx))),
+                    )
                     .child(div().flex_1())
                     .child(div().text_size(px(12.)).text_color(t.dim).child(if active {
                         "Sent after the current step"

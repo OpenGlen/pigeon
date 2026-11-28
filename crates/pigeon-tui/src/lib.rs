@@ -1,6 +1,7 @@
 //! Pigeon's terminal UI: chat and prompt editor on the left, a viewer on the right.
 
 mod app;
+pub use app::{image_paths, with_images};
 mod clipboard;
 mod editor;
 pub mod remote;

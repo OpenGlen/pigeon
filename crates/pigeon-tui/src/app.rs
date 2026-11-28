@@ -245,7 +245,9 @@ pub struct App {
     pub streaming: bool,
     pub busy: bool,
     pub cancel: Option<CancellationToken>,
-    pub queue: VecDeque<String>,
+    pub queue: VecDeque<Queued>,
+    /// Images attached to the message being written.
+    pub attachments: Vec<pigeon_core::ImageRef>,
     pub turn_started: Option<Instant>,
     pub model_label: String,
     pub model_id: String,
@@ -439,6 +441,7 @@ impl App {
             busy: false,
             cancel: None,
             queue: VecDeque::new(),
+            attachments: Vec::new(),
             turn_started: None,
             model_label,
             model_id,
@@ -580,8 +583,11 @@ impl App {
         if self.read_only {
             return;
         }
+        let images = std::mem::take(&mut self.attachments);
+        let display = with_images(display, &images);
+        let q = Queued { prompt, images };
         if self.needs_model {
-            self.queue.push_back(prompt);
+            self.queue.push_back(q);
             self.items.push(Item::User(display));
             self.notice(
                 Level::Warn,
@@ -594,12 +600,62 @@ impl App {
         self.chat_scroll = 0;
         self.selected_tool = None;
         self.viewer.follow = true;
-        self.launch(prompt);
+        self.launch(q);
     }
 
-    fn launch(&mut self, prompt: String) {
+    /// Queue a message (with the current attachments) to send after this turn.
+    fn enqueue(&mut self, display: String, prompt: String) {
+        let images = std::mem::take(&mut self.attachments);
+        self.items.push(Item::User(with_images(display, &images)));
+        self.queue.push_back(Queued { prompt, images });
+        self.toast("Queued. It will be sent when the current request finishes.");
+    }
+
+    /// Attach an image file (pasted path, dropped file, `@` mention).
+    pub fn attach_image(&mut self, path: &std::path::Path) -> bool {
+        let store = match self.agent.try_lock() {
+            Ok(a) => a.ctx.images.clone(),
+            Err(_) => return false,
+        };
+        match store.store_file(path) {
+            Ok(img) => {
+                self.toast(format!(
+                    "Attached {} ({}). Backspace in an empty prompt removes it.",
+                    path.file_name().and_then(|n| n.to_str()).unwrap_or("image"),
+                    img.label()
+                ));
+                self.attachments.push(img);
+                true
+            }
+            Err(e) => {
+                self.toast(format!("Can't attach {}: {e:#}", path.display()));
+                false
+            }
+        }
+    }
+
+    /// Ctrl+V: an image on the clipboard.
+    fn paste_image(&mut self) {
+        let store = match self.agent.try_lock() {
+            Ok(a) => a.ctx.images.clone(),
+            Err(_) => return,
+        };
+        match crate::clipboard::read_image() {
+            Some(img) => match store.store(img) {
+                Ok((r, _)) => {
+                    self.toast(format!("Attached the clipboard image ({}).", r.label()));
+                    self.attachments.push(r);
+                }
+                Err(e) => self.toast(format!("Can't use the clipboard image: {e:#}")),
+            },
+            None => self.toast("No image on the clipboard."),
+        }
+    }
+
+    fn launch(&mut self, q: Queued) {
+        let Queued { prompt, images } = q;
         if let Some(r) = &self.remote {
-            r.send(prompt);
+            r.send(prompt, images);
             self.busy = true;
             self.streaming = false;
             self.turn_started = Some(Instant::now());
@@ -628,7 +684,7 @@ impl App {
                 None => prompt,
             };
             let mut a = agent.lock().await;
-            a.run(prompt, cancel).await;
+            a.run_with_images(prompt, images, cancel).await;
         });
     }
 
@@ -1638,6 +1694,17 @@ impl App {
     }
 
     pub fn on_paste(&mut self, text: String) {
+        // Terminals paste dropped files as their paths: attach images.
+        if self.overlay.is_none() && !self.read_only {
+            let paths = image_paths(&text);
+            if !paths.is_empty() {
+                self.focus = Focus::Editor;
+                for p in paths {
+                    self.attach_image(&p);
+                }
+                return;
+            }
+        }
         if self.overlay.is_none() && !self.read_only {
             self.focus = Focus::Editor;
             self.editor.paste(&text);
@@ -1717,6 +1784,22 @@ impl App {
             }
             KeyCode::Char('p') if ctrl => {
                 self.open_models();
+                return;
+            }
+            KeyCode::Char('v') if ctrl && self.focus == Focus::Editor && !self.read_only => {
+                self.paste_image();
+                return;
+            }
+            KeyCode::Backspace
+                if self.focus == Focus::Editor
+                    && self.editor.text().is_empty()
+                    && !self.attachments.is_empty() =>
+            {
+                self.attachments.pop();
+                self.toast(match self.attachments.len() {
+                    0 => "Removed the image.".to_string(),
+                    n => format!("Removed the last image; {n} left."),
+                });
                 return;
             }
             KeyCode::Char('\\') | KeyCode::Char('4') if ctrl => {
@@ -2069,9 +2152,7 @@ impl App {
             let full = self.editor.take();
             self.popup = None;
             if self.busy {
-                self.queue.push_back(full.clone());
-                self.items.push(Item::User(full));
-                self.toast("Queued. It will be sent when the current request finishes.");
+                self.enqueue(full.clone(), full);
             } else {
                 self.start(full.clone(), full);
             }
@@ -2091,9 +2172,7 @@ impl App {
                     .unwrap_or_else(|| full.clone())
             };
             if self.busy {
-                self.queue.push_back(prompt);
-                self.items.push(Item::User(full));
-                self.toast("Queued. It will be sent when the current request finishes.");
+                self.enqueue(full, prompt);
             } else {
                 self.start(full, prompt);
             }
@@ -2110,9 +2189,7 @@ impl App {
         self.popup = None;
         let prompt = self.attach_files(&full);
         if self.busy {
-            self.queue.push_back(prompt);
-            self.items.push(Item::User(full));
-            self.toast("Queued. It will be sent when the current request finishes.");
+            self.enqueue(full, prompt);
             return;
         }
         self.start(full, prompt);
@@ -2131,6 +2208,13 @@ impl App {
                 continue;
             }
             let path = self.cwd.join(p);
+            // Images are attached as images.
+            if std::fs::read(&path).is_ok_and(|b| pigeon_core::image::is_image(&b)) {
+                if self.attach_image(&path) {
+                    attached.push(p.to_string());
+                }
+                continue;
+            }
             if let Ok(meta) = std::fs::metadata(&path)
                 && meta.is_file()
                 && meta.len() <= 100_000
@@ -2840,6 +2924,16 @@ pub fn items_from_history(msgs: &[Message]) -> Vec<Item> {
                     });
                     items.push(Item::User(shown));
                 }
+                (Role::User, Block::Image(im)) => {
+                    let label = format!("[{}]", im.label());
+                    match items.last_mut() {
+                        Some(Item::User(t)) => {
+                            t.push('\n');
+                            t.push_str(&label);
+                        }
+                        _ => items.push(Item::User(label)),
+                    }
+                }
                 (Role::Assistant, Block::Text { text }) => items.push(Item::Assistant {
                     text: text.clone(),
                     cache: RefCell::new(None),
@@ -2923,4 +3017,72 @@ fn open_browser(url: &str) {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn();
+}
+
+/// A message waiting to be sent.
+#[derive(Clone, Debug)]
+pub struct Queued {
+    pub prompt: String,
+    pub images: Vec<pigeon_core::ImageRef>,
+}
+
+/// The chat line for a message, with its images listed.
+pub fn with_images(display: String, images: &[pigeon_core::ImageRef]) -> String {
+    if images.is_empty() {
+        return display;
+    }
+    let list: Vec<String> = images
+        .iter()
+        .enumerate()
+        .map(|(i, im)| format!("[Image #{} {}×{}]", i + 1, im.width, im.height))
+        .collect();
+    if display.trim().is_empty() {
+        list.join(" ")
+    } else {
+        format!("{display}\n{}", list.join(" "))
+    }
+}
+
+/// Image files named in pasted text (one path per line or space-separated,
+/// optionally quoted or as file:// URLs). Empty unless every piece is an
+/// existing image file, so ordinary text pastes are untouched.
+pub fn image_paths(text: &str) -> Vec<std::path::PathBuf> {
+    let t = text.trim();
+    if t.is_empty() || t.len() > 4096 {
+        return vec![];
+    }
+    let pieces: Vec<String> = if t.contains('\n') {
+        t.lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect()
+    } else if std::path::Path::new(t.trim_matches(['\'', '"'])).exists() {
+        vec![t.to_string()]
+    } else {
+        t.split_whitespace().map(String::from).collect()
+    };
+    let mut out = Vec::new();
+    for p in pieces {
+        let p = p.trim_matches(['\'', '"']);
+        let p = p
+            .strip_prefix("file://")
+            .unwrap_or(p)
+            .replace("%20", " ")
+            .replace("\\ ", " ");
+        let path = std::path::PathBuf::from(&p);
+        let ok = path.is_file()
+            && std::fs::File::open(&path)
+                .and_then(|mut f| {
+                    use std::io::Read;
+                    let mut head = [0u8; 32];
+                    let n = f.read(&mut head)?;
+                    Ok(pigeon_core::image::is_image(&head[..n]))
+                })
+                .unwrap_or(false);
+        if !ok {
+            return vec![];
+        }
+        out.push(path);
+    }
+    out
 }

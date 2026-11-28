@@ -667,7 +667,7 @@ pub async fn agents(cmd: &Option<AgentsCmd>) -> Result<i32> {
             println!("Follow it with: pigeon agents watch {}", &info.id[..8]);
             Ok(0)
         }
-        AgentsCmd::Send { id, text } => {
+        AgentsCmd::Send { id, text, images } => {
             let c = connect(false).await?;
             let id = resolve_agent(&c, id).await?;
             let _: Value = c
@@ -676,6 +676,18 @@ pub async fn agents(cmd: &Option<AgentsCmd>) -> Result<i32> {
                     SendMessage {
                         agent_id: id,
                         text: text.clone(),
+                        images: images
+                            .iter()
+                            .map(|p| pigeon_protocol::ImageInput {
+                                path: Some(
+                                    std::fs::canonicalize(p)
+                                        .unwrap_or_else(|_| p.clone())
+                                        .display()
+                                        .to_string(),
+                                ),
+                                data: None,
+                            })
+                            .collect(),
                     },
                 )
                 .await?;

@@ -127,7 +127,7 @@ async fn new_agent_and_approval_from_the_tui() {
         "mock:writer",
     );
     pigeon_tui::remote::start(&r).await.unwrap();
-    r.send("write out.txt".into());
+    r.send("write out.txt".into(), vec![]);
     // The service's approval shows up as the TUI's normal prompt.
     let AgentEvent::PermissionRequest(ask) =
         next(&mut rx, |e| matches!(e, AgentEvent::PermissionRequest(_))).await
@@ -243,7 +243,7 @@ async fn question_from_pigeond_answered_in_the_tui() {
         "mock:ask",
     );
     pigeon_tui::remote::start(&r).await.unwrap();
-    r.send("ask me".into());
+    r.send("ask me".into(), vec![]);
     let AgentEvent::Question(ask) = next(&mut rx, |e| matches!(e, AgentEvent::Question(_))).await
     else {
         unreachable!()

@@ -380,6 +380,19 @@ pub struct AgentRef {
 pub struct SendMessage {
     pub agent_id: String,
     pub text: String,
+    /// Images attached to the message.
+    #[serde(default)]
+    pub images: Vec<ImageInput>,
+}
+
+/// An image sent with a message: a file the daemon can read, or the bytes.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ImageInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Base64 file bytes (PNG, JPEG, GIF, WebP).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

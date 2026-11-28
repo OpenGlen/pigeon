@@ -43,7 +43,7 @@ impl Remote {
 
     /// Send a message, creating the agent first if needed. The agent is
     /// created empty so its id is known before any of its events arrive.
-    pub fn send(&self, prompt: String) {
+    pub fn send(&self, prompt: String, images: Vec<pigeon_core::ImageRef>) {
         let me = self.clone();
         tokio::spawn(async move {
             let id = match me.id() {
@@ -77,7 +77,7 @@ impl Remote {
                 .client
                 .call(
                     methods::AGENTS_SEND,
-                    json!({"agent_id": id, "text": prompt}),
+                    json!({"agent_id": id, "text": prompt, "images": images.iter().map(|i| json!({"path": i.path})).collect::<Vec<_>>()}),
                 )
                 .await;
             if let Err(e) = r {

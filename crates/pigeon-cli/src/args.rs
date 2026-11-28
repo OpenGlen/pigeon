@@ -188,7 +188,13 @@ pub enum AgentsCmd {
         watch: bool,
     },
     /// Send a follow-up message
-    Send { id: String, text: String },
+    Send {
+        id: String,
+        text: String,
+        /// Attach an image file (repeatable).
+        #[arg(long = "image")]
+        images: Vec<std::path::PathBuf>,
+    },
     /// Stop the agent's current request
     Stop { id: String },
     /// Remove a finished agent from the list (its session stays saved)

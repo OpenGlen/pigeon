@@ -590,13 +590,24 @@ impl Store {
         );
     }
 
-    pub fn send(&mut self, id: &str, text: String, cx: &mut Context<Self>) {
+    /// Send a message with image files attached (the service stores copies).
+    pub fn send_with_images(
+        &mut self,
+        id: &str,
+        text: String,
+        images: Vec<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(t) = self.timelines.get_mut(id) {
-            t.push_user(&text);
+            if !text.trim().is_empty() {
+                t.push_user(&text);
+            }
+            t.push_images(images.clone());
         }
+        let images: Vec<Value> = images.iter().map(|p| json!({"path": p})).collect();
         self.call(
             methods::AGENTS_SEND,
-            json!({"agent_id": id, "text": text}),
+            json!({"agent_id": id, "text": text, "images": images}),
             cx,
             |_, _: Value, cx| cx.notify(),
         );

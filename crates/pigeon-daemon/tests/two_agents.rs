@@ -238,6 +238,7 @@ async fn two_agents_with_approvals_over_the_socket() {
             SendMessage {
                 agent_id: reader.id.clone(),
                 text: "again".into(),
+                images: vec![],
             },
         )
         .await

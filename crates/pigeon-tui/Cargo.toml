@@ -29,9 +29,10 @@ syntect.workspace = true
 unicode-width.workspace = true
 chrono.workspace = true
 ignore.workspace = true
+# Clipboard images (and text on Windows) on every platform.
+arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
+image.workspace = true
 
-[target.'cfg(windows)'.dependencies]
-arboard = { version = "3", default-features = false }
 
 [dev-dependencies]
 pigeon-daemon.workspace = true

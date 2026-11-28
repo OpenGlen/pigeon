@@ -721,17 +721,28 @@ fn editor(f: &mut Frame, app: &mut App, r: Rect) {
     let typing = app.question.as_ref().is_some_and(|q| q.typing);
     let noting = app.ask.as_ref().is_some_and(|a| a.noting) || typing;
     let focused = app.focus == Focus::Editor || noting;
+    let with_images;
     let title = if typing {
         "Your answer"
     } else if noting {
         "Tell Pigeon what to do instead"
+    } else if !app.attachments.is_empty() {
+        let list: Vec<String> = app
+            .attachments
+            .iter()
+            .enumerate()
+            .map(|(i, im)| format!("[Image #{} {}×{}]", i + 1, im.width, im.height))
+            .collect();
+        with_images = format!("Prompt · {} · Backspace removes", list.join(" "));
+        with_images.as_str()
     } else {
         "Prompt"
     };
     let hints = if app.read_only {
         " read-only ".to_string()
     } else {
-        " Enter send · Alt+Enter new line · @ files · / commands · ↑ history ".to_string()
+        " Enter send · Alt+Enter new line · @ files · Ctrl+V image · / commands · ↑ history "
+            .to_string()
     };
     let block = pane(app, title, focused)
         .title_bottom(Line::from(Span::styled(hints, Style::default().fg(t.dim))).right_aligned());

@@ -1,0 +1,662 @@
+//! Settings: providers and keys, defaults, permission rules, keyboard, logs and data.
+
+use std::collections::HashMap;
+
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::{IconName, h_flex, v_flex};
+use gpui_kit::{
+    AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
+};
+
+use crate::state::Store;
+use crate::theme::{MONO_FONT, px, tokens, zoom};
+use crate::ui::{self, Status};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    Providers,
+    Defaults,
+    Permissions,
+    Keyboard,
+    Data,
+}
+
+impl Section {
+    const ALL: [Section; 5] = [
+        Section::Providers,
+        Section::Defaults,
+        Section::Permissions,
+        Section::Keyboard,
+        Section::Data,
+    ];
+    fn title(self) -> &'static str {
+        match self {
+            Section::Providers => "Providers & keys",
+            Section::Defaults => "Defaults",
+            Section::Permissions => "Permissions",
+            Section::Keyboard => "Keyboard",
+            Section::Data => "Logs & data",
+        }
+    }
+}
+
+pub const SHORTCUTS: &[(&str, &str)] = &[
+    ("Ctrl K", "Command palette"),
+    (
+        "Ctrl M",
+        "Change model (agent open) or pick the default model",
+    ),
+    ("Ctrl N", "New agent"),
+    ("Ctrl 1", "Agents board"),
+    ("Ctrl 2", "Approvals"),
+    ("Ctrl 3", "Sessions"),
+    ("Ctrl 4", "Projects"),
+    ("Ctrl ,", "Settings"),
+    ("Ctrl .", "Stop the open agent"),
+    ("Ctrl =  /  Ctrl −", "Zoom in / out"),
+    ("Ctrl 0", "Reset zoom"),
+    ("J / K", "Move through approvals"),
+    ("A / D", "Allow once / deny the selected approval"),
+    ("Enter / Shift Enter", "Send / new line in the message box"),
+    ("Ctrl Q", "Quit"),
+];
+
+pub struct SettingsView {
+    store: Entity<Store>,
+    section: Section,
+    keys: HashMap<String, Entity<InputState>>,
+    model: Entity<InputState>,
+    mode: Entity<InputState>,
+    searxng: Entity<InputState>,
+    idle: Entity<InputState>,
+    new_rule: Entity<InputState>,
+    loaded_defaults: bool,
+}
+
+impl SettingsView {
+    pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe_in(&store, window, |this, store, window, cx| {
+            // Fill the default fields once the settings arrive.
+            if !this.loaded_defaults
+                && let Some(s) = store.read(cx).settings.clone()
+            {
+                this.loaded_defaults = true;
+                let set = |e: &Entity<InputState>,
+                           v: Option<String>,
+                           window: &mut Window,
+                           cx: &mut Context<Self>| {
+                    e.update(cx, |st, cx| st.set_value(v.unwrap_or_default(), window, cx));
+                };
+                set(&this.model, s.model, window, cx);
+                set(&this.mode, s.mode, window, cx);
+                set(&this.searxng, s.searxng_url, window, cx);
+                set(
+                    &this.idle,
+                    s.idle_minutes.map(|n| n.to_string()),
+                    window,
+                    cx,
+                );
+            }
+            cx.notify();
+        })
+        .detach();
+        let input = |ph: &str, window: &mut Window, cx: &mut Context<Self>| {
+            let ph = ph.to_string();
+            cx.new(|cx| InputState::new(window, cx).placeholder(ph))
+        };
+        Self {
+            model: input(
+                "e.g. dashscope:qwen-plus (empty: first local model)",
+                window,
+                cx,
+            ),
+            mode: input("default, accept-edits, plan or bypass", window, cx),
+            searxng: input("e.g. http://localhost:8888", window, cx),
+            idle: input("10", window, cx),
+            new_rule: input(
+                "Rule, e.g. shell:cargo test*  or  web_fetch:docs.rs",
+                window,
+                cx,
+            ),
+            store,
+            section: Section::Providers,
+            keys: HashMap::new(),
+            loaded_defaults: false,
+        }
+    }
+
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.loaded_defaults = false;
+        self.store.update(cx, |s, cx| {
+            s.refresh_history(cx);
+            s.refresh_settings(cx);
+        });
+    }
+
+    pub fn show(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.section = section;
+        cx.notify();
+    }
+
+    fn key_input(
+        &mut self,
+        provider: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if let Some(e) = self.keys.get(provider) {
+            return e.clone();
+        }
+        let e = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("Paste an API key")
+        });
+        self.keys.insert(provider.to_string(), e.clone());
+        e
+    }
+
+    fn heading(title: &str, sub: &str) -> impl IntoElement {
+        let t = tokens();
+        v_flex()
+            .gap(px(4.))
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title.to_string()),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(t.muted)
+                    .child(sub.to_string()),
+            )
+    }
+
+    fn row(label: &str, body: impl IntoElement) -> impl IntoElement {
+        let t = tokens();
+        h_flex()
+            .gap(px(14.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(t.line)
+            .child(
+                div()
+                    .w(px(150.))
+                    .flex_none()
+                    .text_color(t.muted)
+                    .child(label.to_string()),
+            )
+            .child(div().flex_1().min_w_0().child(body))
+    }
+
+    fn providers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens();
+        let store = self.store.read(cx);
+        let (providers, loading) = (store.providers.clone(), store.providers_loading);
+        let mut col = v_flex().gap(px(12.)).child(
+            h_flex()
+                .child(Self::heading(
+                    "Providers & keys",
+                    "Keys are stored in the system keychain. Environment variables such as DASHSCOPE_API_KEY take priority.",
+                ))
+                .child(div().flex_1())
+                .child(
+                    Button::new("test-providers")
+                        .icon(IconName::RefreshCw)
+                        .label(if loading { "Checking…" } else { "Test connections" })
+                        .on_click(cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.refresh_providers(cx)))),
+                ),
+        );
+        if providers.is_empty() {
+            col = col.child(div().text_color(t.dim).child(if loading {
+                "Checking providers…"
+            } else {
+                "No providers loaded yet."
+            }));
+        }
+        for p in providers {
+            let (status, text) = match (&p.error, p.needs_key && p.key.is_none()) {
+                (_, true) => (Status::Idle, "No key".to_string()),
+                (Some(e), _) => (
+                    Status::Stopped,
+                    e.lines().next().unwrap_or("").chars().take(80).collect(),
+                ),
+                (None, _) => (
+                    Status::Done,
+                    format!("Connected · {} models", p.models.len()),
+                ),
+            };
+            let mut card = v_flex()
+                .p(px(14.))
+                .gap(px(8.))
+                .rounded(px(10.))
+                .bg(t.s2)
+                .border_1()
+                .border_color(t.line)
+                .child(
+                    h_flex()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(p.label.clone()),
+                        )
+                        .child(
+                            div()
+                                .font_family(MONO_FONT)
+                                .text_size(px(11.5))
+                                .text_color(t.dim)
+                                .child(p.name.clone()),
+                        )
+                        .child(div().flex_1())
+                        .child(ui::dot(status))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(status.color(&t))
+                                .child(text),
+                        ),
+                )
+                .child(
+                    div()
+                        .font_family(MONO_FONT)
+                        .text_size(px(11.5))
+                        .text_color(t.dim)
+                        .child(p.base_url.clone()),
+                );
+            if p.needs_key {
+                let input = self.key_input(&p.name, window, cx);
+                let (save_name, rm_name, inp) = (p.name.clone(), p.name.clone(), input.clone());
+                card = card.child(
+                    h_flex()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .w(px(150.))
+                                .text_size(px(12.5))
+                                .text_color(t.muted)
+                                .child(match &p.key {
+                                    Some(src) => format!("Key: {src}"),
+                                    None => "Key: not set".into(),
+                                }),
+                        )
+                        .child(div().flex_1().child(Input::new(&input).mask_toggle()))
+                        .child(
+                            Button::new(SharedString::from(format!("save-key-{}", p.name)))
+                                .primary()
+                                .label("Save")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let key = inp.read(cx).value().trim().to_string();
+                                    if key.is_empty() {
+                                        return;
+                                    }
+                                    inp.update(cx, |s, cx| s.set_value("", window, cx));
+                                    let name = save_name.clone();
+                                    this.store.update(cx, |s, cx| s.set_key(&name, key, cx));
+                                })),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("rm-key-{}", p.name)))
+                                .ghost()
+                                .label("Remove")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let name = rm_name.clone();
+                                    this.store.update(cx, |s, cx| s.remove_key(&name, cx));
+                                })),
+                        ),
+                );
+            }
+            if !p.models.is_empty() {
+                let sample: Vec<String> = p.models.iter().take(6).cloned().collect();
+                let more = p.models.len().saturating_sub(sample.len());
+                card = card.child(div().text_size(px(12.)).text_color(t.muted).child(format!(
+                    "{}{}",
+                    sample.join(", "),
+                    if more > 0 {
+                        format!(" and {more} more")
+                    } else {
+                        String::new()
+                    }
+                )));
+            }
+            col = col.child(card);
+        }
+        col.into_any_element()
+    }
+
+    fn defaults(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let field = |id: &'static str,
+                     key: &'static str,
+                     input: &Entity<InputState>,
+                     cx: &mut Context<Self>| {
+            let inp = input.clone();
+            h_flex()
+                .gap(px(8.))
+                .child(div().flex_1().child(Input::new(input)))
+                .child(Button::new(id).label("Save").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        let v = inp.read(cx).value().trim().to_string();
+                        this.store.update(cx, |s, cx| s.set_setting(key, v, cx));
+                    },
+                )))
+        };
+        v_flex()
+            .gap(px(12.))
+            .child(Self::heading(
+                "Defaults",
+                "Used for new agents. Saved to your global config.toml; comments in it are kept.",
+            ))
+            .child(Self::row(
+                "Model",
+                field("save-model", "model", &self.model, cx),
+            ))
+            .child(Self::row(
+                "Permission mode",
+                field("save-mode", "mode", &self.mode, cx),
+            ))
+            .child(Self::row(
+                "Web search (SearXNG)",
+                field("save-searx", "searxng_url", &self.searxng, cx),
+            ))
+            .child(Self::row(
+                "Zoom",
+                div().child(format!(
+                    "{:.0}%  ·  Ctrl = / Ctrl − / Ctrl 0",
+                    zoom() * 100.
+                )),
+            ))
+            .into_any_element()
+    }
+
+    fn permissions(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens();
+        let store = self.store.read(cx);
+        let rules = store.rules.clone();
+        let asked = store.summary.asked_often.clone();
+        let rule_input = self.new_rule.clone();
+        let rule_input2 = self.new_rule.clone();
+        let mut col = v_flex()
+            .gap(px(12.))
+            .child(Self::heading(
+                "Permissions",
+                "Rules decide what agents may do without asking. Deny rules win over allow rules.",
+            ))
+            .child(
+                h_flex()
+                    .gap(px(8.))
+                    .child(div().flex_1().child(Input::new(&self.new_rule)))
+                    .child(Button::new("add-allow").label("Allow everywhere").on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            let r = rule_input.read(cx).value().trim().to_string();
+                            if !r.is_empty() {
+                                rule_input.update(cx, |s, cx| s.set_value("", window, cx));
+                                this.store
+                                    .update(cx, |s, cx| s.add_rule("allow", r, None, cx));
+                            }
+                        }),
+                    ))
+                    .child(
+                        Button::new("add-deny")
+                            .danger()
+                            .label("Deny everywhere")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let r = rule_input2.read(cx).value().trim().to_string();
+                                if !r.is_empty() {
+                                    rule_input2.update(cx, |s, cx| s.set_value("", window, cx));
+                                    this.store
+                                        .update(cx, |s, cx| s.add_rule("deny", r, None, cx));
+                                }
+                            })),
+                    ),
+            );
+        if !asked.is_empty() {
+            col = col.child(ui::section("Asked often (last 7 days)"));
+            for a in asked.into_iter().take(8) {
+                let rule = format!("{}:{}", a.tool, a.subject);
+                let r2 = rule.clone();
+                col = col.child(
+                    h_flex()
+                        .gap(px(10.))
+                        .px(px(12.))
+                        .py(px(8.))
+                        .rounded(px(8.))
+                        .bg(t.s2)
+                        .border_1()
+                        .border_color(t.line)
+                        .child(ui::dot(Status::Waiting))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .font_family(MONO_FONT)
+                                .text_size(px(12.))
+                                .child(rule.clone()),
+                        )
+                        .child(div().text_size(px(12.)).text_color(t.dim).child(format!(
+                            "approved {}× in {} project(s)",
+                            a.count, a.projects
+                        )))
+                        .child(
+                            Button::new(SharedString::from(format!("promote-{rule}")))
+                                .label("Always allow")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let r = r2.clone();
+                                    this.store
+                                        .update(cx, |s, cx| s.add_rule("allow", r, None, cx));
+                                })),
+                        ),
+                );
+            }
+        }
+        col = col.child(ui::section("Rules"));
+        if rules.is_empty() {
+            col = col.child(
+                div()
+                    .text_color(t.dim)
+                    .text_size(px(12.5))
+                    .child("No rules yet. Answering \"always allow\" on an approval adds one."),
+            );
+        }
+        let mut table = v_flex().rounded(px(10.)).border_1().border_color(t.line);
+        for r in rules {
+            let r2 = r.clone();
+            let color = if r.effect == "deny" { t.red } else { t.green };
+            table = table.child(
+                h_flex()
+                    .gap(px(12.))
+                    .px(px(12.))
+                    .py(px(7.))
+                    .border_b_1()
+                    .border_color(t.line)
+                    .text_size(px(12.5))
+                    .child(div().w(px(46.)).text_color(color).child(r.effect.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font_family(MONO_FONT)
+                            .text_size(px(12.))
+                            .child(r.rule.clone()),
+                    )
+                    .child(
+                        div()
+                            .w(px(160.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(t.dim)
+                            .child(if r.scope == "global" {
+                                "everywhere".to_string()
+                            } else {
+                                let proj = std::path::Path::new(&r.file)
+                                    .parent()
+                                    .and_then(|p| p.parent())
+                                    .map(|p| p.display().to_string())
+                                    .unwrap_or_default();
+                                crate::views::board::project_name(&proj)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .w(px(80.))
+                            .text_color(t.dim)
+                            .child(format!("{} uses", r.hits)),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!(
+                            "rm-{}-{}-{}",
+                            r.effect, r.rule, r.file
+                        )))
+                        .ghost()
+                        .icon(IconName::Close)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let r = r2.clone();
+                            this.store.update(cx, |s, cx| s.remove_rule(&r, cx));
+                        })),
+                    ),
+            );
+        }
+        col.child(table).into_any_element()
+    }
+
+    fn keyboard(&self) -> AnyElement {
+        let mut col = v_flex()
+            .gap(px(4.))
+            .child(Self::heading("Keyboard", "Shortcuts in Pigeon Desktop."));
+        for (k, what) in SHORTCUTS {
+            col = col.child(Self::row(what, ui::kbd(*k)));
+        }
+        col.into_any_element()
+    }
+
+    fn data(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let s = self.store.read(cx).settings.clone().unwrap_or_default();
+        let idle = self.idle.clone();
+        let logs = s.logs_dir.clone();
+        let mono = |v: String| div().font_family(MONO_FONT).text_size(px(12.)).child(v);
+        v_flex()
+            .gap(px(12.))
+            .child(Self::heading(
+                "Logs & data",
+                "Where Pigeon keeps things on this computer.",
+            ))
+            .child(Self::row("Config file", mono(s.config_file)))
+            .child(Self::row("Sessions and ledger", mono(s.data_dir)))
+            .child(Self::row(
+                "Logs",
+                h_flex().gap(px(8.)).child(mono(s.logs_dir)).child(
+                    Button::new("open-logs")
+                        .ghost()
+                        .icon(IconName::FolderOpen)
+                        .label("Open")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Err(e) = open_path(&logs) {
+                                this.store.update(cx, |s, cx| {
+                                    s.toast(format!("Could not open the folder: {e}"), cx)
+                                });
+                            }
+                        })),
+                ),
+            ))
+            .child(Self::row(
+                "Service idle stop (min)",
+                h_flex()
+                    .gap(px(8.))
+                    .child(div().w(px(120.)).child(Input::new(&self.idle)))
+                    .child(Button::new("save-idle").label("Save").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            let v = idle.read(cx).value().trim().to_string();
+                            this.store
+                                .update(cx, |s, cx| s.set_setting("idle_minutes", v, cx));
+                        },
+                    ))),
+            ))
+            .into_any_element()
+    }
+}
+
+/// Open a folder in the system file manager.
+pub fn open_path(path: &str) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let cmd = "open";
+    #[cfg(target_os = "windows")]
+    let cmd = "explorer";
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let cmd = "xdg-open";
+    std::process::Command::new(cmd)
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens();
+        let mut nav = v_flex()
+            .w(px(200.))
+            .flex_none()
+            .h_full()
+            .p(px(10.))
+            .gap(px(2.))
+            .bg(t.s1)
+            .border_r_1()
+            .border_color(t.line);
+        for s in Section::ALL {
+            let on = s == self.section;
+            nav = nav.child(
+                div()
+                    .id(SharedString::from(format!("set-{}", s.title())))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .text_color(if on { t.text } else { t.muted })
+                    .when_some_bg(on.then_some(t.s4))
+                    .hover(|st| st.bg(t.s3))
+                    .on_click(cx.listener(move |this, _, _, cx| this.show(s, cx)))
+                    .child(s.title()),
+            );
+        }
+        let body = match self.section {
+            Section::Providers => self.providers(window, cx),
+            Section::Defaults => self.defaults(cx),
+            Section::Permissions => self.permissions(cx),
+            Section::Keyboard => self.keyboard(),
+            Section::Data => self.data(cx),
+        };
+        h_flex()
+            .size_full()
+            .min_h_0()
+            .bg(t.canvas)
+            .child(nav)
+            .child(
+                div()
+                    .id("settings-scroll")
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .child(div().max_w(px(860.)).p(px(24.)).child(body)),
+            )
+    }
+}
+
+trait WhenBg: Styled + Sized {
+    fn when_some_bg(self, c: Option<gpui_kit::Hsla>) -> Self {
+        match c {
+            Some(c) => self.bg(c),
+            None => self,
+        }
+    }
+}
+impl<T: Styled> WhenBg for T {}

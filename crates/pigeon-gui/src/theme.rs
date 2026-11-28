@@ -4,7 +4,60 @@
 use std::borrow::Cow;
 
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, Hsla, Pixels, px, rgb};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use gpui_kit::{App, Hsla, Pixels, Window, rgb};
+
+// ------------------------------------------------------------------ zoom
+
+static ZOOM: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0f32
+pub const ZOOM_MIN: f32 = 0.6;
+pub const ZOOM_MAX: f32 = 2.0;
+
+/// Current UI zoom (1.0 = 100%).
+pub fn zoom() -> f32 {
+    f32::from_bits(ZOOM.load(Ordering::Relaxed))
+}
+
+/// A size in the app's layout: logical pixels scaled by the zoom.
+pub fn px(v: f32) -> Pixels {
+    gpui_kit::px(v * zoom())
+}
+
+fn zoom_file() -> Option<std::path::PathBuf> {
+    pigeon_config::Dirs::detect()
+        .ok()
+        .map(|d| d.state.join("desktop-zoom"))
+}
+
+/// Zoom saved from the last run.
+pub fn load_zoom() {
+    let z = zoom_file()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|s| s.trim().parse::<f32>().ok())
+        .unwrap_or(1.0);
+    ZOOM.store(z.clamp(ZOOM_MIN, ZOOM_MAX).to_bits(), Ordering::Relaxed);
+}
+
+/// Set the zoom, rescale widget text, save it and redraw.
+pub fn set_zoom(z: f32, window: &mut Window, cx: &mut App) {
+    let z = (z.clamp(ZOOM_MIN, ZOOM_MAX) * 10.).round() / 10.;
+    ZOOM.store(z.to_bits(), Ordering::Relaxed);
+    apply_zoom(window, cx);
+    if let Some(f) = zoom_file() {
+        if let Some(d) = f.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(f, format!("{z}"));
+    }
+    window.refresh();
+}
+
+/// Root font size and widget text follow the zoom.
+pub fn apply_zoom(window: &mut Window, cx: &mut App) {
+    window.set_rem_size(px(16.));
+    Theme::global_mut(cx).font_size = px(13.);
+}
 
 /// Colors and sizes used across the app.
 #[derive(Clone, Copy)]

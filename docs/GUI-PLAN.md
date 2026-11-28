@@ -164,7 +164,7 @@ Each phase ends with a commit and something you can run.
 | **G1 Service** ✓ | `pigeon-protocol`, `pigeon-daemon` (`pigeond`), `pigeon-client`; core changes from section 6; FileGuard; `pigeon daemon status/stop` | Two agents run at once through `pigeond` from a test client; approvals answered over the socket; stale-write check covered by tests |
 | **G2 Agents board + workspace** ✓ (not yet checked by eye) | Board with live cards and approvals rail; agent workspace with timeline, inline approvals, composer, viewer tabs | You start two agents from the GUI, approve their edits, and watch both stream |
 | **G3 Approvals, projects, sessions** ✓ (not yet checked by eye) | Approvals inbox; projects and recent sessions; resume and read-only replay | Approvals from several agents are cleared from the inbox with the keyboard |
-| **G4 Settings, palette, model picker** | Providers and keys (with connection test), models, permissions (rules, usage counts, "asked often"), keyboard, logs; Ctrl K and Ctrl M | Settings changes are saved to config/keychain and take effect without restarting |
+| **G4 Settings, palette, model picker** ✓ (not yet checked by eye) | Providers and keys (with connection test), models, permissions (rules, usage counts, "asked often"), keyboard, logs; Ctrl K and Ctrl M | Settings changes are saved to config/keychain and take effect without restarting |
 | **G5 TUI client mode** | `pigeon --attach` connects the TUI to `pigeond` and shows or controls the same agents | The same agent is visible and answerable from both the GUI and the TUI |
 | **G6 Polish and packaging** | Light theme and the TUI themes; notifications; accessibility check (keyboard-only, screen reader labels); packages: `.deb` + AppImage (Linux), `.dmg` (macOS), `.msi` (Windows) | Installable builds for all three platforms, built by CI |
 | **Later, with Phases 2–3** | MCP servers screen, Skills screen, per-tool MCP permissions | — |
@@ -217,3 +217,11 @@ Each phase ends with a commit and something you can run.
 - Service: `projects.list` (projects found from saved sessions plus live agents, with branch, instruction files, session count, last activity), `sessions.list` across all projects, `agents.resume` (a saved session becomes a live agent again with its history; the same session can't be opened twice).
 - Desktop: Projects screen (project cards, "New agent here", "Open folder" with the system folder picker), Sessions screen (all sessions with Resume and Replay), read-only Replay view with "Resume as agent".
 - Found while testing: sessions didn't record their project folder in listings (an edit hadn't applied); fixed and covered by tests.
+
+## 15. G4 results (2026-11-28)
+
+- Service: `providers.set_key` / `providers.remove_key` (system keychain), `config.get` / `config.set` for model, mode, theme, SearXNG URL and idle minutes. Edits keep the comments in config.toml, including a comment above a removed key.
+- Settings screen: Providers & keys (status from a live connection check, masked key field, save/remove, models found), Defaults, Permissions (add allow/deny rules, rules with how often each was used, remove, "asked often" approvals turned into an allow rule with one click), Keyboard, Logs & data (paths, open the logs folder, service idle stop).
+- Ctrl K palette: commands, agents, sessions (replay) and "resume as agent"; every typed word must match. Ctrl M model picker: models from all providers; changes the open agent's model, or the default model on other screens; a typed `provider:model` not in the list is accepted.
+- Zoom (asked for during G4): Ctrl = / Ctrl + / Ctrl − / Ctrl 0, 60–200% in 10% steps, saved between runs (`<state>/desktop-zoom`). All app sizes go through a scaled `px()`; the widget library's text size and the root font size follow it.
+- New shortcuts: Ctrl 3 sessions, Ctrl 4 projects, Ctrl , settings.

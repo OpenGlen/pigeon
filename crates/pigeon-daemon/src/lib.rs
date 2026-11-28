@@ -403,6 +403,75 @@ impl Daemon {
             .collect())
     }
 
+    // ------------------------------------------------------------ settings
+
+    pub fn set_key(&self, provider: &str, key: &str) -> Result<()> {
+        let key = key.trim();
+        if key.is_empty() {
+            bail!("the key is empty");
+        }
+        pigeon_config::keys::keychain_set(provider, key)
+    }
+
+    pub fn remove_key(&self, provider: &str) -> Result<bool> {
+        pigeon_config::keys::keychain_delete(provider)
+    }
+
+    pub fn settings(&self) -> Result<pigeon_protocol::GlobalSettings> {
+        let dirs = &self.0.opts.dirs;
+        let file = dirs.config_file();
+        let cfg = if file.exists() {
+            pigeon_config::read_file(&file)?
+        } else {
+            Default::default()
+        };
+        Ok(pigeon_protocol::GlobalSettings {
+            model: cfg.model,
+            mode: cfg.mode,
+            theme: cfg.theme,
+            searxng_url: cfg.web_search.searxng_url,
+            idle_minutes: cfg.daemon.idle_minutes,
+            config_file: file.display().to_string(),
+            data_dir: dirs.data.display().to_string(),
+            logs_dir: dirs.logs().display().to_string(),
+        })
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        let v = value.trim();
+        let (path, val): (&str, Option<toml_edit::Value>) = match key {
+            "model" => {
+                if !v.is_empty() {
+                    let cfg =
+                        pigeon_config::load(&self.0.opts.dirs, &std::env::current_dir()?)?.config;
+                    pigeon_config::resolve_model(&cfg, v)?;
+                }
+                ("model", (!v.is_empty()).then(|| v.into()))
+            }
+            "mode" => {
+                if !v.is_empty() {
+                    v.parse::<Mode>().map_err(|e| anyhow!(e))?;
+                }
+                ("mode", (!v.is_empty()).then(|| v.into()))
+            }
+            "theme" => ("theme", (!v.is_empty()).then(|| v.into())),
+            "searxng_url" => ("web_search.searxng_url", (!v.is_empty()).then(|| v.into())),
+            "idle_minutes" => {
+                let n: Option<i64> = if v.is_empty() {
+                    None
+                } else {
+                    Some(
+                        v.parse()
+                            .map_err(|_| anyhow!("idle_minutes must be a whole number"))?,
+                    )
+                };
+                ("daemon.idle_minutes", n.map(Into::into))
+            }
+            other => bail!("unknown setting {other}"),
+        };
+        rules::set_setting(&self.0.opts.dirs.config_file(), path, val)
+    }
+
     // ------------------------------------------------------------ rules
 
     fn rules_file(&self, project: Option<&str>) -> Result<PathBuf> {

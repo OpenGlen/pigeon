@@ -90,6 +90,19 @@ async fn dispatch(
                     .map(|s| serde_json::to_value(s).unwrap()))?
             }
             methods::PROJECTS_LIST => serde_json::to_value(d.projects()).unwrap(),
+            methods::PROVIDERS_SET_KEY => {
+                let p: pigeon_protocol::SetKey = params(req.params)?;
+                to(d.set_key(&p.provider, &p.key).map(|_| json!({"ok": true})))?
+            }
+            methods::PROVIDERS_REMOVE_KEY => {
+                let p: pigeon_protocol::SetKey = params(req.params)?;
+                to(d.remove_key(&p.provider).map(|r| json!({"removed": r})))?
+            }
+            methods::CONFIG_GET => to(d.settings().map(|s| serde_json::to_value(s).unwrap()))?,
+            methods::CONFIG_SET => {
+                let p: pigeon_protocol::SetSetting = params(req.params)?;
+                to(d.set_setting(&p.key, &p.value).map(|_| json!({"ok": true})))?
+            }
             methods::AGENTS_RESUME => {
                 let p: pigeon_protocol::ResumeAgent = params(req.params)?;
                 to(d.resume_agent(p)

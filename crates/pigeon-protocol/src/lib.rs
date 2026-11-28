@@ -36,6 +36,10 @@ pub mod methods {
     pub const LEDGER_SUMMARY: &str = "ledger.summary";
     pub const PROJECTS_LIST: &str = "projects.list";
     pub const AGENTS_RESUME: &str = "agents.resume";
+    pub const PROVIDERS_SET_KEY: &str = "providers.set_key";
+    pub const PROVIDERS_REMOVE_KEY: &str = "providers.remove_key";
+    pub const CONFIG_GET: &str = "config.get";
+    pub const CONFIG_SET: &str = "config.set";
 }
 
 /// Event kinds carried in [`EventEnvelope::kind`].
@@ -383,6 +387,34 @@ pub struct ResumeAgent {
     pub model: Option<String>,
     #[serde(default)]
     pub prompt: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SetKey {
+    pub provider: String,
+    pub key: String,
+}
+
+/// Global settings the desktop app edits.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct GlobalSettings {
+    pub model: Option<String>,
+    pub mode: Option<String>,
+    pub theme: Option<String>,
+    pub searxng_url: Option<String>,
+    pub idle_minutes: Option<u64>,
+    /// Paths, for display.
+    pub config_file: String,
+    pub data_dir: String,
+    pub logs_dir: String,
+}
+
+/// Change one global setting: `model`, `mode`, `theme`, `searxng_url` or `idle_minutes`.
+/// An empty value removes it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SetSetting {
+    pub key: String,
+    pub value: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

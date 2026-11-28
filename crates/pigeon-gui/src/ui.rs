@@ -3,9 +3,10 @@
 // Some helpers are used only by the screens added in G2 and later.
 #![allow(dead_code)]
 
+use crate::theme::px;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, Div, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div, px,
+    AnyElement, Div, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div,
 };
 
 use crate::theme::{MONO_FONT, Tokens, tokens};

@@ -184,3 +184,7 @@ Crates: `pigeon-core` (message model, agent loop, permissions, sessions), `pigeo
 ## License
 
 Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.
+
+### Desktop shortcuts
+
+Ctrl K command palette · Ctrl M model picker · Ctrl N new agent · Ctrl 1–4 agents / approvals / sessions / projects · Ctrl , settings · Ctrl . stop agent · Ctrl = / Ctrl − / Ctrl 0 zoom · Ctrl Q quit.

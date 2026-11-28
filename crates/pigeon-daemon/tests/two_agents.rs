@@ -458,3 +458,47 @@ async fn projects_sessions_and_resume() {
     );
     env.daemon.0.shutdown.cancel();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_read_and_write() {
+    let env = start().await;
+    let client = Client::connect(&env.endpoint).await.unwrap();
+    let _: Value = client
+        .call(
+            methods::CONFIG_SET,
+            json!({"key": "mode", "value": "accept-edits"}),
+        )
+        .await
+        .unwrap();
+    let _: Value = client
+        .call(
+            methods::CONFIG_SET,
+            json!({"key": "idle_minutes", "value": "5"}),
+        )
+        .await
+        .unwrap();
+    let s: pigeon_protocol::GlobalSettings =
+        client.call(methods::CONFIG_GET, json!({})).await.unwrap();
+    assert_eq!(s.mode.as_deref(), Some("accept-edits"));
+    assert_eq!(s.idle_minutes, Some(5));
+    assert!(
+        client
+            .call::<_, Value>(methods::CONFIG_SET, json!({"key": "mode", "value": "yolo"}))
+            .await
+            .is_err()
+    );
+    assert!(
+        client
+            .call::<_, Value>(methods::CONFIG_SET, json!({"key": "nope", "value": "1"}))
+            .await
+            .is_err()
+    );
+    let _: Value = client
+        .call(methods::CONFIG_SET, json!({"key": "mode", "value": ""}))
+        .await
+        .unwrap();
+    let s: pigeon_protocol::GlobalSettings =
+        client.call(methods::CONFIG_GET, json!({})).await.unwrap();
+    assert_eq!(s.mode, None);
+    env.daemon.0.shutdown.cancel();
+}

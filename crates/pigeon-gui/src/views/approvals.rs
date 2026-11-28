@@ -1,10 +1,11 @@
 //! Approvals inbox: every request no rule covers, from every agent.
 
+use crate::theme::px;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
     Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
 use pigeon_core::Preview;
 use pigeon_protocol::Answer;

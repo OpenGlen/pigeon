@@ -2,11 +2,12 @@
 
 use std::time::Duration;
 
+use crate::theme::px;
 use gpui_kit::component::{Icon, IconName, TitleBar, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    actions, div, px,
+    actions, div,
 };
 use pigeon_protocol::Answer;
 
@@ -17,6 +18,8 @@ use crate::views::agent::AgentView;
 use crate::views::approvals::ApprovalsView;
 use crate::views::board::{BoardEvent, BoardView, project_name};
 use crate::views::history::{HistoryEvent, HistoryView, ReplayView};
+use crate::views::palette::{self, Action, Item, PaletteEvent, PaletteView};
+use crate::views::settings::{Section, SettingsView};
 
 actions!(
     pigeon,
@@ -28,7 +31,15 @@ actions!(
         NextApproval,
         PrevApproval,
         AllowApproval,
-        DenyApproval
+        DenyApproval,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
+        OpenPalette,
+        PickModel,
+        GoSessions,
+        GoProjects,
+        GoSettings
     ]
 );
 
@@ -43,7 +54,18 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
         KeyBinding::new("k", PrevApproval, Some("Approvals")),
         KeyBinding::new("a", AllowApproval, Some("Approvals")),
         KeyBinding::new("d", DenyApproval, Some("Approvals")),
+        KeyBinding::new("ctrl-=", ZoomIn, None),
+        KeyBinding::new("ctrl-+", ZoomIn, None),
+        KeyBinding::new("ctrl-shift-=", ZoomIn, None),
+        KeyBinding::new("ctrl--", ZoomOut, None),
+        KeyBinding::new("ctrl-0", ZoomReset, None),
+        KeyBinding::new("ctrl-k", OpenPalette, None),
+        KeyBinding::new("ctrl-m", PickModel, None),
+        KeyBinding::new("ctrl-3", GoSessions, None),
+        KeyBinding::new("ctrl-4", GoProjects, None),
+        KeyBinding::new("ctrl-,", GoSettings, None),
     ]);
+    palette::bind_keys(cx);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,6 +105,8 @@ pub struct Shell {
     projects: Entity<HistoryView>,
     sessions: Entity<HistoryView>,
     replay: Option<Entity<ReplayView>>,
+    settings: Entity<SettingsView>,
+    palette: Option<Entity<PaletteView>>,
 }
 
 impl Shell {
@@ -90,6 +114,7 @@ impl Shell {
         let store = cx.new(Store::new);
         let board = cx.new(|cx| BoardView::new(store.clone(), window, cx));
         let approvals = cx.new(|cx| ApprovalsView::new(store.clone(), cx));
+        let settings = cx.new(|cx| SettingsView::new(store.clone(), window, cx));
         let projects = cx.new(|cx| HistoryView::new(store.clone(), false, cx));
         let sessions = cx.new(|cx| HistoryView::new(store.clone(), true, cx));
         for h in [&projects, &sessions] {
@@ -165,6 +190,8 @@ impl Shell {
             projects,
             sessions,
             replay: None,
+            settings,
+            palette: None,
         }
     }
 
@@ -188,9 +215,264 @@ impl Shell {
         match route {
             Route::Projects => self.projects.update(cx, |h, cx| h.refresh(cx)),
             Route::Sessions => self.sessions.update(cx, |h, cx| h.refresh(cx)),
+            Route::Settings => self.settings.update(cx, |v, cx| v.refresh(cx)),
             _ => {}
         }
         self.route = route;
+        cx.notify();
+    }
+
+    fn open_overlay(
+        &mut self,
+        title: &str,
+        placeholder: &str,
+        items: Vec<Item>,
+        mono: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (title, placeholder) = (title.to_string(), placeholder.to_string());
+        let p = cx.new(|cx| PaletteView::new(&title, &placeholder, items, mono, window, cx));
+        cx.subscribe_in(&p, window, |this, _, ev: &PaletteEvent, window, cx| {
+            this.palette = None;
+            if let PaletteEvent::Pick(a) = ev {
+                this.run(a.clone(), window, cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        self.palette = Some(p);
+        cx.notify();
+    }
+
+    fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cmd = |icon, label: &str, hint: &str, action| Item {
+            group: "Commands",
+            icon,
+            label: label.into(),
+            hint: hint.into(),
+            action,
+        };
+        let mut items = vec![
+            cmd(IconName::Plus, "New agent", "Ctrl N", Action::NewAgent),
+            cmd(
+                IconName::LayoutDashboard,
+                "Go to Agents",
+                "Ctrl 1",
+                Action::Go(Route::Agents),
+            ),
+            cmd(
+                IconName::Inbox,
+                "Go to Approvals",
+                "Ctrl 2",
+                Action::Go(Route::Approvals),
+            ),
+            cmd(
+                IconName::BookOpen,
+                "Go to Sessions",
+                "Ctrl 3",
+                Action::Go(Route::Sessions),
+            ),
+            cmd(
+                IconName::FolderOpen,
+                "Go to Projects",
+                "Ctrl 4",
+                Action::Go(Route::Projects),
+            ),
+            cmd(
+                IconName::Settings,
+                "Settings",
+                "Ctrl ,",
+                Action::Go(Route::Settings),
+            ),
+            cmd(
+                IconName::Settings,
+                "Settings: Providers & keys",
+                "",
+                Action::Settings(Section::Providers),
+            ),
+            cmd(
+                IconName::Settings,
+                "Settings: Permission rules",
+                "",
+                Action::Settings(Section::Permissions),
+            ),
+            cmd(
+                IconName::Settings,
+                "Settings: Defaults",
+                "",
+                Action::Settings(Section::Defaults),
+            ),
+            cmd(
+                IconName::Settings,
+                "Settings: Keyboard shortcuts",
+                "",
+                Action::Settings(Section::Keyboard),
+            ),
+            cmd(
+                IconName::Bot,
+                "Change model",
+                "Ctrl M",
+                Action::SetModel {
+                    agent: None,
+                    model: String::new(),
+                },
+            ),
+            cmd(IconName::Plus, "Zoom in", "Ctrl =", Action::ZoomIn),
+            cmd(IconName::Minus, "Zoom out", "Ctrl −", Action::ZoomOut),
+            cmd(IconName::Search, "Reset zoom", "Ctrl 0", Action::ZoomReset),
+        ];
+        if matches!(self.route, Route::Agent(_)) {
+            items.insert(
+                1,
+                cmd(
+                    IconName::Close,
+                    "Stop this agent",
+                    "Ctrl .",
+                    Action::StopAgent,
+                ),
+            );
+        }
+        let store = self.store.read(cx);
+        for a in &store.agents {
+            items.push(Item {
+                group: "Agents",
+                icon: IconName::Bot,
+                label: a.title.clone(),
+                hint: format!("{} · {:?}", project_name(&a.project), a.status).to_lowercase(),
+                action: Action::OpenAgent(a.id.clone()),
+            });
+        }
+        for s in store.sessions.iter().take(40) {
+            items.push(Item {
+                group: "Sessions",
+                icon: IconName::BookOpen,
+                label: s.title.clone(),
+                hint: format!(
+                    "{} · {}",
+                    project_name(&s.project),
+                    crate::views::history::ago(&s.modified)
+                ),
+                action: Action::Replay(s.path.clone()),
+            });
+        }
+        for s in store.sessions.iter().take(10) {
+            items.push(Item {
+                group: "Resume as agent",
+                icon: IconName::Play,
+                label: s.title.clone(),
+                hint: project_name(&s.project),
+                action: Action::Resume(s.path.clone()),
+            });
+        }
+        self.open_overlay(
+            "Go to",
+            "Search commands, agents and sessions",
+            items,
+            false,
+            window,
+            cx,
+        );
+    }
+
+    fn open_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let agent = match &self.route {
+            Route::Agent(id) => Some(id.clone()),
+            _ => None,
+        };
+        let store = self.store.read(cx);
+        let current = match &agent {
+            Some(id) => store.agent(id).map(|a| a.model.clone()),
+            None => store.settings.as_ref().and_then(|s| s.model.clone()),
+        };
+        let models = store.all_models();
+        let loading = store.providers.is_empty();
+        if loading {
+            self.store.update(cx, |s, cx| s.refresh_providers(cx));
+        }
+        let items: Vec<Item> = models
+            .into_iter()
+            .map(|m| Item {
+                group: "Models",
+                icon: IconName::Bot,
+                hint: if current.as_deref() == Some(m.as_str()) {
+                    "current".into()
+                } else {
+                    String::new()
+                },
+                action: Action::SetModel {
+                    agent: agent.clone(),
+                    model: m.clone(),
+                },
+                label: m,
+            })
+            .collect();
+        let title = if agent.is_some() {
+            "Model for this agent"
+        } else {
+            "Default model"
+        };
+        let ph = if loading {
+            "Loading models… or type provider:model"
+        } else {
+            "Filter models, or type provider:model"
+        };
+        // Keep the agent id for typed entries even when the list is empty.
+        let mut items = items;
+        if items.is_empty() {
+            items.push(Item {
+                group: "Models",
+                icon: IconName::Bot,
+                label: current.clone().unwrap_or_else(|| "no models listed".into()),
+                hint: "current".into(),
+                action: Action::SetModel {
+                    agent: agent.clone(),
+                    model: current.unwrap_or_default(),
+                },
+            });
+        }
+        self.open_overlay(title, ph, items, true, window, cx);
+    }
+
+    fn run(&mut self, a: Action, window: &mut Window, cx: &mut Context<Self>) {
+        match a {
+            Action::Go(r) => self.go(r, window, cx),
+            Action::NewAgent => {
+                self.route = Route::Agents;
+                self.board.update(cx, |b, cx| b.open_form(window, cx));
+            }
+            Action::StopAgent => {
+                if let Some(a) = &self.agent {
+                    a.update(cx, |a, cx| a.stop(cx));
+                }
+            }
+            Action::OpenAgent(id) => self.open_agent(id, window, cx),
+            Action::Replay(path) => {
+                let store = self.store.clone();
+                self.replay = Some(cx.new(|_| ReplayView::new(store, path.clone())));
+                self.route = Route::Replay(path);
+            }
+            Action::Resume(path) => self.store.update(cx, |s, cx| s.resume(&path, cx)),
+            Action::SetModel { model, .. } if model.is_empty() => {
+                self.open_model_picker(window, cx)
+            }
+            Action::SetModel {
+                agent: Some(id),
+                model,
+            } => self
+                .store
+                .update(cx, |s, cx| s.set_agent_model(&id, &model, cx)),
+            Action::SetModel { agent: None, model } => self
+                .store
+                .update(cx, |s, cx| s.set_setting("model", model, cx)),
+            Action::Settings(section) => {
+                self.settings.update(cx, |v, cx| v.show(section, cx));
+                self.go(Route::Settings, window, cx);
+            }
+            Action::ZoomIn => crate::theme::set_zoom(crate::theme::zoom() + 0.1, window, cx),
+            Action::ZoomOut => crate::theme::set_zoom(crate::theme::zoom() - 0.1, window, cx),
+            Action::ZoomReset => crate::theme::set_zoom(1.0, window, cx),
+        }
         cx.notify();
     }
 
@@ -315,7 +597,9 @@ impl Shell {
         };
         let right: AnyElement = match &store.toast {
             Some((m, _)) => div().text_color(t.text).child(m.clone()).into_any_element(),
-            None => div().child("Ctrl N new agent · Ctrl 1 agents · Ctrl 2 approvals · Ctrl . stop · Ctrl Q quit").into_any_element(),
+            None => div()
+                .child("Ctrl K commands · Ctrl M model · Ctrl N new agent · Ctrl = / − zoom")
+                .into_any_element(),
         };
         h_flex()
             .h(px(28.))
@@ -350,7 +634,7 @@ impl Shell {
             .child(right)
     }
 
-    fn title_bar(&self) -> impl IntoElement {
+    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens();
         TitleBar::new().child(
             h_flex()
@@ -374,6 +658,9 @@ impl Shell {
                 .child(div().flex_1())
                 .child(
                     h_flex()
+                        .id("titlebar-search")
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)))
                         .w(px(340.))
                         .h(px(26.))
                         .px(px(10.))
@@ -402,10 +689,6 @@ impl Shell {
             Route::Mcp => (
                 "MCP servers are coming",
                 "Connect tools such as a browser or GitHub. This screen arrives with MCP support.",
-            ),
-            Route::Settings => (
-                "Settings arrive in a later update",
-                "Providers and keys, models, permission rules, appearance and shortcuts. Until then: config.toml and `pigeon login`.",
             ),
             _ => ("", ""),
         };
@@ -448,6 +731,7 @@ impl Render for Shell {
                 Some(r) => r.clone().into_any_element(),
                 None => self.sessions.clone().into_any_element(),
             },
+            Route::Settings => self.settings.clone().into_any_element(),
             Route::Approvals => div()
                 .size_full()
                 .key_context("Approvals")
@@ -457,6 +741,7 @@ impl Render for Shell {
             _ => self.placeholder(),
         };
         v_flex()
+            .relative()
             .size_full()
             .bg(t.canvas)
             .text_color(t.text)
@@ -480,6 +765,39 @@ impl Render for Shell {
                     a.update(cx, |a, cx| a.stop(cx));
                 }
             }))
+            .on_action(
+                cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &PickModel, window, cx| this.open_model_picker(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &GoSessions, window, cx| {
+                    this.go(Route::Sessions, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &GoProjects, window, cx| {
+                    this.go(Route::Projects, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &GoSettings, window, cx| {
+                    this.go(Route::Settings, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|_, _: &ZoomIn, window, cx| {
+                crate::theme::set_zoom(crate::theme::zoom() + 0.1, window, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|_, _: &ZoomOut, window, cx| {
+                crate::theme::set_zoom(crate::theme::zoom() - 0.1, window, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|_, _: &ZoomReset, window, cx| {
+                crate::theme::set_zoom(1.0, window, cx);
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &NextApproval, _, cx| {
                 this.approvals.update(cx, |v, cx| v.move_selection(1, cx))
             }))
@@ -494,7 +812,7 @@ impl Render for Shell {
                 this.approvals
                     .update(cx, |v, cx| v.answer_selected(Answer::Deny, cx))
             }))
-            .child(self.title_bar())
+            .child(self.title_bar(cx))
             .child(
                 h_flex()
                     .flex_1()
@@ -503,5 +821,6 @@ impl Render for Shell {
                     .child(div().flex_1().min_w_0().h_full().child(page)),
             )
             .child(self.status_bar(cx))
+            .children(self.palette.clone())
     }
 }

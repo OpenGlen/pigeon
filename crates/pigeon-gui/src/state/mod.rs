@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use gpui_kit::{Context, EventEmitter};
 use pigeon_protocol::{
-    AgentInfo, Answer, ApprovalInfo, CreateAgent, EventEnvelope, History, LedgerSummary,
-    ProjectSummary, SessionSummary, kinds, methods,
+    AgentInfo, Answer, ApprovalInfo, CreateAgent, EventEnvelope, GlobalSettings, History,
+    LedgerSummary, ProjectSummary, ProviderSummary, RuleInfo, SessionSummary, kinds, methods,
 };
 use serde_json::{Value, json};
 
@@ -41,6 +41,10 @@ pub struct Store {
     pub summary: LedgerSummary,
     pub projects: Vec<ProjectSummary>,
     pub sessions: Vec<SessionSummary>,
+    pub providers: Vec<ProviderSummary>,
+    pub providers_loading: bool,
+    pub rules: Vec<RuleInfo>,
+    pub settings: Option<GlobalSettings>,
     pub toast: Option<(String, Instant)>,
     last_seq: Option<u64>,
 }
@@ -59,6 +63,10 @@ impl Store {
             summary: LedgerSummary::default(),
             projects: Vec::new(),
             sessions: Vec::new(),
+            providers: Vec::new(),
+            providers_loading: false,
+            rules: Vec::new(),
+            settings: None,
             toast: None,
             last_seq: None,
         };
@@ -86,6 +94,16 @@ impl Store {
                         let _ = this.update(cx, |s, cx| {
                             s.refresh(cx);
                             s.refresh_history(cx);
+                            s.refresh_providers(cx);
+                            s.call(
+                                methods::CONFIG_GET,
+                                json!({}),
+                                cx,
+                                |s, v: GlobalSettings, cx| {
+                                    s.settings = Some(v);
+                                    cx.notify();
+                                },
+                            );
                         });
                         match b.subscribe(after).await {
                             Ok(mut rx) => {
@@ -211,6 +229,179 @@ impl Store {
                 cx.notify();
             },
         );
+    }
+
+    // ------------------------------------------------------------ settings
+
+    /// Providers (with a live connection check), rules and global settings.
+    pub fn refresh_settings(&mut self, cx: &mut Context<Self>) {
+        if self.backend.is_none() {
+            return;
+        }
+        self.refresh_providers(cx);
+        self.refresh_rules(cx);
+        self.call(
+            methods::CONFIG_GET,
+            json!({}),
+            cx,
+            |s, v: GlobalSettings, cx| {
+                s.settings = Some(v);
+                cx.notify();
+            },
+        );
+        self.refresh_summary(cx);
+    }
+
+    pub fn refresh_providers(&mut self, cx: &mut Context<Self>) {
+        self.providers_loading = true;
+        cx.notify();
+        self.call(
+            methods::PROVIDERS_LIST,
+            json!({}),
+            cx,
+            |s, v: Vec<ProviderSummary>, cx| {
+                s.providers = v;
+                s.providers_loading = false;
+                cx.notify();
+            },
+        );
+    }
+
+    /// Global rules plus the rules of every known project.
+    pub fn refresh_rules(&mut self, cx: &mut Context<Self>) {
+        let mut projects: Vec<Option<String>> = vec![None];
+        projects.extend(self.projects.iter().map(|p| Some(p.path.clone())));
+        self.rules.clear();
+        for p in projects {
+            self.call(
+                methods::RULES_LIST,
+                json!({"project": p}),
+                cx,
+                |s, v: Vec<RuleInfo>, cx| {
+                    for r in v {
+                        if !s
+                            .rules
+                            .iter()
+                            .any(|x| x.file == r.file && x.rule == r.rule && x.effect == r.effect)
+                        {
+                            s.rules.push(r);
+                        }
+                    }
+                    s.rules
+                        .sort_by(|a, b| b.hits.cmp(&a.hits).then(a.rule.cmp(&b.rule)));
+                    cx.notify();
+                },
+            );
+        }
+    }
+
+    pub fn set_key(&mut self, provider: &str, key: String, cx: &mut Context<Self>) {
+        let name = provider.to_string();
+        self.call(
+            methods::PROVIDERS_SET_KEY,
+            json!({"provider": provider, "key": key}),
+            cx,
+            move |s, _: Value, cx| {
+                s.toast(format!("Saved the {name} key to the system keychain."), cx);
+                s.refresh_providers(cx);
+            },
+        );
+    }
+
+    pub fn remove_key(&mut self, provider: &str, cx: &mut Context<Self>) {
+        let name = provider.to_string();
+        self.call(methods::PROVIDERS_REMOVE_KEY, json!({"provider": provider, "key": ""}), cx, move |s, v: Value, cx| {
+            let removed = v.get("removed").and_then(Value::as_bool).unwrap_or(false);
+            s.toast(if removed { format!("Removed the {name} key from the keychain.") } else { format!("No {name} key was in the keychain (it may come from an environment variable).") }, cx);
+            s.refresh_providers(cx);
+        });
+    }
+
+    pub fn set_setting(&mut self, key: &str, value: String, cx: &mut Context<Self>) {
+        let k = key.to_string();
+        self.call(
+            methods::CONFIG_SET,
+            json!({"key": key, "value": value}),
+            cx,
+            move |s, _: Value, cx| {
+                s.toast(format!("Saved {k}."), cx);
+                s.call(
+                    methods::CONFIG_GET,
+                    json!({}),
+                    cx,
+                    |s, v: GlobalSettings, cx| {
+                        s.settings = Some(v);
+                        cx.notify();
+                    },
+                );
+            },
+        );
+    }
+
+    /// `project` None changes the global config.
+    pub fn add_rule(
+        &mut self,
+        effect: &str,
+        rule: String,
+        project: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let r = rule.clone();
+        self.call(
+            methods::RULES_ADD,
+            json!({"effect": effect, "rule": rule, "project": project}),
+            cx,
+            move |s, _: Value, cx| {
+                s.toast(format!("Added rule {r}."), cx);
+                s.refresh_rules(cx);
+                s.refresh_summary(cx);
+            },
+        );
+    }
+
+    pub fn remove_rule(&mut self, rule: &RuleInfo, cx: &mut Context<Self>) {
+        let project = (rule.scope == "project").then(|| {
+            std::path::Path::new(&rule.file)
+                .parent()
+                .and_then(|p| p.parent())
+                .map(|p| p.display().to_string())
+                .unwrap_or_default()
+        });
+        let r = rule.rule.clone();
+        self.call(
+            methods::RULES_REMOVE,
+            json!({"effect": rule.effect, "rule": rule.rule, "project": project}),
+            cx,
+            move |s, _: Value, cx| {
+                s.toast(format!("Removed rule {r}."), cx);
+                s.refresh_rules(cx);
+            },
+        );
+    }
+
+    pub fn set_agent_model(&mut self, id: &str, model: &str, cx: &mut Context<Self>) {
+        self.call(
+            methods::AGENTS_SET_MODEL,
+            json!({"agent_id": id, "model": model}),
+            cx,
+            |s, info: AgentInfo, cx| {
+                if let Some(a) = s.agents.iter_mut().find(|a| a.id == info.id) {
+                    *a = info;
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    /// Every model the configured providers report, as `provider:model`.
+    pub fn all_models(&self) -> Vec<String> {
+        let mut v: Vec<String> = self
+            .providers
+            .iter()
+            .flat_map(|p| p.models.iter().map(move |m| format!("{}:{m}", p.name)))
+            .collect();
+        v.dedup();
+        v
     }
 
     pub fn refresh_summary(&mut self, cx: &mut Context<Self>) {

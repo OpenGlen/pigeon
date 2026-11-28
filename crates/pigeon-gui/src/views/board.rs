@@ -1,12 +1,13 @@
 //! Agents board: a card per agent, a "new agent" form and the approvals rail.
 
+use crate::theme::px;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::{Disableable, IconName, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, EventEmitter, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px, relative,
+    StatefulInteractiveElement, Styled, Window, div, relative,
 };
 use pigeon_protocol::{AgentInfo, AgentStatus, Answer, ApprovalInfo};
 

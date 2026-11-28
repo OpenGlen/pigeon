@@ -1,6 +1,7 @@
 //! One agent up close: timeline, inline approval, composer, and a viewer for
 //! the diff, command output or file behind the selected step.
 
+use crate::theme::px;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::text::TextView;
@@ -8,7 +9,7 @@ use gpui_kit::component::{IconName, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, Focusable, FontWeight, Hsla, InteractiveElement,
     IntoElement, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, px,
+    Styled, Window, div,
 };
 use pigeon_core::Preview;
 use pigeon_protocol::{AgentStatus, Answer};

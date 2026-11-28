@@ -8,7 +8,7 @@ mod views;
 use gpui_kit::component::TitleBar;
 use gpui_kit::{
     App, AppContext, Bounds, KeyBinding, WindowBounds, WindowDecorations, WindowOptions, actions,
-    px, size,
+    size,
 };
 
 actions!(pigeon, [Quit]);
@@ -19,15 +19,16 @@ fn main() {
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
             theme::load_fonts(cx);
+            theme::load_zoom();
             theme::apply(cx);
             cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
             views::shell::bind_keys(cx);
             cx.on_action(|_: &Quit, cx| cx.quit());
 
-            let bounds = Bounds::centered(None, size(px(1240.), px(780.)), cx);
+            let bounds = Bounds::centered(None, size(gpui_kit::px(1240.), gpui_kit::px(780.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(900.), px(560.))),
+                window_min_size: Some(size(gpui_kit::px(900.), gpui_kit::px(560.))),
                 app_id: Some("dev.pigeon.desktop".into()),
                 // Draw our own title bar (with the window buttons) instead of the
                 // desktop adding its own above it. Matters on Wayland desktops such as COSMIC.
@@ -35,6 +36,7 @@ fn main() {
                 ..TitleBar::window_options()
             };
             gpui_kit::open_window(options, cx, |window, cx| {
+                theme::apply_zoom(window, cx);
                 cx.new(|cx| views::shell::Shell::new(window, cx))
             })
             .expect("could not open the Pigeon window");

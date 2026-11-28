@@ -444,6 +444,20 @@ impl Store {
         );
     }
 
+    pub fn set_agent_mode(&mut self, id: &str, mode: &str, cx: &mut Context<Self>) {
+        self.call(
+            methods::AGENTS_SET_MODE,
+            json!({"agent_id": id, "mode": mode}),
+            cx,
+            |s, info: AgentInfo, cx| {
+                if let Some(a) = s.agents.iter_mut().find(|a| a.id == info.id) {
+                    *a = info;
+                }
+                cx.notify();
+            },
+        );
+    }
+
     /// Every model the configured providers report, as `provider:model`.
     pub fn all_models(&self) -> Vec<String> {
         let mut v: Vec<String> = self

@@ -242,14 +242,15 @@ pub fn apply(cx: &mut App) {
     c.popover_foreground = t.text;
     c.overlay = t.canvas.opacity(0.6);
 
-    c.primary = t.white;
-    c.primary_hover = t.text;
-    c.primary_active = t.muted;
-    c.primary_foreground = t.canvas;
-    c.button_primary = t.white;
-    c.button_primary_hover = t.text;
-    c.button_primary_active = t.muted;
-    c.button_primary_foreground = t.canvas;
+    let (pbg, phover, pactive, pfg) = primary(&t);
+    c.primary = pbg;
+    c.primary_hover = phover;
+    c.primary_active = pactive;
+    c.primary_foreground = pfg;
+    c.button_primary = pbg;
+    c.button_primary_hover = phover;
+    c.button_primary_active = pactive;
+    c.button_primary_foreground = pfg;
     c.secondary = t.s3;
     c.secondary_hover = t.s4;
     c.secondary_active = t.s5;
@@ -276,7 +277,24 @@ pub fn apply(cx: &mut App) {
     c.scrollbar_thumb = t.line2;
     c.scrollbar_thumb_hover = t.dim;
     c.window_border = t.line2;
+    // Components read their own resolved copy of these colors.
+    theme.tokens = (&theme.colors).into();
     cx.refresh_windows();
+}
+
+/// Primary buttons: a raised surface with light text on dark themes (not
+/// bright white), and dark ink on light themes. (background, hover, pressed, text)
+pub fn primary(t: &Tokens) -> (Hsla, Hsla, Hsla, Hsla) {
+    let shade = |c: Hsla, dl: f32| Hsla {
+        l: (c.l + dl).clamp(0.0, 1.0),
+        ..c
+    };
+    if t.dark {
+        let bg = shade(t.s5, 0.04);
+        (bg, shade(bg, 0.05), shade(bg, -0.03), t.white)
+    } else {
+        (t.text, shade(t.text, 0.12), shade(t.text, 0.2), t.canvas)
+    }
 }
 
 #[cfg(test)]

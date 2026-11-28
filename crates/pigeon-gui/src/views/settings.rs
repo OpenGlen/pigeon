@@ -67,7 +67,7 @@ impl Section {
             Section::Keyboard => "Keyboard",
             Section::Data => "Logs & data",
             Section::Skills => "Skills",
-            Section::Subagents => "Sub-agents",
+            Section::Subagents => "Sub Agents",
             Section::Memory => "Memory",
             Section::Mcp => "MCP servers",
             Section::Hooks => "Hooks",

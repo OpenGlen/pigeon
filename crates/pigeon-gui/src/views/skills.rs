@@ -360,7 +360,7 @@ impl Render for SkillsView {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(match self.tab {
                                     Tab::Skills => "Skills",
-                                    Tab::Subagents => "Sub-agents",
+                                    Tab::Subagents => "Sub Agents",
                                     Tab::Memory => "Memory",
                                 }),
                         )
@@ -375,7 +375,7 @@ impl Render for SkillsView {
                             )
                             .child(div().flex_1())
                             .child(tab("tab-skills", "Skills", Tab::Skills, self, cx))
-                            .child(tab("tab-subagents", "Sub-agents", Tab::Subagents, self, cx))
+                            .child(tab("tab-subagents", "Sub Agents", Tab::Subagents, self, cx))
                             .child(tab("tab-memory", "Memory", Tab::Memory, self, cx))
                     })
                     .child(chips)

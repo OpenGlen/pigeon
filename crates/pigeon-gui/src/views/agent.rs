@@ -44,7 +44,7 @@ impl Tab {
             Tab::Processes => "Processes",
             Tab::Problems => "Problems",
             Tab::Debug => "Debug",
-            Tab::SubAgent => "Sub-agent",
+            Tab::SubAgent => "Sub Agent",
         }
     }
 }
@@ -69,6 +69,8 @@ pub struct AgentView {
     subs_expanded: std::collections::HashSet<String>,
     /// An approval's preview already opened the panel.
     pending_seen: bool,
+    /// The permission-mode menu above the composer is open.
+    mode_menu: bool,
 }
 
 impl AgentView {
@@ -134,7 +136,13 @@ impl AgentView {
             sub_open: None,
             subs_expanded: Default::default(),
             pending_seen: false,
+            mode_menu: false,
         }
+    }
+
+    #[cfg(test)]
+    pub fn open_mode_menu(&mut self) {
+        self.mode_menu = true;
     }
 
     #[cfg(test)]
@@ -521,8 +529,8 @@ impl AgentView {
         let badge = |text: String, color: Hsla| {
             div()
                 .absolute()
-                .top(px(-3.))
-                .right(px(-5.))
+                .top(px(1.))
+                .right(px(4.))
                 .px(px(4.))
                 .rounded(px(7.))
                 .bg(color)
@@ -557,12 +565,12 @@ impl AgentView {
             ),
         ];
         let mut col = v_flex()
-            .w(px(48.))
+            .w(px(62.))
             .h_full()
             .flex_none()
             .items_center()
-            .gap(px(6.))
-            .py(px(10.))
+            .gap(px(2.))
+            .py(px(8.))
             .bg(t.s1)
             .border_l_1()
             .border_color(t.line);
@@ -572,10 +580,12 @@ impl AgentView {
                 div()
                     .id(SharedString::from(format!("rail-{}", tab.title())))
                     .relative()
-                    .size(px(34.))
+                    .w(px(54.))
+                    .py(px(6.))
                     .flex()
+                    .flex_col()
+                    .gap(px(3.))
                     .items_center()
-                    .justify_center()
                     .rounded(px(8.))
                     .cursor_pointer()
                     .bg(if on { t.s4 } else { t.s1 })
@@ -594,12 +604,13 @@ impl AgentView {
                     } else {
                         t.muted
                     }))
+                    .child(rail_label(tab.title(), on))
                     .children(b.map(|(text, color)| badge(text, color))),
             );
         }
         if !subs.is_empty() {
             col = col
-                .child(div().w(px(22.)).h(px(1.)).my(px(4.)).bg(t.line2))
+                .child(div().w(px(30.)).h(px(1.)).my(px(4.)).bg(t.line2))
                 .child(div().text_size(px(9.)).text_color(t.dim).child("SUB"));
             for (id, state, summary) in subs {
                 let on = self.panel_open
@@ -615,10 +626,12 @@ impl AgentView {
                     div()
                         .id(SharedString::from(format!("rail-sub-{id}")))
                         .relative()
-                        .size(px(34.))
+                        .w(px(54.))
+                        .py(px(6.))
                         .flex()
+                        .flex_col()
+                        .gap(px(3.))
                         .items_center()
-                        .justify_center()
                         .rounded(px(8.))
                         .cursor_pointer()
                         .bg(if on { t.s4 } else { t.s2 })
@@ -641,11 +654,12 @@ impl AgentView {
                                 .size(px(17.))
                                 .text_color(t.purple),
                         )
+                        .child(rail_label(&sub_kind(&summary).0, on))
                         .child(
                             div()
                                 .absolute()
-                                .bottom(px(2.))
-                                .right(px(2.))
+                                .top(px(18.))
+                                .right(px(14.))
                                 .size(px(8.))
                                 .rounded_full()
                                 .bg(dot)
@@ -1679,8 +1693,62 @@ impl Render for AgentView {
                         )
                 }))
         });
+        let current_mode = info.mode.clone();
+        let mode_menu = self.mode_menu.then(|| {
+            let mut m = v_flex()
+                .id("mode-menu")
+                .absolute()
+                .bottom(px(46.))
+                .left(px(40.))
+                .w(px(300.))
+                .p(px(6.))
+                .gap(px(2.))
+                .rounded(px(10.))
+                .bg(t.s2)
+                .border_1()
+                .border_color(t.line2)
+                .shadow_lg()
+                .occlude()
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.mode_menu = false;
+                    cx.notify();
+                }))
+                .child(ui::section_inline("Permission mode").px(px(8.)).py(px(4.)));
+            for (id, label, about) in MODES {
+                let on = id == current_mode;
+                m = m.child(
+                    h_flex()
+                        .id(SharedString::from(format!("mode-{id}")))
+                        .gap(px(10.))
+                        .px(px(8.))
+                        .py(px(6.))
+                        .rounded(px(7.))
+                        .cursor_pointer()
+                        .bg(if on { t.s4 } else { t.s2 })
+                        .hover(|s| s.bg(t.s3))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.mode_menu = false;
+                            let aid = this.id.clone();
+                            this.store
+                                .update(cx, |s, cx| s.set_agent_mode(&aid, id, cx));
+                            cx.notify();
+                        }))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .child(div().font_weight(FontWeight::MEDIUM).child(label))
+                                .child(div().text_size(px(11.5)).text_color(t.dim).child(about)),
+                        )
+                        .children(
+                            on.then(|| Icon::new(IconName::Check).size(px(14.)).text_color(t.text)),
+                        ),
+                );
+            }
+            m
+        });
         let composer = v_flex()
             .id("composer")
+            .relative()
             .mx(px(18.))
             .mb(px(14.))
             .mt(px(6.))
@@ -1716,8 +1784,6 @@ impl Render for AgentView {
                     .py(px(7.))
                     .border_t_1()
                     .border_color(t.line)
-                    .child(ui::tag(info.model.clone()))
-                    .child(ui::tag(info.mode.clone()))
                     .child(
                         Button::new("attach")
                             .ghost()
@@ -1725,12 +1791,39 @@ impl Render for AgentView {
                             .tooltip("Attach images or files")
                             .on_click(cx.listener(|this, _, _, cx| this.pick_images(cx))),
                     )
+                    .child(
+                        chip(
+                            "mode-chip",
+                            &mode_label(&info.mode),
+                            Some(IconName::ChevronUp),
+                        )
+                        .tooltip(|w, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(
+                                "Permission mode: what this session may do without asking",
+                            )
+                            .build(w, cx)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.mode_menu = !this.mode_menu;
+                            cx.notify();
+                        })),
+                    )
                     .child(div().flex_1())
                     .child(div().text_size(px(12.)).text_color(t.dim).child(if active {
                         "Sent after the current step"
                     } else {
                         ""
                     }))
+                    .child(
+                        chip("model-chip", &info.model, Some(IconName::ChevronUp)).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                // From the focused composer the action reaches the shell.
+                                this.focus_composer(window, cx);
+                                window
+                                    .dispatch_action(Box::new(crate::views::shell::PickModel), cx);
+                            }),
+                        ),
+                    )
                     .child(
                         Button::new("send")
                             .primary()
@@ -1759,7 +1852,10 @@ impl Render for AgentView {
                             .track_scroll(&self.scroll)
                             .child(tl),
                     )
-                    .child(composer),
+                    .child(
+                        composer
+                            .children(mode_menu.map(|m| gpui_kit::deferred(m).with_priority(1))),
+                    ),
             )
             .children(self.panel_open.then(|| self.viewer(cx)))
             .child(self.rail(cx))
@@ -1791,4 +1887,54 @@ fn sub_icon(summary: &str) -> IconName {
         "plan" => IconName::Map,
         _ => IconName::Bot,
     }
+}
+
+/// The small caption under a rail icon.
+fn rail_label(text: &str, on: bool) -> gpui_kit::Div {
+    let t = tokens();
+    div()
+        .text_size(px(9.5))
+        .line_height(px(11.))
+        .text_color(if on { t.text } else { t.dim })
+        .whitespace_nowrap()
+        .child(text.to_string())
+}
+
+/// The permission modes, as (id, label, what it means).
+const MODES: [(&str, &str, &str); 4] = [
+    ("default", "Ask first", "Asks before edits and commands"),
+    (
+        "accept-edits",
+        "Accept edits",
+        "Edits files freely; asks before commands",
+    ),
+    ("plan", "Plan only", "Reads and plans; changes nothing"),
+    ("bypass", "Don't ask", "Does everything without asking"),
+];
+
+fn mode_label(id: &str) -> String {
+    MODES
+        .iter()
+        .find(|m| m.0 == id)
+        .map(|m| m.1.to_string())
+        .unwrap_or_else(|| id.to_string())
+}
+
+/// A small clickable pill in the composer footer.
+fn chip(id: &str, label: &str, icon: Option<IconName>) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let t = tokens();
+    h_flex()
+        .id(SharedString::from(id.to_string()))
+        .gap(px(5.))
+        .px(px(9.))
+        .py(px(3.))
+        .rounded_full()
+        .border_1()
+        .border_color(t.line2)
+        .text_size(px(12.))
+        .text_color(t.muted)
+        .cursor_pointer()
+        .hover(|s| s.bg(t.s3).text_color(t.text))
+        .child(label.to_string())
+        .children(icon.map(|i| Icon::new(i).size(px(11.)).text_color(t.dim)))
 }

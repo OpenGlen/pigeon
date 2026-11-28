@@ -195,7 +195,12 @@ fn snapshot_subagent_panel() {
             s
         });
         let view = cx.new(|cx| crate::views::agent::AgentView::new(store, "a1".into(), window, cx));
-        view.update(cx, |v, _| v.open_sub_panel("t1"));
+        view.update(cx, |v, _| {
+            v.open_sub_panel("t1");
+            if std::env::var("SNAP_MODE").is_ok() {
+                v.open_mode_menu();
+            }
+        });
         view.into()
     });
 }

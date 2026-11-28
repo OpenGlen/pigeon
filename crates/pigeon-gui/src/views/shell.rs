@@ -18,6 +18,7 @@ use crate::views::agent::AgentView;
 use crate::views::approvals::ApprovalsView;
 use crate::views::board::{BoardEvent, BoardView, project_name};
 use crate::views::history::{HistoryEvent, HistoryView, ReplayView};
+use crate::views::mcp::McpView;
 use crate::views::palette::{self, Action, Item, PaletteEvent, PaletteView};
 use crate::views::settings::{Section, SettingsView};
 use crate::views::skills::SkillsView;
@@ -108,6 +109,7 @@ pub struct Shell {
     replay: Option<Entity<ReplayView>>,
     settings: Entity<SettingsView>,
     skills: Entity<SkillsView>,
+    mcp: Entity<McpView>,
     palette: Option<Entity<PaletteView>>,
 }
 
@@ -118,6 +120,7 @@ impl Shell {
         let approvals = cx.new(|cx| ApprovalsView::new(store.clone(), cx));
         let settings = cx.new(|cx| SettingsView::new(store.clone(), window, cx));
         let skills = cx.new(|cx| SkillsView::new(store.clone(), window, cx));
+        let mcp = cx.new(|cx| McpView::new(store.clone(), cx));
         let projects = cx.new(|cx| HistoryView::new(store.clone(), false, cx));
         let sessions = cx.new(|cx| HistoryView::new(store.clone(), true, cx));
         for h in [&projects, &sessions] {
@@ -216,6 +219,7 @@ impl Shell {
             replay: None,
             settings,
             skills,
+            mcp,
             palette: None,
         }
     }
@@ -242,6 +246,7 @@ impl Shell {
             Route::Sessions => self.sessions.update(cx, |h, cx| h.refresh(cx)),
             Route::Settings => self.settings.update(cx, |v, cx| v.refresh(cx)),
             Route::Skills => self.skills.update(cx, |v, cx| v.refresh(cx)),
+            Route::Mcp => self.mcp.update(cx, |v, cx| v.refresh(cx)),
             _ => {}
         }
         self.route = route;
@@ -348,6 +353,12 @@ impl Shell {
             cmd(IconName::Minus, "Zoom out", "Ctrl −", Action::ZoomOut),
             cmd(IconName::Search, "Reset zoom", "Ctrl 0", Action::ZoomReset),
         ];
+        items.push(cmd(
+            IconName::Network,
+            "MCP servers",
+            "",
+            Action::Go(Route::Mcp),
+        ));
         for k in self.store.read(cx).skills.iter().filter(|k| k.enabled) {
             items.push(Item {
                 group: "Skills",
@@ -742,38 +753,6 @@ impl Shell {
                 .child(div().flex_1()),
         )
     }
-
-    fn placeholder(&self) -> AnyElement {
-        let t = tokens();
-        let (title, body): (&'static str, &'static str) = match self.route {
-            Route::Mcp => (
-                "MCP servers are coming",
-                "Connect tools such as a browser or GitHub. This screen arrives with MCP support.",
-            ),
-            _ => ("", ""),
-        };
-        v_flex()
-            .flex_1()
-            .h_full()
-            .bg(t.canvas)
-            .child(
-                h_flex().px(px(18.)).pt(px(14.)).pb(px(10.)).child(
-                    div()
-                        .text_size(px(16.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(self.route.title()),
-                ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(ui::empty_state(title, body, None)),
-            )
-            .into_any_element()
-    }
 }
 
 impl Render for Shell {
@@ -793,13 +772,13 @@ impl Render for Shell {
             },
             Route::Settings => self.settings.clone().into_any_element(),
             Route::Skills => self.skills.clone().into_any_element(),
+            Route::Mcp => self.mcp.clone().into_any_element(),
             Route::Approvals => div()
                 .size_full()
                 .key_context("Approvals")
                 .track_focus(&self.approvals_focus)
                 .child(self.approvals.clone())
                 .into_any_element(),
-            _ => self.placeholder(),
         };
         v_flex()
             .relative()

@@ -687,6 +687,40 @@ impl Render for AgentView {
             );
         }
         let active = info.status.is_active();
+        // The agent's MCP servers, as small chips under the title.
+        let mcp_row = (!info.mcp.is_empty()).then(|| {
+            let mut row = h_flex().px(px(18.)).pb(px(8.)).gap(px(6.)).flex_wrap();
+            for m in &info.mcp {
+                let st = match m.state.as_str() {
+                    "ready" => Status::Done,
+                    "connecting" => Status::Running,
+                    "needs_auth" => Status::Waiting,
+                    "disabled" => Status::Idle,
+                    _ => Status::Stopped,
+                };
+                let label = match m.state.as_str() {
+                    "ready" => format!("{} · {} tools", m.name, m.tools),
+                    "needs_auth" => format!("{} · sign in on the MCP screen", m.name),
+                    "failed" => format!("{} · failed", m.name),
+                    other => format!("{} · {other}", m.name),
+                };
+                row = row.child(
+                    h_flex()
+                        .gap(px(6.))
+                        .px(px(8.))
+                        .py(px(2.))
+                        .rounded(px(6.))
+                        .bg(t.s3)
+                        .border_1()
+                        .border_color(t.line)
+                        .text_size(px(11.5))
+                        .text_color(t.muted)
+                        .child(ui::dot(st))
+                        .child(label),
+                );
+            }
+            row
+        });
         let header = h_flex()
             .px(px(18.))
             .pt(px(14.))
@@ -781,6 +815,7 @@ impl Render for AgentView {
                     .h_full()
                     .bg(t.canvas)
                     .child(header)
+                    .children(mcp_row)
                     .child(
                         div()
                             .id("timeline")

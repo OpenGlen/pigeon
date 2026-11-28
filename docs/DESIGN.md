@@ -445,7 +445,7 @@ Exit codes in headless mode: 0 done, 1 error, 2 refused, 3 max turns reached, 13
 |---|---|
 | 1 | This document |
 | 2 ✓ | Skills (`skills/*/SKILL.md`, loaded on demand), sub-agents (`agents/*.md`, `task` tool), todo tool, ask-user tool (see 16) |
-| 3 | MCP client (`rmcp`; stdio and streamable HTTP), deferred tool loading, browser control through Playwright MCP or chrome-devtools-mcp |
+| 3 ✓ | MCP client (`rmcp`; stdio and streamable HTTP), deferred tool loading, browser control through Playwright MCP or chrome-devtools-mcp (see 17) |
 | 4 | Background processes, LSP diagnostics after edits, debugger (DAP) tool |
 | 5 | Images in messages, screenshots, desktop control |
 | 6 | Memory, hooks, automatic compaction, prompt caching tuning, cost tracking |
@@ -474,4 +474,23 @@ Plumbing: each tool call gets `ToolCtx.services` (`AgentServices`): an event sin
 | Desktop | views/skills.rs | Skills screen (project chips, search, on/off, open file) and Sub-agents tab; palette "Skill: …" fills `/name ` into the message box. |
 
 Fixed while building: pigeond could show an agent as Running while it waited on an approval or question (a late "turn started" event overwrote Waiting).
+
+---
+
+## 17. Phase 3: MCP (built 2026-11-28)
+
+New crate `pigeon-mcp` (rmcp 3.12, client features plus a test server binary `pigeon-mcp-test-server`, which is not packaged).
+
+| Piece | Where | Notes |
+|---|---|---|
+| Discovery | config.rs | Pigeon `[mcp.servers]` (project, then global), then Claude Code: `~/.claude.json` project entry, `.mcp.json`, `~/.claude.json` user servers; first name wins; `[mcp] disabled`, `import_claude`. `${VAR}`, `${VAR:-x}`, `${keychain:name}`. SSE-only servers are listed but not supported (rmcp 3.12 has no SSE client). |
+| Hub | hub.rs | One per agent (user's choice). Connects servers in parallel; statuses Connecting/Ready/NeedsAuth/Failed/Disabled; stderr to `<state>/logs/mcp/<server>.log`; `tools/list_changed` refresh. Implements core's new `ToolSource` (runtime tools, prompt section, `ready()` waited before the first request, up to `[mcp] startup_timeout`, default 20 s). |
+| Tools | hub.rs `McpTool` | `mcp__<server>__<tool>`; kind Read when `readOnlyHint`, else Execute; per-call timeout (default 120 s, `timeout` per server); content → text, images saved to `<data>/artifacts`. Rules: tool part may end in `*`; "always allow" saves the tool name. |
+| Deferred tools | hub.rs `tool_search` | Auto when definitions exceed 10% of the context window; names listed in the system prompt; `select:a,b` or keywords (top 5). |
+| Resources and prompts | extras.rs | `list_mcp_resources`, `read_mcp_resource`; `@server:uri` mentions; `/mcp__server__prompt args` (positional; last takes the rest). Expanded by the TUI and by pigeond before the run. |
+| Remote and OAuth | http.rs, auth.rs | Streamable HTTP with headers/bearer; 401 → NeedsAuth. OAuth via rmcp `AuthorizationManager`/`AuthorizationSession`, tokens in the OS keychain (`KeychainStore`), callback listener on 127.0.0.1:random. |
+| Editing and presets | edit.rs | toml_edit add/remove/disable, comments kept; presets `playwright` and `chrome-devtools` (`npx -y … --isolated`, optional `--headless`). |
+| Surfaces | CLI `pigeon mcp …`, TUI `/mcp` + status hint, pigeond `mcp.*` methods + `AgentInfo.mcp` + `mcp.login_done`, desktop MCP screen and agent chips, sub-agents get the parent's MCP tools filtered by their `tools` (`mcp__x__*` allowed). |
+
+Verified live: your gitnexus server's 13 tools listed; Playwright (headless) opened a local page, read it and saved a real screenshot; Chrome DevTools read the page's console. Not verified live: the OAuth browser flow against a hosted server.
 

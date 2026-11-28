@@ -42,6 +42,11 @@ pub struct Store {
     pub approvals: Vec<ApprovalInfo>,
     pub questions: Vec<pigeon_protocol::QuestionInfo>,
     pub skills: Vec<pigeon_core::skills::SkillEntry>,
+    pub mcp_servers: Vec<pigeon_protocol::McpServerInfo>,
+    pub mcp_presets: Vec<pigeon_protocol::McpPreset>,
+    pub mcp_reports: HashMap<String, pigeon_protocol::McpTestReport>,
+    pub mcp_testing: std::collections::HashSet<String>,
+    pub mcp_logs: HashMap<String, String>,
     pub subagents: Vec<pigeon_core::skills::SubAgentDef>,
     pub timelines: HashMap<String, Timeline>,
     pub summary: LedgerSummary,
@@ -67,6 +72,11 @@ impl Store {
             approvals: Vec::new(),
             questions: Vec::new(),
             skills: Vec::new(),
+            mcp_servers: Vec::new(),
+            mcp_presets: Vec::new(),
+            mcp_reports: HashMap::new(),
+            mcp_testing: Default::default(),
+            mcp_logs: HashMap::new(),
             subagents: Vec::new(),
             timelines: HashMap::new(),
             summary: LedgerSummary::default(),
@@ -474,6 +484,18 @@ impl Store {
                     self.questions.push(q);
                 }
             }
+            kinds::MCP_LOGIN_DONE => {
+                let name = e.data["name"].as_str().unwrap_or("").to_string();
+                let msg = if e.data["ok"].as_bool() == Some(true) {
+                    format!("Signed in to {name}. New agents can use it.")
+                } else {
+                    format!(
+                        "Sign-in to {name} failed: {}",
+                        e.data["error"].as_str().unwrap_or("unknown error")
+                    )
+                };
+                self.toast = Some((msg, Instant::now()));
+            }
             kinds::QUESTION_RESOLVED => {
                 if let Some(id) = e.data["id"].as_str() {
                     self.questions.retain(|q| q.id != id);
@@ -609,6 +631,173 @@ impl Store {
             cx,
             move |s, _: Value, cx| {
                 s.approvals.retain(|a| a.id != id);
+                cx.notify();
+            },
+        );
+    }
+
+    // ------------------------------------------------------------ MCP servers
+
+    pub fn refresh_mcp(&mut self, project: Option<String>, cx: &mut Context<Self>) {
+        if self.backend.is_none() {
+            return;
+        }
+        self.call(
+            methods::MCP_LIST,
+            json!({"project": project}),
+            cx,
+            |s, v: Vec<pigeon_protocol::McpServerInfo>, cx| {
+                s.mcp_servers = v;
+                cx.notify();
+            },
+        );
+        if self.mcp_presets.is_empty() {
+            self.call(
+                methods::MCP_PRESETS,
+                json!({}),
+                cx,
+                |s, v: Vec<pigeon_protocol::McpPreset>, cx| {
+                    s.mcp_presets = v;
+                    cx.notify();
+                },
+            );
+        }
+    }
+
+    pub fn test_mcp(&mut self, project: Option<String>, name: &str, cx: &mut Context<Self>) {
+        self.mcp_testing.insert(name.to_string());
+        cx.notify();
+        let n = name.to_string();
+        let Some(b) = self.backend.clone() else {
+            return;
+        };
+        let fut = b.call::<pigeon_protocol::McpTestReport>(
+            methods::MCP_TEST,
+            json!({"project": project, "name": name}),
+        );
+        cx.spawn(async move |this, cx| {
+            let r = fut.await;
+            let _ = this.update(cx, |s, cx| {
+                s.mcp_testing.remove(&n);
+                match r {
+                    Ok(rep) => {
+                        s.mcp_reports.insert(n.clone(), rep);
+                    }
+                    Err(e) => s.toast(format!("{e:#}"), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_mcp(
+        &mut self,
+        project: Option<String>,
+        name: &str,
+        entry: pigeon_protocol::McpEntry,
+        cx: &mut Context<Self>,
+    ) {
+        let n = name.to_string();
+        let p = project.clone();
+        self.call(
+            methods::MCP_SET,
+            json!({"project": project, "name": name, "entry": entry}),
+            cx,
+            move |s, _: Value, cx| {
+                s.toast(format!("Saved {n}. New agents will use it."), cx);
+                s.refresh_mcp(p, cx);
+            },
+        );
+    }
+
+    pub fn remove_mcp(&mut self, project: Option<String>, name: &str, cx: &mut Context<Self>) {
+        let n = name.to_string();
+        let p = project.clone();
+        self.call(
+            methods::MCP_REMOVE,
+            json!({"project": project, "name": name}),
+            cx,
+            move |s, _: Value, cx| {
+                s.mcp_reports.remove(&n);
+                s.toast(format!("Removed {n}."), cx);
+                s.refresh_mcp(p, cx);
+            },
+        );
+    }
+
+    pub fn set_mcp_enabled(
+        &mut self,
+        project: Option<String>,
+        name: &str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let n = name.to_string();
+        self.call(
+            methods::MCP_SET_ENABLED,
+            json!({"name": name, "enabled": enabled}),
+            cx,
+            move |s, _: Value, cx| {
+                s.toast(
+                    format!(
+                        "{n} is {} for new agents.",
+                        if enabled { "on" } else { "off" }
+                    ),
+                    cx,
+                );
+                s.refresh_mcp(project, cx);
+            },
+        );
+    }
+
+    /// Start an OAuth sign-in; opens the browser. `mcp.login_done` reports the result.
+    pub fn login_mcp(&mut self, project: Option<String>, name: &str, cx: &mut Context<Self>) {
+        let n = name.to_string();
+        self.call(
+            methods::MCP_LOGIN,
+            json!({"project": project, "name": name}),
+            cx,
+            move |s, v: Value, cx| {
+                let url = v["url"].as_str().unwrap_or("").to_string();
+                if crate::views::settings::open_path(&url).is_err() {
+                    s.toast(format!("Open this to sign in to {n}: {url}"), cx);
+                } else {
+                    s.toast(format!("Sign in to {n} in your browser…"), cx);
+                }
+            },
+        );
+    }
+
+    pub fn logout_mcp(&mut self, project: Option<String>, name: &str, cx: &mut Context<Self>) {
+        let n = name.to_string();
+        self.call(
+            methods::MCP_LOGOUT,
+            json!({"name": name}),
+            cx,
+            move |s, _: Value, cx| {
+                s.toast(format!("Signed out of {n}."), cx);
+                s.refresh_mcp(project, cx);
+            },
+        );
+    }
+
+    pub fn mcp_log(&mut self, name: &str, cx: &mut Context<Self>) {
+        let n = name.to_string();
+        self.call(
+            methods::MCP_LOG,
+            json!({"name": name, "lines": 40}),
+            cx,
+            move |s, v: Value, cx| {
+                let log = v["log"].as_str().unwrap_or("").to_string();
+                s.mcp_logs.insert(
+                    n,
+                    if log.is_empty() {
+                        "(no log yet)".into()
+                    } else {
+                        log
+                    },
+                );
                 cx.notify();
             },
         );

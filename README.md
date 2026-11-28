@@ -113,6 +113,25 @@ explore = "ollama:qwen3:8b"
 
 `pigeon subagents` lists them.
 
+## MCP servers
+
+Agents can use tools from [MCP](https://modelcontextprotocol.io) servers: local programs (stdio) and remote services (streamable HTTP, with headers or an OAuth sign-in).
+
+```sh
+pigeon mcp add-preset playwright           # browser control (also: chrome-devtools; --headless)
+pigeon mcp add github --url https://api.githubcopilot.com/mcp/ --oauth
+pigeon mcp login github                    # opens your browser; the token goes to the system keychain
+pigeon mcp add fs -- npx -y @modelcontextprotocol/server-filesystem ~/work
+pigeon mcp list | test NAME | tools | disable NAME | logs NAME
+```
+
+Servers come from `[mcp.servers.<name>]` in Pigeon's config (global or `.pigeon/config.toml`) and, read-only, from Claude Code's `~/.claude.json` and `.mcp.json` (turn that off with `[mcp] import_claude = false`). Strings can use `${VAR}`, `${VAR:-default}` and `${keychain:name}`. Each agent starts its own servers.
+
+- Tools appear as `mcp__<server>__<tool>`. Tools the server marks read-only run without asking; the rest ask, and "always allow" saves a rule such as `mcp__github__get_issue` (or `mcp__github__*` for a whole server).
+- When MCP tool definitions would take more than about 10% of the model's context window, they are loaded on demand with `tool_search` (`[mcp] tool_search = "auto" | "always" | "never"`).
+- Resources: `@server:uri` in a message attaches one; agents can also list and read them. Server prompts are `/mcp__server__prompt args` commands. Servers' own instructions go into the system prompt.
+- In the TUI, `/mcp` shows server status (`/mcp retry NAME`, `/mcp login NAME`). The desktop app has an MCP screen for all of this.
+
 **Questions**: when an agent asks you something (`ask_user`), answer in the TUI, the desktop app, `pigeon agents new --watch`, or with `pigeon questions answer <id> <number|label|text>`. In headless runs (`pigeon -p`) the agent is told no one is there and decides itself.
 
 ## Permission modes

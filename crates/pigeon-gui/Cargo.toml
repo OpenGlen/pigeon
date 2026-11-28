@@ -1,0 +1,23 @@
+[package]
+name = "pigeon-gui"
+description = "Pigeon Desktop: an agent control center (GPUI)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "pigeon-desktop"
+path = "src/main.rs"
+
+[features]
+# Wayland is always built. X11 needs libxkbcommon-x11 development files
+# (Debian/Ubuntu: libxkbcommon-x11-dev); build with --no-default-features to skip it.
+default = ["x11"]
+x11 = ["gpui-kit/x11"]
+
+[dependencies]
+# Pinned exactly: GPUI is pre-1.0 and breaks often. gpui-kit 0.11.0 brings
+# gpui-pre 0.3.14, gpui-pre-platform 0.3.14 (Wayland + X11) and gpui-component 0.11.0.
+gpui-kit = { version = "=0.11.0", default-features = false, features = ["component", "assets"] }
+anyhow.workspace = true

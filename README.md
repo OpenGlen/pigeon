@@ -141,6 +141,18 @@ In the TUI, `F12` opens the Events tab and `/context` shows what the next reques
 
 `PIGEON_HOME=<dir>` keeps all config, sessions and logs under one directory.
 
+## Desktop app (preview)
+
+`crates/pigeon-gui` is the start of Pigeon Desktop, built with GPUI (see [docs/GUI-PLAN.md](docs/GUI-PLAN.md)). It is not functional yet.
+
+```sh
+# Linux build dependencies (Debian/Ubuntu)
+sudo apt install libxkbcommon-x11-dev libwayland-dev libfreetype-dev libfontconfig-dev libxcb1-dev libvulkan-dev
+cargo run -p pigeon-gui --bin pigeon-desktop
+# Wayland only, without the X11 dependency:
+cargo run -p pigeon-gui --no-default-features --bin pigeon-desktop
+```
+
 ## Development
 
 ```sh

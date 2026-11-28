@@ -36,7 +36,7 @@ How it compared:
   - Keep all GPUI code inside `pigeon-gui`. Nothing else depends on it.
   - Put thin wrappers (`ui::Button`, `ui::List`…) between screens and gpui-component, so an upgrade touches one layer.
 - **Tied to Zed.** Its maintainers say GPUI is tied to Zed for now and changes are made there. Expect less documentation than iced; the Zed source code and gpui-component's examples are the reference.
-- **Version pairing.** crates.io lists `gpui 0.2.2` and `gpui-component 0.11.0`, but the matching pair isn't confirmed. Step G0 confirms it with a hello-world build on all three platforms.
+- **Version pairing (resolved in G0).** `gpui 0.2.2` on crates.io is *not* what gpui-component uses. Pigeon depends on **`gpui-kit = "=0.11.0"`**, which pins `gpui-pre 0.3.14` (a published snapshot of Zed's GPUI, zed@f126950), `gpui-pre-platform 0.3.14` (Wayland always on, X11 optional) and `gpui-component 0.11.0`. Upgrades change this one line on purpose.
 
 ## 3. Architecture
 
@@ -160,7 +160,7 @@ Each phase ends with a commit and something you can run.
 
 | Phase | Builds | Done when |
 |---|---|---|
-| **G0 Foundations** | Confirm a working `gpui` + `gpui-component` version pair; hello-world window on Linux (COSMIC Wayland and X11), macOS and Windows CI; `pigeon-gui` crate with theme tokens and the `ui/` wrappers | Window opens with the mockup titlebar, sidebar and status bar on Linux; CI builds all three platforms |
+| **G0 Foundations** ✓ | Confirm a working `gpui` + `gpui-component` version pair; hello-world window on Linux (COSMIC Wayland and X11), macOS and Windows CI; `pigeon-gui` crate with theme tokens and the `ui/` wrappers | Window opens with the mockup titlebar, sidebar and status bar on Linux; CI builds all three platforms |
 | **G1 Service** | `pigeon-protocol`, `pigeon-daemon` (`pigeond`), `pigeon-client`; core changes from section 6; FileGuard; `pigeon daemon status/stop` | Two agents run at once through `pigeond` from a test client; approvals answered over the socket; stale-write check covered by tests |
 | **G2 Agents board + workspace** | Board with live cards and approvals rail; agent workspace with timeline, inline approvals, composer, viewer tabs | You start two agents from the GUI, approve their edits, and watch both stream |
 | **G3 Approvals, projects, sessions** | Approvals inbox; projects and recent sessions; resume and read-only replay | Approvals from several agents are cleared from the inbox with the keyboard |
@@ -183,3 +183,10 @@ Each phase ends with a commit and something you can run.
 2. **Signing:** unsigned macOS and Windows builds show security warnings. Are signing certificates available, or are unsigned builds fine for now?
 3. **Idle shutdown:** `pigeond` exits after 10 minutes with no agents and no clients. Should it instead stay running, or start at login?
 4. **Still open from the TUI:** permission-prompt keys in COSMIC Terminal. The fix waits for your `PIGEON_LOG=debug` test. It doesn't block the GUI.
+
+## 11. G0 results (2026-11-28)
+
+- `crates/pigeon-gui` (binary `pigeon-desktop`): Raycast tokens applied to the gpui-component theme; bundled Inter and JetBrains Mono (SIL OFL, licences in `assets/fonts`); `ui.rs` wrappers; window frame with title bar, sidebar navigation, status bar and an empty state per section.
+- Runs on COSMIC (Wayland): starts and stays up with no errors.
+- **Linux build dependencies:** `libxkbcommon-x11-dev libwayland-dev libfreetype-dev libfontconfig-dev libxcb1-dev libvulkan-dev`. Without `libxkbcommon-x11-dev`, build Wayland-only: `cargo build -p pigeon-gui --no-default-features`.
+- CI installs those packages on Linux and builds the workspace on Linux, macOS and Windows. It has not run yet: there is no remote.

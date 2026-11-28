@@ -77,9 +77,21 @@ pub async fn run(init: TuiInit) -> Result<()> {
         execute!(stdout(), EnableMouseCapture)?;
     }
     // Lets terminals that support it report Shift+Enter distinctly.
-    let enhanced = matches!(
-        crossterm::terminal::supports_keyboard_enhancement(),
-        Ok(true)
+    // PIGEON_KEYBOARD_ENHANCEMENT=0 turns this off for terminals that misbehave.
+    let allow_enhanced = std::env::var("PIGEON_KEYBOARD_ENHANCEMENT")
+        .map(|v| v != "0")
+        .unwrap_or(true);
+    let enhanced = allow_enhanced
+        && matches!(
+            crossterm::terminal::supports_keyboard_enhancement(),
+            Ok(true)
+        );
+    tracing::info!(
+        enhanced,
+        mouse,
+        term = %std::env::var("TERM").unwrap_or_default(),
+        term_program = %std::env::var("TERM_PROGRAM").unwrap_or_default(),
+        "terminal setup"
     );
     if enhanced {
         let _ = execute!(
@@ -102,7 +114,12 @@ pub async fn run(init: TuiInit) -> Result<()> {
             terminal.draw(|f| ui::draw(f, &mut app))?;
             tokio::select! {
                 ev = reader.next() => match ev {
-                    Some(Ok(Event::Key(k))) if k.kind != KeyEventKind::Release => app.on_key(k),
+                    Some(Ok(Event::Key(k))) => {
+                        tracing::debug!(code = ?k.code, modifiers = ?k.modifiers, kind = ?k.kind, state = ?k.state, ask = app.ask.is_some(), focus = ?app.focus, "key");
+                        if k.kind != KeyEventKind::Release {
+                            app.on_key(k);
+                        }
+                    }
                     Some(Ok(Event::Paste(s))) => app.on_paste(s),
                     Some(Ok(Event::Mouse(m))) => app.on_mouse(m),
                     Some(Ok(_)) => {}

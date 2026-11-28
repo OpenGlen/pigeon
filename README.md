@@ -1,0 +1,153 @@
+# Pigeon
+
+An open, model-agnostic coding agent for the terminal, written in Rust.
+
+Pigeon reads and edits files, runs commands, searches code and the web, and asks before it changes anything. It works with Anthropic, Google Gemini, OpenAI, Ollama, OpenRouter, Alibaba DashScope (Qwen), OpenCode Zen, and any OpenAI-compatible endpoint. You can switch models in the middle of a conversation.
+
+Status: **Phase 1** (core agent, providers, tools, permissions, sessions, TUI). See [docs/DESIGN.md](docs/DESIGN.md) for the full design and roadmap.
+
+## Install
+
+Requires Rust 1.88 or newer.
+
+```sh
+cargo install --path crates/pigeon-cli
+```
+
+This installs the `pigeon` binary.
+
+## Quick start
+
+```sh
+pigeon login anthropic          # store a key in the OS keychain (input hidden)
+cd your-project
+pigeon                          # open the TUI
+```
+
+With no configuration, Pigeon uses Anthropic's `claude-opus-5-5` when a key is available, otherwise the first model of a running local Ollama, otherwise it asks you to pick one.
+
+```sh
+pigeon --model ollama:gemma4:e4b                  # pick a model
+pigeon -p "run the tests and fix any failure" --mode accept-edits   # headless
+pigeon --continue                                 # continue the last session here
+pigeon doctor                                     # check keys, providers, web search
+```
+
+## Models
+
+Models are named `provider:model`.
+
+| Provider | Example | Key |
+|---|---|---|
+| `anthropic` | `anthropic:claude-opus-5-5` | `ANTHROPIC_API_KEY` or `pigeon login anthropic` |
+| `gemini` | `gemini:<model-id>` | `GEMINI_API_KEY` / `GOOGLE_API_KEY` |
+| `openai` | `openai:<model-id>` | `OPENAI_API_KEY` |
+| `ollama` | `ollama:gemma4:e4b` | none (local) |
+| `openrouter` | `openrouter:qwen/qwen3-coder` | `OPENROUTER_API_KEY` |
+| `dashscope` | `dashscope:qwen-plus` | `DASHSCOPE_API_KEY` |
+| `opencode-zen` | `opencode-zen:<model-id>` | `OPENCODE_API_KEY` |
+| custom | `my-vllm:<model-id>` | set `key_env` in config |
+
+Environment variables take precedence over keys stored with `pigeon login`. Press `Ctrl+P` in the TUI to see every provider, whether its key was found, and its models.
+
+## Configuration
+
+Global: `~/.config/pigeon/config.toml` on Linux; the platform's usual config folder on macOS and Windows (`pigeon config` prints the exact paths). Project: `.pigeon/config.toml`, merged over the global file. `pigeon config` prints the merged result.
+
+```toml
+model = "anthropic:claude-opus-5-5"
+mode = "default"            # default, accept-edits, plan, bypass
+theme = "pigeon-dark"       # pigeon-dark, pigeon-light, high-contrast, dusk, or a custom theme
+
+[providers.anthropic]
+effort = "high"
+
+[providers.dashscope]       # workspace-specific endpoint
+base_url = "https://<WorkspaceId>.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
+
+[providers.my-vllm]         # any OpenAI-compatible server
+kind = "openai_compat"
+base_url = "http://gpu-box:8000/v1"
+key_env = "MY_VLLM_KEY"
+
+[web_search]
+searxng_url = "http://localhost:8888"   # SearXNG with the json format enabled
+
+[permissions]
+allow = ["shell:cargo test*", "web_fetch:docs.rs"]
+deny  = ["shell:rm -rf*", "shell:git push*"]
+```
+
+Pigeon also reads instruction files into its system prompt: `~/.config/pigeon/PIGEON.md`, then `PIGEON.md`, `AGENTS.md` and `CLAUDE.md` in every directory from the filesystem root down to the working directory.
+
+## Tools
+
+| Tool | What it does | Asks in default mode |
+|---|---|---|
+| `read_file` | Read a file with line numbers | no |
+| `glob` | Find files by pattern (respects .gitignore) | no |
+| `grep` | Search contents with a regex (ripgrep engine) | no |
+| `write_file` | Create or replace a file | yes, shows a diff |
+| `edit_file` | Replace exact text in a file | yes, shows a diff |
+| `shell` | Run a command (bash/sh, PowerShell on Windows) | yes |
+| `web_fetch` | Fetch a page as Markdown | yes |
+| `web_search` | Search through your SearXNG instance | yes |
+
+Anything outside the project directory always asks, except in bypass mode.
+
+## Permission modes
+
+`Shift+Tab` cycles default → accept-edits → plan.
+
+| Mode | Reads | File edits | Commands | Web |
+|---|---|---|---|---|
+| default | run | ask | ask | ask |
+| accept-edits | run | run | ask | ask |
+| plan | run | blocked | blocked | ask |
+| bypass | run | run | run | run |
+
+Bypass is only available through `/mode bypass` or `--mode bypass`, and asks you to confirm. Headless mode (`-p`) can't ask, so calls that need approval are denied unless the mode or an allow rule permits them.
+
+## The TUI
+
+Chat and a multi-line prompt editor on the left; a viewer on the right with File, Diff, Output, Context and Events tabs that follows what the agent reads, edits or runs. `/help` lists every key. Highlights:
+
+- `Enter` sends, `Alt+Enter` / `Ctrl+J` (or `Shift+Enter` where the terminal supports it) adds a line.
+- `@` completes file paths and attaches the file; `/` opens the command palette.
+- `Ctrl+Z` / `Ctrl+Y` undo and redo, `Shift`+arrows select, `Ctrl+E` expands collapsed pastes.
+- `Alt+1/2/3` focus chat, viewer, prompt. `Ctrl+\` shows or hides the viewer.
+- `Esc` interrupts the agent. `Ctrl+C` twice quits.
+
+Custom themes go in `~/.config/pigeon/themes/<name>.toml` with any of `bg`, `panel`, `border`, `fg`, `dim`, `accent`, `accent2`, `ok`, `warn`, `error`, `diff_add_bg`, `diff_add_fg`, `diff_del_bg`, `diff_del_fg`, `selection`, `status_bg` (hex colors) and `syntax` (a syntect theme name).
+
+## Sessions and debugging
+
+Every conversation is saved as JSONL under Pigeon's data directory.
+
+```sh
+pigeon sessions                 # list sessions for this directory
+pigeon inspect <id>             # turn-by-turn timeline
+pigeon replay <id>              # open it read-only in the TUI
+pigeon --debug-http             # save raw requests and responses next to the session (no keys)
+pigeon --step                   # pause before every model call and tool call
+pigeon -p "..." --output stream-json   # every agent event as a JSON line
+PIGEON_LOG=debug pigeon         # verbose log file (never printed to the screen)
+```
+
+In the TUI, `F12` opens the Events tab and `/context` shows what the next request will contain. `--record <file>` saves model responses and `--replay <file>` plays them back offline (useful for bug reports and tests). Build with `--features tokio-console` to inspect async tasks.
+
+`PIGEON_HOME=<dir>` keeps all config, sessions and logs under one directory.
+
+## Development
+
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all
+```
+
+Crates: `pigeon-core` (message model, agent loop, permissions, sessions), `pigeon-providers` (adapters), `pigeon-tools` (tools and host executor), `pigeon-config` (config, keys, model resolution), `pigeon-tui`, `pigeon-cli` (the `pigeon` binary).
+
+## License
+
+Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.

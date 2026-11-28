@@ -2,7 +2,7 @@
 
 Pigeon is an open, model-agnostic coding and computer agent for the terminal, written in Rust. Version 1 (Phase 1) delivers the agent loop, seven model providers, eight core tools, permission modes, saved sessions and a full TUI. Later phases add skills, sub-agents, MCP, browser control, debugging tools, vision, memory, hooks and a sandbox.
 
-Status: **draft for review**. Nothing is implemented yet.
+Status: **Phase 1 implemented** (approved design, updated with what was learned while building it).
 
 ---
 
@@ -130,11 +130,13 @@ Anthropic specifics: default model `claude-opus-5-5`, adaptive thinking, `output
 | `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
 | `ollama` | `http://localhost:11434/v1` | none |
 | `openrouter` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
-| `dashscope` | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` (international), `https://dashscope.aliyuncs.com/compatible-mode/v1` (mainland China) | `DASHSCOPE_API_KEY` |
-| `opencode-zen` | from OpenCode Zen docs | `OPENCODE_API_KEY` |
+| `dashscope` | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` (legacy international endpoint, still served). Alibaba now recommends workspace URLs such as `https://{WorkspaceId}.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1`; set one with `base_url`. | `DASHSCOPE_API_KEY` |
+| `opencode-zen` | `https://opencode.ai/inference/openai/v1` (models list: `https://opencode.ai/inference/v1/models`) | `OPENCODE_API_KEY` |
 | custom | any `base_url` in config | named in config |
 
-Every base URL is checked against the provider's current docs during implementation.
+DashScope's documentation says tools cannot be combined with `stream=true`, so that preset sends a non-streaming request whenever tools are present (`stream_with_tools = false`; overridable per provider).
+
+For Claude Opus 5.5, Opus 5, Fable 5.1/5.2 and Sonnet 5.5 on the first-party API, Pigeon enables the server-side refusal fallback (`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`) and eager tool-input streaming; the agent validates tool-call JSON itself.
 
 ### 4.3 Model selection
 
@@ -331,14 +333,14 @@ Built with ratatui and crossterm. Screens and states are shown in the mockups.
 
 ### 10.2 Prompt editor
 
-A real multi-line text editor (built on the `tui-textarea` crate), standard keys, no vim mode.
+A real multi-line text editor (built on `ratatui-textarea`, the maintained successor of `tui-textarea`), standard keys, no vim mode.
 
 - Line numbers, soft wrap, cursor movement by character, word (`Alt+←/→`), line and page.
 - Selection with `Shift` + arrows; `Ctrl+A` selects all; cut, copy and paste with `Ctrl+X`, `Ctrl+C` (when text is selected), `Ctrl+V`.
 - Undo and redo: `Ctrl+Z`, `Ctrl+Y` (or `Ctrl+Shift+Z`).
 - `Home` / `End` line start and end; `Ctrl+Backspace` deletes a word; `Ctrl+K` deletes to end of line.
 - **Enter** sends. **Shift+Enter** inserts a new line where the terminal reports it (kitty keyboard protocol, Windows Terminal, WezTerm, iTerm2); **Alt+Enter** and **Ctrl+J** always work.
-- Bracketed paste: a paste longer than 10 lines becomes a chip (`[pasted 214 lines]`) that expands on `Enter` over it; the full text is sent.
+- Bracketed paste: a paste longer than 10 lines becomes a chip (`[pasted 214 lines #1]`); `Ctrl+E` expands chips in place; the full text is always sent.
 - `@` opens fuzzy file completion; the highlighted file previews in the viewer. Chosen files are attached as references.
 - `/` at the start of the prompt opens the command palette.
 - `↑` on the first line and `↓` on the last line browse prompt history (per project).
@@ -393,11 +395,14 @@ pigeon --debug-http             # save raw requests and SSE streams
 pigeon login <provider> | logout <provider>
 pigeon config                   # print the merged config and where each value came from
 pigeon doctor                   # check keys, provider reachability, SearXNG
+pigeon sessions                 # list sessions for this directory
 pigeon inspect <session>        # turn-by-turn timeline
 pigeon replay <session>         # show a saved session in the TUI
 ```
 
 Headless mode cannot ask questions: a call that would need a prompt is denied (and the model is told why) unless the mode or a saved rule allows it. Example: `pigeon -p "fix the tests" --mode accept-edits` with `allow = ["shell:cargo test*"]`.
+
+In text mode, tool progress goes to stderr and the answer to stdout, so `pigeon -p ... > answer.md` captures only the answer.
 
 Exit codes in headless mode: 0 done, 1 error, 2 refused, 3 max turns reached, 130 cancelled.
 
@@ -413,6 +418,7 @@ Exit codes in headless mode: 0 done, 1 error, 2 refused, 3 max turns reached, 13
 - **Step mode:** `--step` pauses before each model call and tool call: continue, skip, edit input, abort.
 - **Tests:** `MockProvider` plays scripted responses; a record/replay provider records a real run once and replays it offline in `cargo test`.
 - **Async:** optional `tokio-console` feature.
+- **Record and replay from the command line:** `--record <file>` saves each model response's events; `--replay <file>` plays them back instead of calling a model.
 
 ---
 
@@ -445,5 +451,5 @@ Exit codes in headless mode: 0 done, 1 error, 2 refused, 3 max turns reached, 13
 ## 15. Open questions
 
 1. Sandbox design: waiting for the owner's description.
-2. OpenCode Zen base URL and auth format: to confirm from its docs.
-3. Default model when no config exists: Anthropic if a key is present, otherwise Ollama if it is running, otherwise ask on first start?
+2. ~~OpenCode Zen base URL~~: resolved (see 4.2). Auth is a Bearer key per its examples; not yet tested against the live service.
+3. Default model when no config exists: implemented as Anthropic if a key is present, otherwise the first model of a running Ollama, otherwise the TUI opens the model picker (headless mode exits with an explanation).

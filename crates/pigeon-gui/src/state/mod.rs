@@ -672,6 +672,18 @@ impl Store {
         );
     }
 
+    /// End an agent's debug session.
+    pub fn stop_debug(&mut self, agent_id: &str, cx: &mut Context<Self>) {
+        self.call(
+            methods::DEBUG_STOP,
+            json!({"agent_id": agent_id}),
+            cx,
+            move |s, _: Value, cx| {
+                s.toast("Debug session ended.".to_string(), cx);
+            },
+        );
+    }
+
     // ------------------------------------------------------------ MCP servers
 
     pub fn refresh_mcp(&mut self, project: Option<String>, cx: &mut Context<Self>) {

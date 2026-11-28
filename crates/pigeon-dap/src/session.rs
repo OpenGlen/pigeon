@@ -286,6 +286,33 @@ fn error_text(m: &Value) -> String {
     }
 }
 
+/// Run the adapter in a session of its own, without our terminal: debuggees
+/// it starts must not take over the terminal (and the keyboard) from the TUI.
+fn detach(c: &mut tokio::process::Command) {
+    #[cfg(unix)]
+    // SAFETY: setsid is async-signal-safe and touches no memory.
+    unsafe {
+        c.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    #[cfg(not(unix))]
+    let _ = c;
+}
+
+/// Kill the adapter and everything it started (its session's process group).
+fn kill_tree(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        // SAFETY: plain syscall on a pid we own.
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGKILL);
+        }
+    }
+    let _ = child.start_kill();
+}
+
 /// A free TCP port on 127.0.0.1.
 pub fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
@@ -312,6 +339,7 @@ impl Session {
                     .stdout(Stdio::piped())
                     .stderr(Stdio::null())
                     .kill_on_drop(true);
+                detach(&mut c);
                 let mut child = c
                     .spawn()
                     .map_err(|e| anyhow::anyhow!("starting {command}: {e}"))?;
@@ -337,6 +365,7 @@ impl Session {
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
                     .kill_on_drop(true);
+                detach(&mut c);
                 let mut child = c
                     .spawn()
                     .map_err(|e| anyhow::anyhow!("starting {command}: {e}"))?;
@@ -836,7 +865,9 @@ impl Session {
         }
         let adapter = self.adapter.lock().unwrap().take();
         if let Some(mut a) = adapter {
-            let _ = a.start_kill();
+            // Give it a moment to end the debuggee itself, then end the whole group.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            kill_tree(&mut a);
         }
         for mut c in std::mem::take(&mut *self.children.lock().unwrap()) {
             let _ = c.start_kill();

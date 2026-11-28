@@ -15,10 +15,9 @@ pub fn attach(
     slot: std::sync::Arc<DebugSlot>,
 ) {
     let s = slot.clone();
-    ctx.on_stop
-        .lock()
-        .unwrap()
-        .push(std::sync::Arc::new(move || s.stop_blocking()));
+    let stop: pigeon_core::StopHook = std::sync::Arc::new(move || s.stop_blocking());
+    ctx.on_stop.lock().unwrap().push(stop.clone());
+    ctx.debug_stop = Some(stop);
     tools.register(std::sync::Arc::new(DebugTool::new(slot)));
 }
 

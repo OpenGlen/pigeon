@@ -67,17 +67,19 @@ pub enum Tab {
     Plan,
     Processes,
     Problems,
+    Debug,
     Context,
     Events,
 }
 
-pub const TABS: [Tab; 8] = [
+pub const TABS: [Tab; 9] = [
     Tab::File,
     Tab::Diff,
     Tab::Output,
     Tab::Plan,
     Tab::Processes,
     Tab::Problems,
+    Tab::Debug,
     Tab::Context,
     Tab::Events,
 ];
@@ -91,6 +93,7 @@ impl Tab {
             Tab::Plan => "Plan",
             Tab::Processes => "Processes",
             Tab::Problems => "Problems",
+            Tab::Debug => "Debug",
             Tab::Context => "Context",
             Tab::Events => "Events",
         }
@@ -201,12 +204,13 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/context", "show what the next request will contain"),
     ("/cost", "tokens and estimated cost for this session"),
     ("/copy", "copy the last reply"),
-    ("/debug", "open the Events tab"),
+    ("/events", "open the Events tab"),
     (
         "/mcp",
         "MCP servers: status; /mcp retry NAME, /mcp login NAME",
     ),
     ("/tasks", "background commands; /tasks stop ID"),
+    ("/debug", "the debug session; /debug stop ends it"),
     ("/help", "keys and commands"),
     ("/exit", "quit"),
 ];
@@ -948,7 +952,21 @@ impl App {
                 ..
             } => self.on_sub_agent(&call_id, &agent, *event),
             AgentEvent::Diagnostics(items) => self.problems = items,
-            AgentEvent::Debug(d) => self.debug = Some(d),
+            AgentEvent::Debug(d) => {
+                // Show the Debug tab when a session starts.
+                if self
+                    .debug
+                    .as_ref()
+                    .is_none_or(|o| o.state == "ended" || o.state == "exited")
+                    && d.state == "starting"
+                    && self.viewer.follow
+                {
+                    self.viewer.tab = Tab::Debug;
+                    self.viewer.scroll = 0;
+                    self.show_viewer = true;
+                }
+                self.debug = Some(d);
+            }
             AgentEvent::Process(p) => match self.processes.iter_mut().find(|x| x.id == p.id) {
                 Some(x) => *x = p,
                 None => self.processes.push(p),
@@ -1281,6 +1299,7 @@ impl App {
             "/clear" => self.clear(),
             "/mcp" => self.mcp_command(arg),
             "/tasks" => self.tasks_command(arg),
+            "/debug" => self.debug_command(arg),
             "/context" => {
                 self.viewer.tab = Tab::Context;
                 self.show_viewer = true;
@@ -1314,7 +1333,7 @@ impl App {
                 Some(t) => self.copy_text(&t),
                 None => self.toast("There is no reply to copy yet."),
             },
-            "/debug" => {
+            "/events" => {
                 self.viewer.tab = Tab::Events;
                 self.show_viewer = true;
             }
@@ -1603,6 +1622,7 @@ impl App {
             Tab::Plan => Some(plan_text(&self.todos)),
             Tab::Processes => Some(self.processes_text()),
             Tab::Problems => Some(self.problems_text()),
+            Tab::Debug => Some(self.debug_text()),
             Tab::Context => None,
         }
     }
@@ -2176,6 +2196,89 @@ impl App {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// The Debug tab: where the program stopped, the code around it, the
+    /// stack and local variables.
+    pub fn debug_text(&self) -> String {
+        let Some(d) = &self.debug else {
+            return "When the agent debugs a program (the debug tool), where it stopped, the stack and variables show up here.".into();
+        };
+        let mut out = vec![format!("{} · {} · {}", d.language, d.program, d.state)];
+        if let (Some(file), Some(line)) = (&d.file, d.line) {
+            out.push(format!(
+                "Stopped{} at {file}:{line}",
+                d.reason
+                    .as_ref()
+                    .map(|r| format!(" ({r})"))
+                    .unwrap_or_default()
+            ));
+            let path = {
+                let p = std::path::Path::new(file);
+                if p.is_absolute() {
+                    p.to_path_buf()
+                } else {
+                    self.cwd.join(p)
+                }
+            };
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                let lines: Vec<&str> = text.lines().collect();
+                let at = line as usize;
+                let from = at.saturating_sub(4).max(1);
+                let to = (at + 3).min(lines.len());
+                out.push(String::new());
+                for n in from..=to {
+                    let mark = if n == at { "▶" } else { " " };
+                    out.push(format!(
+                        "{mark}{n:>5} │ {}",
+                        lines.get(n - 1).unwrap_or(&"")
+                    ));
+                }
+            }
+        }
+        if let Some(c) = d.exit_code {
+            out.push(format!("Exited with code {c}"));
+        }
+        if !d.stack.is_empty() {
+            out.push(String::new());
+            out.push("Stack".into());
+            out.extend(d.stack.iter().map(|f| format!("  {f}")));
+        }
+        if !d.variables.is_empty() {
+            out.push(String::new());
+            out.push("Variables".into());
+            out.extend(d.variables.iter().map(|(k, v)| format!("  {k} = {v}")));
+        }
+        out.join("\n")
+    }
+
+    fn debug_command(&mut self, arg: &str) {
+        if arg.trim() == "stop" {
+            let hook = self
+                .agent
+                .try_lock()
+                .ok()
+                .and_then(|a| a.ctx.debug_stop.clone());
+            match hook {
+                Some(stop) if self.remote.is_none() => {
+                    stop();
+                    if let Some(d) = self.debug.as_mut()
+                        && d.state != "exited"
+                    {
+                        d.state = "ended".into();
+                    }
+                    self.toast("Debug session ended.");
+                }
+                _ => self
+                    .toast("Debug sessions of attached agents are stopped from the desktop app."),
+            }
+            return;
+        }
+        self.viewer.tab = Tab::Debug;
+        self.show_viewer = true;
+        if self.debug.is_none() {
+            self.toast("No debug session.");
+        }
     }
 
     fn tasks_command(&mut self, arg: &str) {

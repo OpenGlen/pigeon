@@ -338,6 +338,16 @@ impl BoardView {
                     })
                 })
                 .child({
+                    let live = a.debug.as_ref().is_some_and(|d| {
+                        matches!(d.state.as_str(), "starting" | "stopped" | "running")
+                    });
+                    div().text_color(t.yellow).child(if live {
+                        "debugging".to_string()
+                    } else {
+                        String::new()
+                    })
+                })
+                .child({
                     let (done, total, _) = pigeon_core::todo_progress(&a.todos);
                     if total > 0 {
                         format!("{done}/{total} tasks")

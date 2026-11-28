@@ -28,6 +28,7 @@ enum Tab {
     Plan,
     Processes,
     Problems,
+    Debug,
 }
 
 pub struct AgentView {
@@ -286,6 +287,7 @@ impl AgentView {
             (Tab::Plan, "Plan"),
             (Tab::Processes, "Processes"),
             (Tab::Problems, "Problems"),
+            (Tab::Debug, "Debug"),
         ];
         let tab_bar = h_flex()
             .gap(px(2.))
@@ -379,6 +381,112 @@ impl AgentView {
                     )
                 }
             }
+            Tab::Debug => match store
+                .agent(&self.id)
+                .and_then(|a| a.debug.clone().map(|d| (d, a.project.clone())))
+            {
+                None => (
+                    "no session".into(),
+                    muted(
+                        "When the agent debugs a program, where it stopped, the stack and variables show up here.",
+                    ),
+                ),
+                Some((d, project)) => {
+                    let mut col = v_flex().gap(px(10.)).p(px(12.));
+                    let mut head = h_flex().gap(px(8.)).items_center().child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(MONO_FONT)
+                            .text_size(px(12.))
+                            .text_color(t.muted)
+                            .child(format!("{} · {}", d.language, d.program)),
+                    );
+                    if matches!(d.state.as_str(), "starting" | "stopped" | "running") {
+                        let aid = self.id.clone();
+                        head =
+                            head.child(Button::new("debug-stop").ghost().label("Stop").on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    let a = aid.clone();
+                                    this.store.update(cx, |s, cx| s.stop_debug(&a, cx));
+                                }),
+                            ));
+                    }
+                    col = col.child(head);
+                    if let (Some(file), Some(line)) = (&d.file, d.line) {
+                        col =
+                            col.child(div().text_size(px(13.)).text_color(t.blue).child(format!(
+                            "Stopped{} at {file}:{line}",
+                            d.reason.as_ref().map(|r| format!(" ({r})")).unwrap_or_default()
+                        )));
+                        let path = {
+                            let p = std::path::Path::new(file);
+                            if p.is_absolute() {
+                                p.to_path_buf()
+                            } else {
+                                std::path::Path::new(&project).join(p)
+                            }
+                        };
+                        if let Ok(text) = std::fs::read_to_string(&path) {
+                            let lines: Vec<&str> = text.lines().collect();
+                            let at = line as usize;
+                            let from = at.saturating_sub(4).max(1);
+                            let to = (at + 3).min(lines.len());
+                            let mut code = v_flex().p(px(8.)).rounded(px(6.)).bg(t.s2);
+                            for n in from..=to {
+                                let current = n == at;
+                                let row = div()
+                                    .font_family(MONO_FONT)
+                                    .text_size(px(12.))
+                                    .whitespace_nowrap()
+                                    .text_color(if current { t.yellow } else { t.muted })
+                                    .child(format!(
+                                        "{} {n:>5} │ {}",
+                                        if current { "▶" } else { " " },
+                                        lines.get(n - 1).unwrap_or(&"")
+                                    ));
+                                code = code.child(if current { row.bg(t.s4) } else { row });
+                            }
+                            col = col.child(code);
+                        }
+                    }
+                    if let Some(c) = d.exit_code {
+                        col = col.child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(t.muted)
+                                .child(format!("Exited with code {c}")),
+                        );
+                    }
+                    let section =
+                        |title: &str, rows: Vec<String>| {
+                            v_flex()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(t.dim)
+                                        .child(title.to_string()),
+                                )
+                                .children(rows.into_iter().map(|r| {
+                                    div().font_family(MONO_FONT).text_size(px(12.)).child(r)
+                                }))
+                        };
+                    if !d.stack.is_empty() {
+                        col = col.child(section("Stack", d.stack.clone()));
+                    }
+                    if !d.variables.is_empty() {
+                        col = col.child(section(
+                            "Variables",
+                            d.variables
+                                .iter()
+                                .map(|(k, v)| format!("{k} = {v}"))
+                                .collect(),
+                        ));
+                    }
+                    (d.state.clone(), col.into_any_element())
+                }
+            },
             Tab::Processes => {
                 let procs = store
                     .agent(&self.id)

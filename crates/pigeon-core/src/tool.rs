@@ -153,6 +153,8 @@ pub struct ToolCtx {
     pub code_intel: Option<Arc<dyn CodeIntel>>,
     /// Other things that end with the agent (e.g. its debug session).
     pub on_stop: Arc<Mutex<Vec<StopHook>>>,
+    /// Ends the debug session only (the user's Stop in the Debug panel).
+    pub debug_stop: Option<StopHook>,
 }
 
 /// One problem a language server reported.
@@ -218,6 +220,7 @@ impl ToolCtx {
             read_roots: Arc::new(Vec::new()),
             code_intel: None,
             on_stop: Arc::new(Mutex::new(Vec::new())),
+            debug_stop: None,
             processes: Arc::new(crate::process::ProcessTable::new(
                 std::env::temp_dir().join(format!("pigeon-processes-{}", std::process::id())),
             )),

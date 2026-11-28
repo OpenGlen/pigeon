@@ -229,6 +229,25 @@ fn status(f: &mut Frame, app: &App, r: Rect) {
             Style::default().fg(t.accent).bg(bar_bg),
         ));
     }
+    if let Some(d) = &app.debug
+        && matches!(d.state.as_str(), "starting" | "stopped" | "running")
+    {
+        let at = match (&d.file, d.line) {
+            (Some(f), Some(l)) if d.state == "stopped" => format!(
+                " at {}:{l}",
+                std::path::Path::new(f)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(f)
+            ),
+            _ => String::new(),
+        };
+        spans.push(sep.clone());
+        spans.push(Span::styled(
+            format!(" debugging {}{at} · /debug ", d.state),
+            Style::default().fg(t.warn).bg(bar_bg),
+        ));
+    }
     // MCP servers that aren't ready yet (or failed).
     if let Some(h) = &app.mcp {
         let st = h.statuses();
@@ -1043,6 +1062,29 @@ fn viewer(f: &mut Frame, app: &mut App, r: Rect) {
                     false,
                 ),
             },
+            Tab::Debug => {
+                let lines: Vec<Line> = app
+                    .debug_text()
+                    .lines()
+                    .map(|l| {
+                        let style = if l.starts_with('▶') {
+                            Style::default().fg(t.warn).add_modifier(Modifier::BOLD)
+                        } else if l == "Stack" || l == "Variables" || l.starts_with("Stopped") {
+                            Style::default().fg(t.accent).add_modifier(Modifier::BOLD)
+                        } else if l.starts_with("  ") {
+                            Style::default().fg(t.fg)
+                        } else {
+                            Style::default().fg(t.dim)
+                        };
+                        Line::from(Span::styled(clip(l, w.saturating_sub(2)), style))
+                    })
+                    .collect();
+                let title = match &app.debug {
+                    Some(d) => format!("{} · /debug stop ends it", d.state),
+                    None => "no session".into(),
+                };
+                (title, Style::default().fg(t.accent), lines, true)
+            }
             Tab::Problems => {
                 let errors = app
                     .problems

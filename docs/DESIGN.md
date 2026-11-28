@@ -379,7 +379,7 @@ A real multi-line text editor (built on `ratatui-textarea`, the maintained succe
 
 ### 10.5 Slash commands
 
-`/model`, `/mode`, `/theme`, `/resume`, `/clear`, `/context`, `/cost`, `/copy`, `/debug`, `/help`, `/exit`.
+`/model`, `/mode`, `/theme`, `/resume`, `/clear`, `/context`, `/cost`, `/copy`, `/events`, `/debug`, `/tasks`, `/help`, `/exit`.
 
 Clipboard: `wl-copy`, then `xclip` / `xsel` on Linux; `pbcopy` on macOS; `arboard` on Windows; plus an OSC 52 escape for SSH and tmux. `mouse = false` in config turns mouse capture off so the terminal's own selection works.
 

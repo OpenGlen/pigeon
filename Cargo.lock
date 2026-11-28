@@ -6287,6 +6287,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "libc",
  "pigeon-core",
  "pigeon-lsp",
  "pigeon-tools",

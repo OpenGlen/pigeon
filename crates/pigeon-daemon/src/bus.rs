@@ -23,7 +23,13 @@ struct BusInner {
 impl Default for Bus {
     fn default() -> Self {
         let (tx, _) = broadcast::channel(4096);
-        Self { inner: Mutex::new(BusInner { seq: 0, backlog: VecDeque::new() }), tx }
+        Self {
+            inner: Mutex::new(BusInner {
+                seq: 0,
+                backlog: VecDeque::new(),
+            }),
+            tx,
+        }
     }
 }
 
@@ -52,7 +58,10 @@ impl Bus {
     }
 
     /// Stored events after `after` plus a live receiver, with no gap between them.
-    pub fn subscribe(&self, after: Option<u64>) -> (Vec<EventEnvelope>, broadcast::Receiver<EventEnvelope>) {
+    pub fn subscribe(
+        &self,
+        after: Option<u64>,
+    ) -> (Vec<EventEnvelope>, broadcast::Receiver<EventEnvelope>) {
         let g = self.inner.lock().unwrap();
         let rx = self.tx.subscribe();
         let backlog = match after {

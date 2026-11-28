@@ -18,19 +18,30 @@ fn now() -> String {
 }
 
 fn since_days(days: i64) -> String {
-    (chrono::Local::now() - chrono::Duration::days(days)).to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+    (chrono::Local::now() - chrono::Duration::days(days))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
 }
 
 fn start_of_today() -> String {
-    let d = chrono::Local::now().date_naive().and_hms_opt(0, 0, 0).unwrap();
-    d.and_local_timezone(chrono::Local).unwrap().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+    let d = chrono::Local::now()
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .unwrap();
+    d.and_local_timezone(chrono::Local)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
 }
 
 fn start_of_month() -> String {
     use chrono::Datelike;
     let t = chrono::Local::now().date_naive();
-    let d = chrono::NaiveDate::from_ymd_opt(t.year(), t.month(), 1).unwrap().and_hms_opt(0, 0, 0).unwrap();
-    d.and_local_timezone(chrono::Local).unwrap().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+    let d = chrono::NaiveDate::from_ymd_opt(t.year(), t.month(), 1)
+        .unwrap()
+        .and_hms_opt(0, 0, 0)
+        .unwrap();
+    d.and_local_timezone(chrono::Local)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
 }
 
 impl Ledger {
@@ -96,8 +107,12 @@ impl Ledger {
 
     pub fn spend_today(&self) -> f64 {
         let db = self.db.lock().unwrap();
-        db.query_row("SELECT COALESCE(SUM(cost), 0) FROM log WHERE kind='usage' AND ts >= ?1", params![start_of_today()], |r| r.get(0))
-            .unwrap_or(0.0)
+        db.query_row(
+            "SELECT COALESCE(SUM(cost), 0) FROM log WHERE kind='usage' AND ts >= ?1",
+            params![start_of_today()],
+            |r| r.get(0),
+        )
+        .unwrap_or(0.0)
     }
 
     /// How often each rule allowed or blocked a call (from the decision text).
@@ -105,7 +120,10 @@ impl Ledger {
         let db = self.db.lock().unwrap();
         db.query_row(
             "SELECT COUNT(*) FROM log WHERE kind='decision' AND (detail = ?1 OR detail = ?2)",
-            params![format!("allowed by rule {rule}"), format!("denied (blocked by rule {rule})")],
+            params![
+                format!("allowed by rule {rule}"),
+                format!("denied (blocked by rule {rule})")
+            ],
             |r| r.get::<_, i64>(0),
         )
         .map(|n| n as u64)
@@ -115,20 +133,41 @@ impl Ledger {
     pub fn summary(&self) -> LedgerSummary {
         let db = self.db.lock().unwrap();
         let today = start_of_today();
-        let f = |sql: &str, p: &str| -> f64 { db.query_row(sql, params![p], |r| r.get(0)).unwrap_or(0.0) };
-        let n = |sql: &str, p: &str| -> u64 { db.query_row(sql, params![p], |r| r.get::<_, i64>(0)).map(|v| v as u64).unwrap_or(0) };
-        let spend_today = f("SELECT COALESCE(SUM(cost), 0) FROM log WHERE kind='usage' AND ts >= ?1", &today);
-        let spend_month = f("SELECT COALESCE(SUM(cost), 0) FROM log WHERE kind='usage' AND ts >= ?1", &start_of_month());
-        let model_calls_today = n("SELECT COUNT(*) FROM log WHERE kind='usage' AND ts >= ?1 AND input > 0", &today);
-        let tool_calls_today = n("SELECT COUNT(*) FROM log WHERE kind='tool' AND ts >= ?1", &today);
-        let denied_today = n("SELECT COUNT(*) FROM log WHERE kind='decision' AND detail LIKE 'denied%' AND ts >= ?1", &today);
+        let f = |sql: &str, p: &str| -> f64 {
+            db.query_row(sql, params![p], |r| r.get(0)).unwrap_or(0.0)
+        };
+        let n = |sql: &str, p: &str| -> u64 {
+            db.query_row(sql, params![p], |r| r.get::<_, i64>(0))
+                .map(|v| v as u64)
+                .unwrap_or(0)
+        };
+        let spend_today = f(
+            "SELECT COALESCE(SUM(cost), 0) FROM log WHERE kind='usage' AND ts >= ?1",
+            &today,
+        );
+        let spend_month = f(
+            "SELECT COALESCE(SUM(cost), 0) FROM log WHERE kind='usage' AND ts >= ?1",
+            &start_of_month(),
+        );
+        let model_calls_today = n(
+            "SELECT COUNT(*) FROM log WHERE kind='usage' AND ts >= ?1 AND input > 0",
+            &today,
+        );
+        let tool_calls_today = n(
+            "SELECT COUNT(*) FROM log WHERE kind='tool' AND ts >= ?1",
+            &today,
+        );
+        let denied_today = n(
+            "SELECT COUNT(*) FROM log WHERE kind='decision' AND detail LIKE 'denied%' AND ts >= ?1",
+            &today,
+        );
         let mut asked_often = Vec::new();
         if let Ok(mut st) = db.prepare(
             "SELECT tool, subject, COUNT(*) AS c, COUNT(DISTINCT project) FROM log
              WHERE kind='decision' AND (detail = 'allowed once' OR detail = 'allowed for session') AND ts >= ?1
              GROUP BY tool, subject HAVING c >= 2 ORDER BY c DESC LIMIT 10",
-        ) {
-            if let Ok(rows) = st.query_map(params![since_days(7)], |r| {
+        )
+            && let Ok(rows) = st.query_map(params![since_days(7)], |r| {
                 Ok(AskedOften {
                     tool: r.get(0)?,
                     subject: r.get(1)?,
@@ -138,8 +177,14 @@ impl Ledger {
             }) {
                 asked_often = rows.flatten().collect();
             }
+        LedgerSummary {
+            spend_today,
+            spend_month,
+            model_calls_today,
+            tool_calls_today,
+            denied_today,
+            asked_often,
         }
-        LedgerSummary { spend_today, spend_month, model_calls_today, tool_calls_today, denied_today, asked_often }
     }
 }
 
@@ -150,13 +195,44 @@ mod tests {
     #[test]
     fn records_and_summarizes() {
         let l = Ledger::in_memory().unwrap();
-        l.usage("a", "/p", "anthropic:x", &Usage { input: 1000, output: 10, ..Default::default() }, Some(0.25));
-        l.usage("b", "/p", "ollama:y", &Usage { input: 5, ..Default::default() }, None);
+        l.usage(
+            "a",
+            "/p",
+            "anthropic:x",
+            &Usage {
+                input: 1000,
+                output: 10,
+                ..Default::default()
+            },
+            Some(0.25),
+        );
+        l.usage(
+            "b",
+            "/p",
+            "ollama:y",
+            &Usage {
+                input: 5,
+                ..Default::default()
+            },
+            None,
+        );
         l.tool("a", "/p", "shell", "cargo test", false);
         l.decision("a", "/p", "shell", "git status", "allowed once");
         l.decision("a", "/q", "shell", "git status", "allowed once");
-        l.decision("a", "/p", "shell", "cargo test", "allowed by rule shell:cargo test*");
-        l.decision("a", "/p", "shell", "rm -rf x", "denied (blocked by rule shell:rm -rf*)");
+        l.decision(
+            "a",
+            "/p",
+            "shell",
+            "cargo test",
+            "allowed by rule shell:cargo test*",
+        );
+        l.decision(
+            "a",
+            "/p",
+            "shell",
+            "rm -rf x",
+            "denied (blocked by rule shell:rm -rf*)",
+        );
         let s = l.summary();
         assert!((s.spend_today - 0.25).abs() < 1e-9);
         assert_eq!(s.model_calls_today, 2);

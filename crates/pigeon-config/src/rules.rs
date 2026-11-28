@@ -22,7 +22,8 @@ impl Effect {
 
 fn load(file: &Path) -> Result<DocumentMut> {
     let text = std::fs::read_to_string(file).unwrap_or_default();
-    text.parse::<DocumentMut>().with_context(|| format!("parsing {}", file.display()))
+    text.parse::<DocumentMut>()
+        .with_context(|| format!("parsing {}", file.display()))
 }
 
 fn save(file: &Path, doc: &DocumentMut) -> Result<()> {
@@ -39,11 +40,15 @@ pub fn add_rule(file: &Path, effect: Effect, rule: &str) -> Result<bool> {
     if !doc.contains_key("permissions") {
         doc["permissions"] = Item::Table(Table::new());
     }
-    let perms = doc["permissions"].as_table_mut().context("[permissions] is not a table")?;
+    let perms = doc["permissions"]
+        .as_table_mut()
+        .context("[permissions] is not a table")?;
     if !perms.contains_key(effect.key()) {
         perms[effect.key()] = value(Array::new());
     }
-    let arr = perms[effect.key()].as_array_mut().context("permissions list is not an array")?;
+    let arr = perms[effect.key()]
+        .as_array_mut()
+        .context("permissions list is not an array")?;
     if arr.iter().any(|v| v.as_str() == Some(rule)) {
         return Ok(false);
     }
@@ -55,7 +60,11 @@ pub fn add_rule(file: &Path, effect: Effect, rule: &str) -> Result<bool> {
 /// Remove `rule` from `[permissions].allow|deny`. Returns false if it wasn't there.
 pub fn remove_rule(file: &Path, effect: Effect, rule: &str) -> Result<bool> {
     let mut doc = load(file)?;
-    let Some(arr) = doc.get_mut("permissions").and_then(|p| p.get_mut(effect.key())).and_then(|a| a.as_array_mut()) else {
+    let Some(arr) = doc
+        .get_mut("permissions")
+        .and_then(|p| p.get_mut(effect.key()))
+        .and_then(|a| a.as_array_mut())
+    else {
         return Ok(false);
     };
     let before = arr.len();

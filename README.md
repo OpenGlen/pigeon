@@ -141,6 +141,25 @@ In the TUI, `F12` opens the Events tab and `/context` shows what the next reques
 
 `PIGEON_HOME=<dir>` keeps all config, sessions and logs under one directory.
 
+## Background agents (`pigeond`)
+
+`pigeond` runs agents in the background, several at once, so they keep working after you close a window. Pigeon Desktop uses it; you can drive it from the command line too:
+
+```sh
+cargo install --path crates/pigeon-daemon     # installs pigeond next to pigeon
+pigeon agents new "add tests for the parser" --watch   # starts pigeond if needed
+pigeon agents                                 # list agents and what they're doing
+pigeon approvals                              # requests no rule covers
+pigeon approvals answer <id> once|project|global|deny [--note "use pnpm instead"]
+pigeon agents send <id> "also update the README"
+pigeon daemon status | stop | logs
+```
+
+- Agents in the same folder can't overwrite each other's edits: an edit is refused if the file changed since that agent read it, and writes to one file wait their turn.
+- "project" and "global" answers save an allow rule in `.pigeon/config.toml` or your global `config.toml`.
+- It listens on a local socket only (`$XDG_RUNTIME_DIR/pigeon/pigeond.sock`, or a named pipe on Windows), and exits after 10 idle minutes (`[daemon] idle_minutes`, 0 = never).
+- Spend, tool calls and approval decisions are recorded in `ledger.sqlite` in Pigeon's data folder.
+
 ## Desktop app (preview)
 
 `crates/pigeon-gui` is the start of Pigeon Desktop, built with GPUI (see [docs/GUI-PLAN.md](docs/GUI-PLAN.md)). It is not functional yet.

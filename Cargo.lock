@@ -6149,11 +6149,15 @@ name = "pigeon-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
  "console-subscriber",
  "futures",
+ "pigeon-client",
  "pigeon-config",
  "pigeon-core",
+ "pigeon-daemon",
+ "pigeon-protocol",
  "pigeon-providers",
  "pigeon-tools",
  "pigeon-tui",

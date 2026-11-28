@@ -9,8 +9,8 @@ use pigeon_core::Provider;
 use pigeon_core::testing::MockProvider;
 use pigeon_daemon::{Daemon, Options, server};
 use pigeon_protocol::{
-    AgentInfo, AgentStatus, Answer, AnswerApproval, ApprovalInfo, CreateAgent, DaemonStatus, EventEnvelope,
-    SendMessage, Subscribe, kinds, methods,
+    AgentInfo, AgentStatus, Answer, AnswerApproval, ApprovalInfo, CreateAgent, DaemonStatus,
+    EventEnvelope, SendMessage, Subscribe, kinds, methods,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -27,12 +27,20 @@ async fn start() -> Env {
     let project = tmp.path().join("proj");
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(project.join("seed.txt"), "seed\n").unwrap();
-    let dirs = pigeon_config::Dirs { config: tmp.path().join("cfg"), data: tmp.path().join("data"), state: tmp.path().join("state") };
+    let dirs = pigeon_config::Dirs {
+        config: tmp.path().join("cfg"),
+        data: tmp.path().join("data"),
+        state: tmp.path().join("state"),
+    };
     let endpoint = tmp.path().join("pigeond.sock");
     let factory: pigeon_daemon::ProviderFactory = Arc::new(|model: &str| -> Arc<dyn Provider> {
         match model {
             "mock:writer" => Arc::new(MockProvider::new(vec![
-                MockProvider::tool_call("w1", "write_file", json!({"path": "out.txt", "content": "hello\n"})),
+                MockProvider::tool_call(
+                    "w1",
+                    "write_file",
+                    json!({"path": "out.txt", "content": "hello\n"}),
+                ),
                 MockProvider::text("wrote it"),
             ])),
             "mock:reader" => Arc::new(MockProvider::new(vec![
@@ -47,7 +55,14 @@ async fn start() -> Env {
             other => panic!("unexpected model {other}"),
         }
     });
-    let daemon = Daemon::new(Options { dirs, endpoint: endpoint.clone(), idle: None, provider_factory: Some(factory), memory_ledger: true }).unwrap();
+    let daemon = Daemon::new(Options {
+        dirs,
+        endpoint: endpoint.clone(),
+        idle: None,
+        provider_factory: Some(factory),
+        memory_ledger: true,
+    })
+    .unwrap();
     tokio::spawn(server::serve(daemon.clone()));
     for _ in 0..50 {
         if endpoint.exists() {
@@ -55,10 +70,18 @@ async fn start() -> Env {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    Env { _tmp: tmp, project, endpoint, daemon }
+    Env {
+        _tmp: tmp,
+        project,
+        endpoint,
+        daemon,
+    }
 }
 
-async fn next_matching(rx: &mut UnboundedReceiver<EventEnvelope>, f: impl Fn(&EventEnvelope) -> bool) -> EventEnvelope {
+async fn next_matching(
+    rx: &mut UnboundedReceiver<EventEnvelope>,
+    f: impl Fn(&EventEnvelope) -> bool,
+) -> EventEnvelope {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let e = rx.recv().await.expect("event stream ended");
@@ -72,7 +95,9 @@ async fn next_matching(rx: &mut UnboundedReceiver<EventEnvelope>, f: impl Fn(&Ev
 }
 
 fn is_status(e: &EventEnvelope, id: &str, s: AgentStatus) -> bool {
-    e.kind == kinds::AGENT_UPDATED && e.agent_id.as_deref() == Some(id) && e.data["status"] == json!(s.label())
+    e.kind == kinds::AGENT_UPDATED
+        && e.agent_id.as_deref() == Some(id)
+        && e.data["status"] == json!(s.label())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -83,11 +108,29 @@ async fn two_agents_with_approvals_over_the_socket() {
     let project = env.project.display().to_string();
 
     let writer: AgentInfo = client
-        .call(methods::AGENTS_CREATE, CreateAgent { project: project.clone(), prompt: Some("write a file".into()), model: Some("mock:writer".into()), mode: None, title: None })
+        .call(
+            methods::AGENTS_CREATE,
+            CreateAgent {
+                project: project.clone(),
+                prompt: Some("write a file".into()),
+                model: Some("mock:writer".into()),
+                mode: None,
+                title: None,
+            },
+        )
         .await
         .unwrap();
     let reader: AgentInfo = client
-        .call(methods::AGENTS_CREATE, CreateAgent { project: project.clone(), prompt: Some("read the seed".into()), model: Some("mock:reader".into()), mode: None, title: Some("Reader".into()) })
+        .call(
+            methods::AGENTS_CREATE,
+            CreateAgent {
+                project: project.clone(),
+                prompt: Some("read the seed".into()),
+                model: Some("mock:reader".into()),
+                mode: None,
+                title: Some("Reader".into()),
+            },
+        )
         .await
         .unwrap();
     assert_eq!(reader.title, "Reader");
@@ -98,13 +141,26 @@ async fn two_agents_with_approvals_over_the_socket() {
     let approval: ApprovalInfo = serde_json::from_value(added.data).unwrap();
     assert_eq!(approval.agent_id, writer.id);
     assert_eq!(approval.request.tool, "write_file");
-    let pending: Vec<ApprovalInfo> = client.call(methods::APPROVALS_LIST, json!({})).await.unwrap();
+    let pending: Vec<ApprovalInfo> = client
+        .call(methods::APPROVALS_LIST, json!({}))
+        .await
+        .unwrap();
     assert_eq!(pending.len(), 1);
     let agents: Vec<AgentInfo> = client.call(methods::AGENTS_LIST, json!({})).await.unwrap();
-    assert_eq!(agents.iter().find(|a| a.id == writer.id).unwrap().status, AgentStatus::Waiting);
+    assert_eq!(
+        agents.iter().find(|a| a.id == writer.id).unwrap().status,
+        AgentStatus::Waiting
+    );
 
     let _: Value = client
-        .call(methods::APPROVALS_ANSWER, AnswerApproval { approval_id: approval.id.clone(), answer: Answer::AllowProject, note: None })
+        .call(
+            methods::APPROVALS_ANSWER,
+            AnswerApproval {
+                approval_id: approval.id.clone(),
+                answer: Answer::AllowProject,
+                note: None,
+            },
+        )
         .await
         .unwrap();
     next_matching(&mut events, |e| is_status(e, &writer.id, AgentStatus::Done)).await;
@@ -114,29 +170,61 @@ async fn two_agents_with_approvals_over_the_socket() {
         assert_eq!(a.status, AgentStatus::Done, "{} is {:?}", a.title, a.status);
         assert_eq!(a.steps, 1);
     }
-    assert_eq!(std::fs::read_to_string(env.project.join("out.txt")).unwrap(), "hello\n");
+    assert_eq!(
+        std::fs::read_to_string(env.project.join("out.txt")).unwrap(),
+        "hello\n"
+    );
     // "Allow in this project" saved a rule in the project's config.
     let cfg = std::fs::read_to_string(env.project.join(".pigeon/config.toml")).unwrap();
     assert!(cfg.contains("write_file"), "{cfg}");
 
     // Follow-up message to an existing agent.
-    let _: Value = client.call(methods::AGENTS_SEND, SendMessage { agent_id: reader.id.clone(), text: "again".into() }).await.unwrap();
-    let e = next_matching(&mut events, |e| e.kind == kinds::AGENT && e.agent_id.as_deref() == Some(reader.id.as_str()) && e.data["type"] == "assistant_message").await;
+    let _: Value = client
+        .call(
+            methods::AGENTS_SEND,
+            SendMessage {
+                agent_id: reader.id.clone(),
+                text: "again".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let e = next_matching(&mut events, |e| {
+        e.kind == kinds::AGENT
+            && e.agent_id.as_deref() == Some(reader.id.as_str())
+            && e.data["type"] == "assistant_message"
+    })
+    .await;
     assert_eq!(e.data["message"]["content"][0]["text"], "second answer");
-    let history: pigeon_protocol::History = client.call(methods::AGENTS_HISTORY, json!({"agent_id": reader.id})).await.unwrap();
+    let history: pigeon_protocol::History = client
+        .call(methods::AGENTS_HISTORY, json!({"agent_id": reader.id}))
+        .await
+        .unwrap();
     assert!(history.messages.len() >= 5);
 
     // A second client can replay everything it missed.
     let late = Client::connect(&env.endpoint).await.unwrap();
-    let mut replay = late.subscribe(Subscribe { after_seq: Some(0), agent_id: Some(writer.id.clone()) }).await.unwrap();
+    let mut replay = late
+        .subscribe(Subscribe {
+            after_seq: Some(0),
+            agent_id: Some(writer.id.clone()),
+        })
+        .await
+        .unwrap();
     let first = next_matching(&mut replay, |_| true).await;
     assert_eq!(first.kind, kinds::AGENT_CREATED);
     assert_eq!(first.agent_id.as_deref(), Some(writer.id.as_str()));
 
-    let status: DaemonStatus = client.call(methods::DAEMON_STATUS, json!({})).await.unwrap();
+    let status: DaemonStatus = client
+        .call(methods::DAEMON_STATUS, json!({}))
+        .await
+        .unwrap();
     assert_eq!((status.agents, status.running, status.waiting), (2, 0, 0));
     assert!(status.clients >= 2);
-    let summary: pigeon_protocol::LedgerSummary = client.call(methods::LEDGER_SUMMARY, json!({})).await.unwrap();
+    let summary: pigeon_protocol::LedgerSummary = client
+        .call(methods::LEDGER_SUMMARY, json!({}))
+        .await
+        .unwrap();
     assert!(summary.tool_calls_today >= 2);
     env.daemon.0.shutdown.cancel();
 }
@@ -147,19 +235,39 @@ async fn stopping_a_waiting_agent_cancels_its_approval() {
     let client = Client::connect(&env.endpoint).await.unwrap();
     let mut events = client.subscribe(Subscribe::default()).await.unwrap();
     let a: AgentInfo = client
-        .call(methods::AGENTS_CREATE, CreateAgent { project: env.project.display().to_string(), prompt: Some("run".into()), model: Some("mock:shell".into()), mode: None, title: None })
+        .call(
+            methods::AGENTS_CREATE,
+            CreateAgent {
+                project: env.project.display().to_string(),
+                prompt: Some("run".into()),
+                model: Some("mock:shell".into()),
+                mode: None,
+                title: None,
+            },
+        )
         .await
         .unwrap();
     next_matching(&mut events, |e| e.kind == kinds::APPROVAL_ADDED).await;
-    let _: Value = client.call(methods::AGENTS_STOP, json!({"agent_id": a.id})).await.unwrap();
+    let _: Value = client
+        .call(methods::AGENTS_STOP, json!({"agent_id": a.id}))
+        .await
+        .unwrap();
     let resolved = next_matching(&mut events, |e| e.kind == kinds::APPROVAL_RESOLVED).await;
     assert_eq!(resolved.data["answer"], "cancelled");
     next_matching(&mut events, |e| is_status(e, &a.id, AgentStatus::Stopped)).await;
-    let pending: Vec<ApprovalInfo> = client.call(methods::APPROVALS_LIST, json!({})).await.unwrap();
+    let pending: Vec<ApprovalInfo> = client
+        .call(methods::APPROVALS_LIST, json!({}))
+        .await
+        .unwrap();
     assert!(pending.is_empty());
     // Unknown methods and bad params come back as errors, not hangs.
     assert!(client.call::<_, Value>("nope", json!({})).await.is_err());
-    assert!(client.call::<_, Value>(methods::AGENTS_SEND, json!({"x": 1})).await.is_err());
+    assert!(
+        client
+            .call::<_, Value>(methods::AGENTS_SEND, json!({"x": 1}))
+            .await
+            .is_err()
+    );
     env.daemon.0.shutdown.cancel();
 }
 
@@ -168,15 +276,38 @@ async fn rules_and_refusing_a_second_daemon() {
     let env = start().await;
     let client = Client::connect(&env.endpoint).await.unwrap();
     let project = env.project.display().to_string();
-    let r: Value = client.call(methods::RULES_ADD, json!({"project": project, "effect": "deny", "rule": "shell:rm -rf*"})).await.unwrap();
+    let r: Value = client
+        .call(
+            methods::RULES_ADD,
+            json!({"project": project, "effect": "deny", "rule": "shell:rm -rf*"}),
+        )
+        .await
+        .unwrap();
     assert_eq!(r["changed"], true);
-    let rules: Vec<pigeon_protocol::RuleInfo> = client.call(methods::RULES_LIST, json!({"project": project})).await.unwrap();
-    assert!(rules.iter().any(|x| x.rule == "shell:rm -rf*" && x.scope == "project"));
-    let r: Value = client.call(methods::RULES_REMOVE, json!({"project": project, "effect": "deny", "rule": "shell:rm -rf*"})).await.unwrap();
+    let rules: Vec<pigeon_protocol::RuleInfo> = client
+        .call(methods::RULES_LIST, json!({"project": project}))
+        .await
+        .unwrap();
+    assert!(
+        rules
+            .iter()
+            .any(|x| x.rule == "shell:rm -rf*" && x.scope == "project")
+    );
+    let r: Value = client
+        .call(
+            methods::RULES_REMOVE,
+            json!({"project": project, "effect": "deny", "rule": "shell:rm -rf*"}),
+        )
+        .await
+        .unwrap();
     assert_eq!(r["changed"], true);
     // A second daemon on the same socket refuses to start.
     let second = Daemon::new(Options {
-        dirs: pigeon_config::Dirs { config: env.project.join("c"), data: env.project.join("d"), state: env.project.join("s") },
+        dirs: pigeon_config::Dirs {
+            config: env.project.join("c"),
+            data: env.project.join("d"),
+            state: env.project.join("s"),
+        },
         endpoint: env.endpoint.clone(),
         idle: None,
         provider_factory: None,
@@ -186,4 +317,47 @@ async fn rules_and_refusing_a_second_daemon() {
     let err = server::serve(second).await.unwrap_err();
     assert!(err.to_string().contains("already running"), "{err}");
     env.daemon.0.shutdown.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn final_answer_arrives_before_done() {
+    for _ in 0..20 {
+        let env = start().await;
+        let client = Client::connect(&env.endpoint).await.unwrap();
+        let mut events = client.subscribe(Subscribe::default()).await.unwrap();
+        let a: AgentInfo = client
+            .call(
+                methods::AGENTS_CREATE,
+                CreateAgent {
+                    project: env.project.display().to_string(),
+                    prompt: Some("read".into()),
+                    model: Some("mock:reader".into()),
+                    mode: None,
+                    title: None,
+                },
+            )
+            .await
+            .unwrap();
+        let mut saw_answer = false;
+        loop {
+            let e = next_matching(&mut events, |e| {
+                e.agent_id.as_deref() == Some(a.id.as_str())
+            })
+            .await;
+            if e.kind == kinds::AGENT
+                && e.data["type"] == "assistant_message"
+                && e.data["message"]["content"][0]["text"] == "read it"
+            {
+                saw_answer = true;
+            }
+            if is_status(&e, &a.id, AgentStatus::Done) {
+                assert!(
+                    saw_answer,
+                    "status became done before the final answer was published"
+                );
+                break;
+            }
+        }
+        env.daemon.0.shutdown.cancel();
+    }
 }

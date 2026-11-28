@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use pigeon_protocol::{EventEnvelope, Request, Response, ServerMessage, Subscribe, encode, methods};
+use pigeon_protocol::{
+    EventEnvelope, Request, Response, ServerMessage, Subscribe, encode, methods,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -52,8 +54,9 @@ impl Client {
                 Err(e) => last = Some(e),
             }
         }
-        Err(last.unwrap_or_else(|| anyhow!("pigeond did not start")))
-            .context("started pigeond, but could not connect to it (see its log in Pigeon's logs folder)")
+        Err(last.unwrap_or_else(|| anyhow!("pigeond did not start"))).context(
+            "started pigeond, but could not connect to it (see its log in Pigeon's logs folder)",
+        )
     }
 
     fn from_stream<S: AsyncRead + AsyncWrite + Send + 'static>(stream: S, endpoint: &Path) -> Self {
@@ -88,7 +91,13 @@ impl Client {
             // Connection closed: fail everyone still waiting.
             w2.lock().unwrap().clear();
         });
-        Self { out, waiters, next: AtomicU64::new(1), events: Mutex::new(Some(ev_rx)), endpoint: endpoint.to_path_buf() }
+        Self {
+            out,
+            waiters,
+            next: AtomicU64::new(1),
+            events: Mutex::new(Some(ev_rx)),
+            endpoint: endpoint.to_path_buf(),
+        }
     }
 
     pub fn endpoint(&self) -> &Path {
@@ -96,13 +105,21 @@ impl Client {
     }
 
     /// Call a method and decode its result.
-    pub async fn call<P: Serialize, R: DeserializeOwned>(&self, method: &str, params: P) -> Result<R> {
+    pub async fn call<P: Serialize, R: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: P,
+    ) -> Result<R> {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
         self.waiters.lock().unwrap().insert(id, tx);
         let req = Request::new(id, method, serde_json::to_value(params)?);
-        self.out.send(encode(&req)).map_err(|_| anyhow!("connection to pigeond closed"))?;
-        let resp = rx.await.map_err(|_| anyhow!("connection to pigeond closed"))?;
+        self.out
+            .send(encode(&req))
+            .map_err(|_| anyhow!("connection to pigeond closed"))?;
+        let resp = rx
+            .await
+            .map_err(|_| anyhow!("connection to pigeond closed"))?;
         if let Some(e) = resp.error {
             bail!("{}", e.message);
         }
@@ -110,31 +127,54 @@ impl Client {
     }
 
     /// Start receiving events. Can be called once per connection.
-    pub async fn subscribe(&self, sub: Subscribe) -> Result<mpsc::UnboundedReceiver<EventEnvelope>> {
-        let rx = self.events.lock().unwrap().take().ok_or_else(|| anyhow!("already subscribed on this connection"))?;
+    pub async fn subscribe(
+        &self,
+        sub: Subscribe,
+    ) -> Result<mpsc::UnboundedReceiver<EventEnvelope>> {
+        let rx = self
+            .events
+            .lock()
+            .unwrap()
+            .take()
+            .ok_or_else(|| anyhow!("already subscribed on this connection"))?;
         let _: Value = self.call(methods::EVENTS_SUBSCRIBE, sub).await?;
         Ok(rx)
     }
 }
 
-fn daemon_binary() -> PathBuf {
-    let name = if cfg!(windows) { "pigeond.exe" } else { "pigeond" };
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let p = dir.join(name);
-            if p.is_file() {
-                return p;
-            }
-        }
+fn which(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+}
+
+/// How to start the daemon: `pigeond` next to this program or on PATH, else
+/// `pigeon daemon run`.
+fn daemon_command() -> Option<(PathBuf, Vec<&'static str>)> {
+    let exe_ext = if cfg!(windows) { ".exe" } else { "" };
+    let dir = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|p| p.to_path_buf()));
+    let near = |n: &str| {
+        dir.as_ref()
+            .map(|d| d.join(format!("{n}{exe_ext}")))
+            .filter(|p| p.is_file())
+    };
+    if let Some(p) = near("pigeond").or_else(|| which(&format!("pigeond{exe_ext}"))) {
+        return Some((p, vec![]));
     }
-    PathBuf::from(name)
+    near("pigeon")
+        .or_else(|| which(&format!("pigeon{exe_ext}")))
+        .map(|p| (p, vec!["daemon", "run"]))
 }
 
 /// Start `pigeond` in the background, detached from this terminal.
 pub fn start_daemon(endpoint: &Path) -> Result<()> {
-    let bin = daemon_binary();
+    let (bin, args) = daemon_command().ok_or_else(|| anyhow!("could not find pigeond or pigeon to start the agent service; install them with cargo install"))?;
     let mut cmd = std::process::Command::new(&bin);
-    cmd.arg("--socket")
+    cmd.args(&args)
+        .arg("--socket")
         .arg(endpoint)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -157,6 +197,7 @@ pub fn start_daemon(endpoint: &Path) -> Result<()> {
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
     }
-    cmd.spawn().with_context(|| format!("could not start {}", bin.display()))?;
+    cmd.spawn()
+        .with_context(|| format!("could not start {}", bin.display()))?;
     Ok(())
 }

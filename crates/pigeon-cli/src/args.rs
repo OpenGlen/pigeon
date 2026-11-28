@@ -89,4 +89,103 @@ pub enum Cmd {
     Inspect { session: String },
     /// Open a saved session in the TUI, read-only
     Replay { session: String },
+    /// The background agent service (pigeond) used by Pigeon Desktop
+    Daemon {
+        #[command(subcommand)]
+        cmd: DaemonCmd,
+    },
+    /// Agents running in the background service
+    Agents {
+        #[command(subcommand)]
+        cmd: Option<AgentsCmd>,
+    },
+    /// Approvals waiting in the background service
+    Approvals {
+        #[command(subcommand)]
+        cmd: Option<ApprovalsCmd>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DaemonCmd {
+    /// Is it running, and what is it doing?
+    Status,
+    /// Start it in the background
+    Start,
+    /// Stop it (running agents are stopped)
+    Stop,
+    /// Run it in this terminal (what `start` launches)
+    Run {
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
+    /// Show the end of its log
+    Logs {
+        #[arg(short = 'n', long, default_value_t = 40)]
+        lines: usize,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AgentsCmd {
+    /// List agents (the default)
+    List,
+    /// Start an agent on a task
+    New {
+        /// What the agent should do
+        prompt: String,
+        /// Project folder (default: current directory)
+        #[arg(long)]
+        project: Option<PathBuf>,
+        #[arg(short, long)]
+        model: Option<String>,
+        #[arg(long)]
+        mode: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+        /// Follow its progress here, answering approvals in this terminal
+        #[arg(short, long)]
+        watch: bool,
+    },
+    /// Send a follow-up message
+    Send { id: String, text: String },
+    /// Stop the agent's current request
+    Stop { id: String },
+    /// Remove a finished agent from the list (its session stays saved)
+    Archive { id: String },
+    /// Print the agent's conversation
+    History { id: String },
+    /// Follow events (all agents, or one)
+    Watch { id: Option<String> },
+    /// Switch an agent's model
+    Model { id: String, model: String },
+    /// Change an agent's permission mode
+    Mode { id: String, mode: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ApprovalsCmd {
+    /// List waiting approvals (the default)
+    List,
+    /// Answer one
+    Answer {
+        id: String,
+        #[arg(value_enum)]
+        answer: AnswerArg,
+        /// Tell the agent why, or what to do instead (with deny)
+        #[arg(long)]
+        note: Option<String>,
+    },
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+pub enum AnswerArg {
+    /// Allow this call
+    Once,
+    /// Allow, and save a rule for this project
+    Project,
+    /// Allow, and save a rule everywhere
+    Global,
+    /// Deny
+    Deny,
 }

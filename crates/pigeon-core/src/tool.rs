@@ -237,10 +237,10 @@ impl FileGuard {
         let other = previous
             .filter(|(a, t)| a != agent && t.elapsed() < CONFLICT_WINDOW)
             .map(|(a, _)| a);
-        if let Some(o) = &other {
-            if let Some(cb) = self.on_conflict.lock().unwrap().as_ref() {
-                cb(&key, o, agent);
-            }
+        if let Some(o) = &other
+            && let Some(cb) = self.on_conflict.lock().unwrap().as_ref()
+        {
+            cb(&key, o, agent);
         }
         other
     }

@@ -15,7 +15,9 @@ pub fn price(label: &str) -> Option<(f64, f64, f64)> {
         "claude-sonnet-5-5" => (2.0, 10.0, 0.1),
         "claude-haiku-5-5" => (0.1, 0.5, 0.01),
         "claude-fable-5-2" => (8.0, 40.0, 0.2),
-        "claude-opus-5" | "claude-opus-4-8" | "claude-opus-4-7" | "claude-opus-4-6" => (5.0, 25.0, 0.5),
+        "claude-opus-5" | "claude-opus-4-8" | "claude-opus-4-7" | "claude-opus-4-6" => {
+            (5.0, 25.0, 0.5)
+        }
         "claude-sonnet-5" => (2.0, 10.0, 0.2),
         "claude-sonnet-4-6" => (3.0, 15.0, 0.3),
         _ => return None,
@@ -37,5 +39,6 @@ pub fn cost(label: &str, usage: &pigeon_core::Usage) -> Option<f64> {
 /// Context window in tokens, if known.
 pub fn context_window(label: &str) -> Option<u64> {
     let (prov, model) = label.split_once(':')?;
-    (prov == "anthropic" && model.starts_with("claude-") && model != "claude-haiku-4-5").then_some(1_000_000)
+    (prov == "anthropic" && model.starts_with("claude-") && model != "claude-haiku-4-5")
+        .then_some(1_000_000)
 }

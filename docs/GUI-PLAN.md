@@ -161,7 +161,7 @@ Each phase ends with a commit and something you can run.
 | Phase | Builds | Done when |
 |---|---|---|
 | **G0 Foundations** ✓ | Confirm a working `gpui` + `gpui-component` version pair; hello-world window on Linux (COSMIC Wayland and X11), macOS and Windows CI; `pigeon-gui` crate with theme tokens and the `ui/` wrappers | Window opens with the mockup titlebar, sidebar and status bar on Linux; CI builds all three platforms |
-| **G1 Service** | `pigeon-protocol`, `pigeon-daemon` (`pigeond`), `pigeon-client`; core changes from section 6; FileGuard; `pigeon daemon status/stop` | Two agents run at once through `pigeond` from a test client; approvals answered over the socket; stale-write check covered by tests |
+| **G1 Service** ✓ | `pigeon-protocol`, `pigeon-daemon` (`pigeond`), `pigeon-client`; core changes from section 6; FileGuard; `pigeon daemon status/stop` | Two agents run at once through `pigeond` from a test client; approvals answered over the socket; stale-write check covered by tests |
 | **G2 Agents board + workspace** | Board with live cards and approvals rail; agent workspace with timeline, inline approvals, composer, viewer tabs | You start two agents from the GUI, approve their edits, and watch both stream |
 | **G3 Approvals, projects, sessions** | Approvals inbox; projects and recent sessions; resume and read-only replay | Approvals from several agents are cleared from the inbox with the keyboard |
 | **G4 Settings, palette, model picker** | Providers and keys (with connection test), models, permissions (rules, usage counts, "asked often"), keyboard, logs; Ctrl K and Ctrl M | Settings changes are saved to config/keychain and take effect without restarting |
@@ -190,3 +190,13 @@ Each phase ends with a commit and something you can run.
 - Runs on COSMIC (Wayland), checked against a screenshot. The window asks for client-side decorations, so Pigeon's title bar (◆ mark, search, window buttons) is the only one; with the default server-side decorations COSMIC added a second bar above it.
 - **Wayland by default; X11 opt-in** (`--features x11`) for X11-only desktops. Linux build dependencies: `libwayland-dev libfreetype-dev libfontconfig-dev libvulkan-dev`; X11 adds `libxkbcommon-x11-dev libxcb1-dev`. Release and CI builds include X11.
 - CI installs those packages on Linux and builds the workspace on Linux, macOS and Windows. It has not run yet: there is no remote.
+
+## 12. G1 results (2026-11-28)
+
+- New crates: `pigeon-protocol` (JSON-RPC types, event kinds, socket path), `pigeon-daemon` (`pigeond`: agents, approvals, event bus with replay, SQLite ledger, socket server, idle exit), `pigeon-client` (connect, auto-start, calls, event stream).
+- Core: `FileGuard` (per-file write lock, conflict events) and a stale-write check (edits refused when the file changed since the agent read it); `PermissionHandler` so the service answers approvals; rule-based allows are reported; shared price table; rule editing that keeps config comments.
+- CLI: `pigeon daemon status|start|stop|run|logs`, `pigeon agents list|new|send|stop|archive|history|watch|model|mode`, `pigeon approvals [answer]`.
+- Tests: two agents through the socket with approvals (scripted model), cancelling a waiting approval, rules and single-instance, event replay, and the final answer arriving before "done".
+- Live: two DashScope `qwen-plus` agents at once in one project; approvals answered from the CLI; "project" answer saved `shell:python3*` in `.pigeon/config.toml`.
+- Found and fixed while testing live: time-ordered ids shared their first 8 characters (now random); "done" could be published before the final answer (status now comes from the agent's own events, in order).
+- Known gaps: agents aren't restored after `pigeond` restarts (their sessions are saved; resume comes with G3); spend is only known for models in the price table (not DashScope yet); Windows named-pipe code compiles only on Windows and hasn't been run.

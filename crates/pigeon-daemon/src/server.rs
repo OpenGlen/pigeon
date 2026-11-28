@@ -1,11 +1,14 @@
 //! The local socket server: JSON-RPC requests in, responses and events out.
+// Handlers return the full JSON-RPC error response as their error type on purpose.
+#![allow(clippy::result_large_err)]
 
 use std::sync::atomic::Ordering;
 
 use anyhow::{Result, bail};
 use pigeon_protocol::{
-    AgentRef, AnswerApproval, CreateAgent, EventEnvelope, History, Notification, ProjectRef, Request, Response,
-    RuleChange, SendMessage, SetMode, SetModel, Subscribe, codes, encode, kinds, methods,
+    AgentRef, AnswerApproval, CreateAgent, EventEnvelope, History, Notification, ProjectRef,
+    Request, Response, RuleChange, SendMessage, SetMode, SetModel, Subscribe, codes, encode, kinds,
+    methods,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -16,7 +19,8 @@ use crate::Daemon;
 
 fn params<T: DeserializeOwned>(v: Value) -> Result<T, Response> {
     let v = if v.is_null() { json!({}) } else { v };
-    serde_json::from_value(v).map_err(|e| Response::err(0, codes::INVALID_PARAMS, format!("invalid params: {e}")))
+    serde_json::from_value(v)
+        .map_err(|e| Response::err(0, codes::INVALID_PARAMS, format!("invalid params: {e}")))
 }
 
 async fn dispatch(d: &Daemon, req: Request, out: &mpsc::UnboundedSender<String>) -> Response {
@@ -33,7 +37,9 @@ async fn dispatch(d: &Daemon, req: Request, out: &mpsc::UnboundedSender<String>)
             methods::AGENTS_LIST => serde_json::to_value(d.list_agents()).unwrap(),
             methods::AGENTS_CREATE => {
                 let p: CreateAgent = params(req.params)?;
-                to(d.create_agent(p).await.map(|i| serde_json::to_value(i).unwrap()))?
+                to(d.create_agent(p)
+                    .await
+                    .map(|i| serde_json::to_value(i).unwrap()))?
             }
             methods::AGENTS_SEND => {
                 let p: SendMessage = params(req.params)?;
@@ -49,20 +55,24 @@ async fn dispatch(d: &Daemon, req: Request, out: &mpsc::UnboundedSender<String>)
             }
             methods::AGENTS_SET_MODEL => {
                 let p: SetModel = params(req.params)?;
-                to(d.set_model(&p.agent_id, &p.model).map(|i| serde_json::to_value(i).unwrap()))?
+                to(d.set_model(&p.agent_id, &p.model)
+                    .map(|i| serde_json::to_value(i).unwrap()))?
             }
             methods::AGENTS_SET_MODE => {
                 let p: SetMode = params(req.params)?;
-                to(d.set_mode(&p.agent_id, &p.mode).map(|i| serde_json::to_value(i).unwrap()))?
+                to(d.set_mode(&p.agent_id, &p.mode)
+                    .map(|i| serde_json::to_value(i).unwrap()))?
             }
             methods::AGENTS_HISTORY => {
                 let p: AgentRef = params(req.params)?;
-                to(d.history(&p.agent_id).map(|m| serde_json::to_value(History { messages: m }).unwrap()))?
+                to(d.history(&p.agent_id)
+                    .map(|m| serde_json::to_value(History { messages: m }).unwrap()))?
             }
             methods::APPROVALS_LIST => serde_json::to_value(d.list_approvals()).unwrap(),
             methods::APPROVALS_ANSWER => {
                 let p: AnswerApproval = params(req.params)?;
-                to(d.answer(&p.approval_id, p.answer, p.note).map(|_| json!({"ok": true})))?
+                to(d.answer(&p.approval_id, p.answer, p.note)
+                    .map(|_| json!({"ok": true})))?
             }
             methods::EVENTS_SUBSCRIBE => {
                 let p: Subscribe = params(req.params)?;
@@ -72,23 +82,34 @@ async fn dispatch(d: &Daemon, req: Request, out: &mpsc::UnboundedSender<String>)
             methods::SESSIONS_LIST => {
                 let p: ProjectRef = params(req.params)?;
                 let project = p.project.unwrap_or_else(|| ".".into());
-                to(d.sessions(&project).map(|s| serde_json::to_value(s).unwrap()))?
+                to(d.sessions(&project)
+                    .map(|s| serde_json::to_value(s).unwrap()))?
             }
             methods::PROVIDERS_LIST => {
                 let p: ProjectRef = params(req.params)?;
-                to(d.providers(p.project.as_deref()).await.map(|s| serde_json::to_value(s).unwrap()))?
+                to(d.providers(p.project.as_deref())
+                    .await
+                    .map(|s| serde_json::to_value(s).unwrap()))?
             }
             methods::RULES_LIST => {
                 let p: ProjectRef = params(req.params)?;
-                to(d.rules(p.project.as_deref()).map(|s| serde_json::to_value(s).unwrap()))?
+                to(d.rules(p.project.as_deref())
+                    .map(|s| serde_json::to_value(s).unwrap()))?
             }
             methods::RULES_ADD | methods::RULES_REMOVE => {
                 let p: RuleChange = params(req.params)?;
                 let add = req.method == methods::RULES_ADD;
-                to(d.change_rule(p.project.as_deref(), &p.effect, &p.rule, add).map(|c| json!({"changed": c})))?
+                to(d.change_rule(p.project.as_deref(), &p.effect, &p.rule, add)
+                    .map(|c| json!({"changed": c})))?
             }
             methods::LEDGER_SUMMARY => serde_json::to_value(d.ledger_summary()).unwrap(),
-            other => return Err(Response::err(id, codes::METHOD_NOT_FOUND, format!("unknown method {other}"))),
+            other => {
+                return Err(Response::err(
+                    id,
+                    codes::METHOD_NOT_FOUND,
+                    format!("unknown method {other}"),
+                ));
+            }
         })
     }
     .await;
@@ -104,7 +125,11 @@ async fn dispatch(d: &Daemon, req: Request, out: &mpsc::UnboundedSender<String>)
 fn wanted(e: &EventEnvelope, agent: &Option<String>) -> bool {
     match agent {
         None => true,
-        Some(a) => e.agent_id.as_deref() == Some(a.as_str()) || e.kind.starts_with("approval.") || e.kind == kinds::FILE_CONFLICT,
+        Some(a) => {
+            e.agent_id.as_deref() == Some(a.as_str())
+                || e.kind.starts_with("approval.")
+                || e.kind == kinds::FILE_CONFLICT
+        }
     }
 }
 
@@ -175,7 +200,11 @@ where
                 tracing::debug!(method = %req.method, id = req.id, "request");
                 dispatch(&d, req, &tx).await
             }
-            Err(e) => Response::err(0, codes::PARSE_ERROR, format!("could not parse request: {e}")),
+            Err(e) => Response::err(
+                0,
+                codes::PARSE_ERROR,
+                format!("could not parse request: {e}"),
+            ),
         };
         if tx.send(encode(&resp)).is_err() {
             break;

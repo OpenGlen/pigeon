@@ -63,7 +63,12 @@ pub struct Request {
 
 impl Request {
     pub fn new(id: u64, method: &str, params: Value) -> Self {
-        Self { jsonrpc: "2.0".into(), id, method: method.into(), params }
+        Self {
+            jsonrpc: "2.0".into(),
+            id,
+            method: method.into(),
+            params,
+        }
     }
 }
 
@@ -95,10 +100,23 @@ pub struct Response {
 
 impl Response {
     pub fn ok(id: u64, result: Value) -> Self {
-        Self { jsonrpc: "2.0".into(), id, result: Some(result), error: None }
+        Self {
+            jsonrpc: "2.0".into(),
+            id,
+            result: Some(result),
+            error: None,
+        }
     }
     pub fn err(id: u64, code: i64, message: impl Into<String>) -> Self {
-        Self { jsonrpc: "2.0".into(), id, result: None, error: Some(RpcError { code, message: message.into() }) }
+        Self {
+            jsonrpc: "2.0".into(),
+            id,
+            result: None,
+            error: Some(RpcError {
+                code,
+                message: message.into(),
+            }),
+        }
     }
 }
 
@@ -111,7 +129,11 @@ pub struct Notification {
 
 impl Notification {
     pub fn event(e: EventEnvelope) -> Self {
-        Self { jsonrpc: "2.0".into(), method: "event".into(), params: e }
+        Self {
+            jsonrpc: "2.0".into(),
+            method: "event".into(),
+            params: e,
+        }
     }
 }
 
@@ -373,7 +395,10 @@ pub fn default_endpoint() -> PathBuf {
     #[cfg(windows)]
     {
         let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
-        let user: String = user.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        let user: String = user
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
         PathBuf::from(format!(r"\\.\pipe\pigeon-{user}"))
     }
     #[cfg(unix)]
@@ -405,10 +430,21 @@ mod tests {
     #[test]
     fn server_messages_roundtrip() {
         let r = encode(&Response::ok(3, json!({"a":1})));
-        assert!(matches!(serde_json::from_str::<ServerMessage>(r.trim()).unwrap(), ServerMessage::Response(x) if x.id == 3));
-        let n = encode(&Notification::event(EventEnvelope { seq: 9, ts: "t".into(), agent_id: None, kind: kinds::LAGGED.into(), data: json!({}) }));
-        assert!(matches!(serde_json::from_str::<ServerMessage>(n.trim()).unwrap(), ServerMessage::Notification(x) if x.params.seq == 9));
-        let a: AnswerApproval = serde_json::from_value(json!({"approval_id":"x","answer":"allow_project"})).unwrap();
+        assert!(
+            matches!(serde_json::from_str::<ServerMessage>(r.trim()).unwrap(), ServerMessage::Response(x) if x.id == 3)
+        );
+        let n = encode(&Notification::event(EventEnvelope {
+            seq: 9,
+            ts: "t".into(),
+            agent_id: None,
+            kind: kinds::LAGGED.into(),
+            data: json!({}),
+        }));
+        assert!(
+            matches!(serde_json::from_str::<ServerMessage>(n.trim()).unwrap(), ServerMessage::Notification(x) if x.params.seq == 9)
+        );
+        let a: AnswerApproval =
+            serde_json::from_value(json!({"approval_id":"x","answer":"allow_project"})).unwrap();
         assert_eq!(a.answer, Answer::AllowProject);
     }
 }

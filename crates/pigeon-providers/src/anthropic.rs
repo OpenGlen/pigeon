@@ -43,6 +43,14 @@ impl Anthropic {
         self.spec.base_url.contains("api.anthropic.com")
     }
 
+    /// `cache_control` for breakpoints (with the configured lifetime).
+    fn cache(&self) -> Value {
+        match self.spec.cache_ttl.as_deref() {
+            Some(ttl) if ttl == "1h" => json!({"type": "ephemeral", "ttl": "1h"}),
+            _ => json!({"type": "ephemeral"}),
+        }
+    }
+
     pub fn body(&self, req: &ProviderRequest) -> Value {
         let mut tools: Vec<Value> = req
             .tools
@@ -58,16 +66,16 @@ impl Anthropic {
             })
             .collect();
         if let Some(last) = tools.last_mut() {
-            last["cache_control"] = json!({"type": "ephemeral"});
+            last["cache_control"] = self.cache();
         }
         let mut body = json!({
             "model": req.model,
             "max_tokens": req.max_tokens,
             "stream": true,
-            "system": [{"type": "text", "text": req.system, "cache_control": {"type": "ephemeral"}}],
+            "system": [{"type": "text", "text": req.system, "cache_control": self.cache()}],
             "messages": to_messages(&req.messages),
             // Top-level automatic caching of the conversation prefix.
-            "cache_control": {"type": "ephemeral"},
+            "cache_control": self.cache(),
         });
         if !tools.is_empty() {
             body["tools"] = Value::Array(tools);
@@ -421,6 +429,17 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         assert_eq!(b["fallbacks"], "default");
         assert_eq!(b["tools"][0]["input_schema"]["type"], "object");
         assert_eq!(b["tools"][0]["cache_control"]["type"], "ephemeral");
+        assert!(b["cache_control"].get("ttl").is_none());
+        let mut spec = ProviderSpec::from_preset(preset("anthropic").unwrap(), None);
+        spec.cache_ttl = Some("1h".into());
+        let b1 = Anthropic::new(spec, crate::http_client(), None).body(&req());
+        for c in [
+            &b1["cache_control"],
+            &b1["system"][0]["cache_control"],
+            &b1["tools"][0]["cache_control"],
+        ] {
+            assert_eq!(c["ttl"], "1h");
+        }
         let m = to_messages(&[Message::assistant(vec![
             Block::Opaque {
                 provider: "anthropic".into(),

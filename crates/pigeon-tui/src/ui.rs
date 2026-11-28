@@ -1286,6 +1286,17 @@ fn viewer(f: &mut Frame, app: &mut App, r: Rect) {
                                 Style::default().fg(t.dim),
                             )));
                         }
+                        if c.session_input > 0 {
+                            v.push(Line::from(Span::styled(
+                                format!(
+                                    "prompt cache this session: {}% of input read from cache ({} read, {} written)",
+                                    c.cache_read * 100 / c.session_input,
+                                    human_tokens(c.cache_read),
+                                    human_tokens(c.cache_write)
+                                ),
+                                Style::default().fg(t.dim),
+                            )));
+                        }
                         v.push(Line::from(Span::styled(
                             "Estimates use about 4 characters per token.",
                             Style::default().fg(t.dim),

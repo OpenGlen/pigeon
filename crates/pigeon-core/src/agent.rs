@@ -396,6 +396,9 @@ impl Agent {
             message_count: req.messages.len(),
             largest_result: largest.map(|(n, c)| (n, crate::estimate_tokens(c))),
             last_reported_input: self.last_input_tokens,
+            session_input: self.usage.input + self.usage.cache_read + self.usage.cache_write,
+            cache_read: self.usage.cache_read,
+            cache_write: self.usage.cache_write,
         }
     }
 
@@ -1015,6 +1018,10 @@ pub struct ContextBreakdown {
     pub message_count: usize,
     pub largest_result: Option<(String, u64)>,
     pub last_reported_input: u64,
+    /// Whole session: input tokens, of which read from / written to the prompt cache.
+    pub session_input: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
 }
 
 impl ContextBreakdown {
@@ -1040,6 +1047,24 @@ fn is_context_error(msg: &str) -> bool {
 /// Keep only the newest `keep` images; older ones become a short note
 /// (the files stay on disk).
 pub fn prune_images(messages: &mut [Message], keep: usize) {
+    // Move the cut in steps of keep/2 images, so most requests leave old
+    // messages unchanged and the provider's prompt cache keeps working.
+    let total: usize = messages
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .map(|b| match b {
+            Block::Image(_) => 1,
+            Block::ToolResult { images, .. } => images.len(),
+            _ => 0,
+        })
+        .sum();
+    let keep = if total > keep && keep > 1 {
+        let step = (keep / 2).max(1);
+        let removed = (total - keep).div_ceil(step) * step;
+        total.saturating_sub(removed).max(1)
+    } else {
+        keep
+    };
     let mut seen = 0usize;
     for m in messages.iter_mut().rev() {
         for b in m.content.iter_mut().rev() {

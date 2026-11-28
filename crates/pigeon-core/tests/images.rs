@@ -178,3 +178,30 @@ fn old_sessions_still_parse() {
     };
     assert_eq!(serde_json::to_string(&r).unwrap(), old);
 }
+
+#[test]
+fn pruning_moves_in_steps_so_the_cache_survives() {
+    let msgs = |n: u32| -> Vec<Message> {
+        (1..=n)
+            .map(|i| Message {
+                role: Role::User,
+                content: vec![Block::Image(img(i))],
+            })
+            .collect()
+    };
+    let mut five = msgs(5);
+    let mut six = msgs(6);
+    pigeon_core::agent::prune_images(&mut five, 4);
+    pigeon_core::agent::prune_images(&mut six, 4);
+    // Over the limit by 1 or by 2: the same first two images are removed, so
+    // the start of the conversation is identical in both requests.
+    for m in [&five, &six] {
+        assert!(matches!(&m[0].content[0], Block::Text { .. }));
+        assert!(matches!(&m[1].content[0], Block::Text { .. }));
+        assert!(matches!(&m[2].content[0], Block::Image(_)));
+    }
+    assert_eq!(five[..2], six[..2]);
+    let mut four = msgs(4);
+    pigeon_core::agent::prune_images(&mut four, 4);
+    assert!(four.iter().all(|m| matches!(m.content[0], Block::Image(_))));
+}

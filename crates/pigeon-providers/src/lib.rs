@@ -35,6 +35,8 @@ pub struct ProviderSpec {
     pub models_url: Option<String>,
     /// Extra HTTP headers.
     pub headers: Vec<(String, String)>,
+    /// Anthropic only: prompt cache lifetime (`5m` default, or `1h`).
+    pub cache_ttl: Option<String>,
 }
 
 impl ProviderSpec {
@@ -48,6 +50,7 @@ impl ProviderSpec {
             stream_with_tools: p.stream_with_tools,
             models_url: p.models_url.map(String::from),
             headers: Vec::new(),
+            cache_ttl: None,
         }
     }
 }

@@ -198,6 +198,8 @@ pub struct ProviderConfig {
     pub stream_with_tools: Option<bool>,
     pub models_url: Option<String>,
     pub headers: BTreeMap<String, String>,
+    /// Anthropic: how long cached prompt prefixes live (`5m` or `1h`).
+    pub cache_ttl: Option<String>,
     /// Model used when this provider is picked without a model name.
     pub default_model: Option<String>,
 }
@@ -461,6 +463,7 @@ pub fn provider_spec(cfg: &Config, name: &str) -> Result<ProviderSpec> {
                 stream_with_tools: true,
                 models_url: None,
                 headers: Vec::new(),
+                cache_ttl: None,
             }
         }
     };
@@ -475,6 +478,9 @@ pub fn provider_spec(cfg: &Config, name: &str) -> Result<ProviderSpec> {
     }
     if pc.models_url.is_some() {
         spec.models_url = pc.models_url.clone();
+    }
+    if pc.cache_ttl.is_some() {
+        spec.cache_ttl = pc.cache_ttl.clone();
     }
     spec.headers = pc
         .headers

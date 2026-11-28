@@ -26,3 +26,6 @@ syntect.workspace = true
 unicode-width.workspace = true
 chrono.workspace = true
 ignore.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+arboard = { version = "3", default-features = false }

@@ -58,6 +58,7 @@ Global: `~/.config/pigeon/config.toml` on Linux; the platform's usual config fol
 model = "anthropic:claude-opus-5-5"
 mode = "default"            # default, accept-edits, plan, bypass
 theme = "pigeon-dark"       # pigeon-dark, pigeon-light, high-contrast, dusk, or a custom theme
+mouse = true                # false: no mouse capture, use the terminal's own text selection
 
 [providers.anthropic]
 effort = "high"
@@ -116,7 +117,8 @@ Chat and a multi-line prompt editor on the left; a viewer on the right with File
 - `@` completes file paths and attaches the file; `/` opens the command palette.
 - `Ctrl+Z` / `Ctrl+Y` undo and redo, `Shift`+arrows select, `Ctrl+E` expands collapsed pastes.
 - `Alt+1/2/3` focus chat, viewer, prompt. `Ctrl+\` shows or hides the viewer.
-- Mouse wheel or `PgUp`/`PgDn` scrolls the chat or the viewer; click a panel to focus it. Pigeon captures the mouse, so hold `Shift` while dragging to select text (most terminals).
+- Mouse wheel or `PgUp`/`PgDn` scrolls the chat or the viewer; click a panel to focus it.
+- **Copying:** drag over text in the chat or viewer and it is copied when you let go. `/copy` copies the last reply; `y` copies the selected tool's output (chat) or the whole tab without line numbers (viewer). Linux uses `wl-copy`, `xclip` or `xsel`; macOS `pbcopy`. Pigeon also sends OSC 52, so copying works over SSH in terminals that support it. Prefer your terminal's own selection? Set `mouse = false` in config.toml.
 - `Esc` interrupts the agent. `Ctrl+C` twice quits.
 
 Custom themes go in `~/.config/pigeon/themes/<name>.toml` with any of `bg`, `panel`, `border`, `fg`, `dim`, `accent`, `accent2`, `ok`, `warn`, `error`, `diff_add_bg`, `diff_add_fg`, `diff_del_bg`, `diff_del_fg`, `selection`, `status_bg` (hex colors) and `syntax` (a syntect theme name).

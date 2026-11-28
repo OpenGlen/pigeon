@@ -75,6 +75,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     app.chat_rect = lc[0];
     app.editor_rect = lc[1];
     app.viewer_rect = Rect::default();
+    app.viewer_text_rect = Rect::default();
     if let Some(r) = right {
         viewer(f, app, r);
         app.viewer_rect = r;
@@ -83,6 +84,23 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         viewer(f, app, lc[0]);
         app.viewer_rect = lc[0];
         app.chat_rect = Rect::default();
+        app.chat_text_rect = Rect::default();
+    }
+    if let Some(sel) = app.selection {
+        let r = match sel.pane {
+            crate::app::Pane::Chat => app.chat_text_rect,
+            crate::app::Pane::Viewer => app.viewer_text_rect,
+        };
+        let buf = f.buffer_mut();
+        for y in r.y..r.y + r.height {
+            for x in r.x..r.x + r.width {
+                if sel.contains(x, y) {
+                    if let Some(c) = buf.cell_mut((x, y)) {
+                        c.set_style(Style::default().add_modifier(Modifier::REVERSED));
+                    }
+                }
+            }
+        }
     }
     if app.popup.is_some() {
         popup(f, app, lc[1]);
@@ -437,6 +455,22 @@ fn chat_lines(app: &App, w: usize) -> Vec<Line<'static>> {
     out
 }
 
+/// The symbols drawn in `r`, one string per cell, row by row.
+fn cells(f: &mut Frame, r: Rect) -> Vec<Vec<String>> {
+    let buf = f.buffer_mut();
+    (r.y..r.y + r.height)
+        .map(|y| {
+            (r.x..r.x + r.width)
+                .map(|x| {
+                    buf.cell((x, y))
+                        .map(|c| c.symbol().to_string())
+                        .unwrap_or_default()
+                })
+                .collect()
+        })
+        .collect()
+}
+
 fn chat(f: &mut Frame, app: &mut App, r: Rect) {
     let focused = app.focus == Focus::Chat;
     let block = pane(app, "Chat", focused);
@@ -454,6 +488,8 @@ fn chat(f: &mut Frame, app: &mut App, r: Rect) {
     let start = lines.len().saturating_sub(h + app.chat_scroll);
     let visible: Vec<Line> = lines[start..(start + h).min(lines.len())].to_vec();
     f.render_widget(Paragraph::new(visible), inner);
+    app.chat_text_rect = inner;
+    app.chat_cells = cells(f, inner);
     if max_scroll > 0 {
         let mut st = ScrollbarState::new(max_scroll).position(max_scroll - app.chat_scroll);
         f.render_stateful_widget(
@@ -979,6 +1015,8 @@ fn viewer(f: &mut Frame, app: &mut App, r: Rect) {
     };
     let vis: Vec<Line> = body[start..(start + h).min(body.len())].to_vec();
     f.render_widget(Paragraph::new(vis), body_r);
+    app.viewer_text_rect = body_r;
+    app.viewer_cells = cells(f, body_r);
 }
 
 fn centered(r: Rect, w: u16, h: u16) -> Rect {
@@ -1036,9 +1074,14 @@ fn overlay(f: &mut Frame, app: &App, area: Rect) {
                     "scroll the panel (the wheel scrolls the one under the pointer)",
                 ),
                 (
-                    "Click",
-                    "focus a panel · Shift+drag selects text in most terminals",
+                    "Drag",
+                    "select text in the chat or viewer; copied when you let go",
                 ),
+                (
+                    "y",
+                    "copy: chat → selected tool output or last reply · viewer → whole tab",
+                ),
+                ("/copy", "copy the last reply"),
                 ("Ctrl+Z / Ctrl+Y", "undo / redo in the prompt"),
                 ("Ctrl+A, Shift+arrows", "select · Ctrl+X cut · Ctrl+C copy"),
                 ("Ctrl+E", "expand pasted text"),

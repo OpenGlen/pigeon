@@ -29,6 +29,37 @@ pub enum Focus {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pane {
+    Chat,
+    Viewer,
+}
+
+/// A mouse selection in screen coordinates.
+#[derive(Clone, Copy, Debug)]
+pub struct Selection {
+    pub pane: Pane,
+    pub anchor: (u16, u16),
+    pub head: (u16, u16),
+    pub dragging: bool,
+}
+
+impl Selection {
+    /// (start, end) in reading order, as (x, y).
+    pub fn ordered(&self) -> ((u16, u16), (u16, u16)) {
+        let (a, h) = (self.anchor, self.head);
+        if (a.1, a.0) <= (h.1, h.0) {
+            (a, h)
+        } else {
+            (h, a)
+        }
+    }
+    pub fn contains(&self, x: u16, y: u16) -> bool {
+        let (s, e) = self.ordered();
+        (y, x) >= (s.1, s.0) && (y, x) <= (e.1, e.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     File,
     Diff,
@@ -141,6 +172,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     ("/context", "show what the next request will contain"),
     ("/cost", "tokens and estimated cost for this session"),
+    ("/copy", "copy the last reply"),
     ("/debug", "open the Events tab"),
     ("/help", "keys and commands"),
     ("/exit", "quit"),
@@ -203,6 +235,14 @@ pub struct App {
     pub chat_rect: ratatui::layout::Rect,
     pub viewer_rect: ratatui::layout::Rect,
     pub editor_rect: ratatui::layout::Rect,
+    /// Text areas of the chat and viewer, and what was drawn in them (one
+    /// string per cell), so a mouse selection can be turned back into text.
+    pub chat_text_rect: ratatui::layout::Rect,
+    pub viewer_text_rect: ratatui::layout::Rect,
+    pub chat_cells: Vec<Vec<String>>,
+    pub viewer_cells: Vec<Vec<String>>,
+    pub selection: Option<Selection>,
+    pub mouse: bool,
     pub split: u16,
     pub spinner: usize,
     pub read_only: bool,
@@ -384,6 +424,12 @@ impl App {
             chat_rect: Default::default(),
             viewer_rect: Default::default(),
             editor_rect: Default::default(),
+            chat_text_rect: Default::default(),
+            viewer_text_rect: Default::default(),
+            chat_cells: Vec::new(),
+            viewer_cells: Vec::new(),
+            selection: None,
+            mouse: true,
             split: 55,
             spinner: 0,
             read_only,
@@ -1008,6 +1054,10 @@ impl App {
                     ),
                 );
             }
+            "/copy" => match self.last_reply() {
+                Some(t) => self.copy_text(&t),
+                None => self.toast("There is no reply to copy yet."),
+            },
             "/debug" => {
                 self.viewer.tab = Tab::Events;
                 self.show_viewer = true;
@@ -1135,6 +1185,7 @@ impl App {
             return;
         }
         if let Some(up) = up {
+            self.selection = None;
             let step = if up { 3 } else { -3 };
             if self.viewer_rect.contains(pos) {
                 self.scroll_viewer(step);
@@ -1143,14 +1194,155 @@ impl App {
             }
             return;
         }
-        if let MouseEventKind::Down(MouseButton::Left) = m.kind {
-            if self.viewer_rect.contains(pos) {
-                self.focus = Focus::Viewer;
-            } else if self.chat_rect.contains(pos) {
-                self.focus = Focus::Chat;
-            } else if self.editor_rect.contains(pos) {
-                self.focus = Focus::Editor;
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.selection = None;
+                let pane = if self.chat_text_rect.contains(pos) {
+                    Some(Pane::Chat)
+                } else if self.viewer_text_rect.contains(pos) {
+                    Some(Pane::Viewer)
+                } else {
+                    None
+                };
+                if let Some(pane) = pane {
+                    self.selection = Some(Selection {
+                        pane,
+                        anchor: (pos.x, pos.y),
+                        head: (pos.x, pos.y),
+                        dragging: true,
+                    });
+                }
+                if self.viewer_rect.contains(pos) {
+                    self.focus = Focus::Viewer;
+                } else if self.chat_rect.contains(pos) {
+                    self.focus = Focus::Chat;
+                } else if self.editor_rect.contains(pos) {
+                    self.focus = Focus::Editor;
+                }
             }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                if let Some(sel) = &mut self.selection {
+                    if sel.dragging {
+                        let r = match sel.pane {
+                            Pane::Chat => self.chat_text_rect,
+                            Pane::Viewer => self.viewer_text_rect,
+                        };
+                        let x = pos.x.clamp(r.x, r.x + r.width.saturating_sub(1));
+                        let y = pos.y.clamp(r.y, r.y + r.height.saturating_sub(1));
+                        sel.head = (x, y);
+                    }
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                if let Some(sel) = &mut self.selection {
+                    sel.dragging = false;
+                    if sel.anchor == sel.head {
+                        self.selection = None;
+                    } else {
+                        let text = self.selected_text();
+                        self.copy_text(&text);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The text under the current selection, as drawn on screen.
+    pub fn selected_text(&self) -> String {
+        let Some(sel) = self.selection else {
+            return String::new();
+        };
+        let (rect, cells) = match sel.pane {
+            Pane::Chat => (self.chat_text_rect, &self.chat_cells),
+            Pane::Viewer => (self.viewer_text_rect, &self.viewer_cells),
+        };
+        let ((sx, sy), (ex, ey)) = sel.ordered();
+        let mut lines = Vec::new();
+        for y in sy..=ey {
+            let Some(row) = cells.get((y - rect.y) as usize) else {
+                continue;
+            };
+            let from = if y == sy { (sx - rect.x) as usize } else { 0 };
+            let to = if y == ey {
+                (ex - rect.x) as usize + 1
+            } else {
+                row.len()
+            };
+            let mut line = String::new();
+            let mut skip = 0;
+            for cell in row.iter().take(to.min(row.len())).skip(from) {
+                if skip > 0 {
+                    skip -= 1;
+                    continue;
+                }
+                line.push_str(cell);
+                // A wide character fills two cells; skip the filler.
+                skip = crate::render::width(cell).saturating_sub(1);
+            }
+            lines.push(line.trim_end().to_string());
+        }
+        while lines.last().is_some_and(|l| l.is_empty()) {
+            lines.pop();
+        }
+        // Drop the indentation every line shares (the chat indents replies),
+        // keeping relative indentation inside code.
+        let indent = lines
+            .iter()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| l.len() - l.trim_start_matches(' ').len())
+            .min()
+            .unwrap_or(0);
+        lines
+            .iter()
+            .map(|l| l.get(indent..).unwrap_or("").to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub fn copy_text(&mut self, text: &str) {
+        if text.trim().is_empty() {
+            self.toast("Nothing to copy.");
+            return;
+        }
+        let n = text.lines().count();
+        let what = if n == 1 {
+            "1 line".to_string()
+        } else {
+            format!("{n} lines")
+        };
+        match crate::clipboard::copy(text) {
+            Ok(_) => self.toast(format!("Copied {what}.")),
+            Err(e) => self.toast(format!("Copied {what}: {e}.")),
+        }
+    }
+
+    /// Text of the latest assistant reply.
+    fn last_reply(&self) -> Option<String> {
+        self.items.iter().rev().find_map(|i| match i {
+            Item::Assistant { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+    }
+
+    /// Everything shown in the current viewer tab, without line numbers.
+    fn viewer_text(&self) -> Option<String> {
+        match self.viewer.tab {
+            Tab::File => self.viewer.file.as_ref().map(|(_, _, t)| t.clone()),
+            Tab::Diff => self.viewer.diff.as_ref().map(|(_, u, ..)| u.clone()),
+            Tab::Output => self
+                .viewer
+                .output
+                .as_ref()
+                .map(|(_, title, t, _)| format!("{title}\n{t}")),
+            Tab::Events => Some(
+                self.events_log
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            Tab::Context => None,
         }
     }
 
@@ -1167,6 +1359,12 @@ impl App {
         let alt = k.modifiers.contains(KeyModifiers::ALT);
 
         if ctrl && k.code == KeyCode::Char('c') {
+            if self.selection.is_some() {
+                let text = self.selected_text();
+                self.copy_text(&text);
+                self.selection = None;
+                return;
+            }
             if self.focus == Focus::Editor && self.editor.copy_selection() {
                 self.toast("Copied.");
                 return;
@@ -1180,6 +1378,7 @@ impl App {
             return;
         }
 
+        self.selection = None;
         if self.overlay.is_some() {
             self.overlay_key(k);
             return;
@@ -1342,6 +1541,16 @@ impl App {
                     self.focus = Focus::Viewer;
                 }
             }
+            KeyCode::Char('y') if !ctrl => {
+                let text = match self.selected_tool.and_then(|i| self.items.get(i)) {
+                    Some(Item::Tool(t)) => Some(t.output.clone()),
+                    _ => self.last_reply(),
+                };
+                match text {
+                    Some(t) => self.copy_text(&t),
+                    None => self.toast("Nothing to copy yet."),
+                }
+            }
             KeyCode::Char(c) if !ctrl => {
                 self.focus = Focus::Editor;
                 self.editor
@@ -1379,6 +1588,10 @@ impl App {
                 });
             }
             KeyCode::Char('d') => self.viewer.side_by_side = !self.viewer.side_by_side,
+            KeyCode::Char('y') => match self.viewer_text() {
+                Some(t) => self.copy_text(&t),
+                None => self.toast("Nothing to copy in this tab."),
+            },
             KeyCode::Char(c @ '1'..='5') => {
                 self.viewer.tab = TABS[(c as u8 - b'1') as usize];
                 self.viewer.scroll = 0;

@@ -1,6 +1,7 @@
 //! Pigeon's terminal UI: chat and prompt editor on the left, a viewer on the right.
 
 mod app;
+mod clipboard;
 mod editor;
 mod render;
 pub mod theme;
@@ -68,13 +69,13 @@ pub async fn run(init: TuiInit) -> Result<()> {
     }
     let mut events = init.events;
 
+    let mouse = app.runtime.cfg.mouse != Some(false);
+    app.mouse = mouse;
     enable_raw_mode()?;
-    execute!(
-        stdout(),
-        EnterAlternateScreen,
-        EnableBracketedPaste,
-        EnableMouseCapture
-    )?;
+    execute!(stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
+    if mouse {
+        execute!(stdout(), EnableMouseCapture)?;
+    }
     // Lets terminals that support it report Shift+Enter distinctly.
     let enhanced = matches!(
         crossterm::terminal::supports_keyboard_enhancement(),

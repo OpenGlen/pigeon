@@ -28,6 +28,9 @@ pub struct Config {
     pub theme: Option<String>,
     /// `rounded` (default) or `plain`.
     pub borders: Option<String>,
+    /// Capture the mouse for scrolling and selection (default true). Set to
+    /// false to use the terminal's own text selection instead.
+    pub mouse: Option<bool>,
     pub providers: BTreeMap<String, ProviderConfig>,
     pub web_search: WebSearchConfig,
     pub permissions: PermissionsConfig,
@@ -151,7 +154,8 @@ fn merge(base: &mut Config, o: Config) {
         max_tokens,
         output_limit,
         theme,
-        borders
+        borders,
+        mouse
     );
     for (k, v) in o.providers {
         base.providers.insert(k, v);

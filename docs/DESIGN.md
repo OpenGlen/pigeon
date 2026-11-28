@@ -372,12 +372,16 @@ A real multi-line text editor (built on `ratatui-textarea`, the maintained succe
 | d | Viewer: unified or side-by-side diff |
 | F12 | Viewer: Events tab |
 | PgUp / PgDn | Scroll the focused panel |
-| Mouse wheel | Scroll the panel under the pointer (click focuses a panel; Shift+drag selects text) |
+| Mouse wheel | Scroll the panel under the pointer; click focuses a panel |
+| Drag | Select text in the chat or viewer; copied to the clipboard on release (Ctrl+C copies again) |
+| y | Chat: copy the selected tool's output or the last reply. Viewer: copy the whole tab without line numbers |
 | Ctrl+C twice | Quit (Ctrl+C with a selection copies) |
 
 ### 10.5 Slash commands
 
-`/model`, `/mode`, `/theme`, `/resume`, `/clear`, `/context`, `/cost`, `/debug`, `/help`, `/exit`.
+`/model`, `/mode`, `/theme`, `/resume`, `/clear`, `/context`, `/cost`, `/copy`, `/debug`, `/help`, `/exit`.
+
+Clipboard: `wl-copy`, then `xclip` / `xsel` on Linux; `pbcopy` on macOS; `arboard` on Windows; plus an OSC 52 escape for SSH and tmux. `mouse = false` in config turns mouse capture off so the terminal's own selection works.
 
 ---
 

@@ -25,7 +25,7 @@ pub use permission::{Mode, PermissionState, Rule, Verdict};
 pub use provider::{
     Effort, Event, EventStream, Provider, ProviderRequest, StopReason, ToolSpec, Usage,
 };
-pub use services::{AgentServices, Todo, TodoStatus, todo_progress};
+pub use services::{AgentServices, ModelResolver, ParentHandle, Todo, TodoStatus, todo_progress};
 pub use tool::{
     ExecOutput, ExecSpec, Executor, Preview, Tool, ToolCtx, ToolKind, ToolOutput, ToolRegistry,
 };

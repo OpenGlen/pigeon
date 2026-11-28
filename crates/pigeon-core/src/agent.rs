@@ -74,6 +74,8 @@ pub struct Agent {
     extra_records: Mutex<Vec<Record>>,
     /// Who answers `ask_user` questions; `None` means emit events (TUI).
     pub prompter: Option<Arc<dyn crate::events::UserPrompter>>,
+    /// Lets the `task` tool give sub-agents their own model.
+    pub model_resolver: Option<crate::services::ModelResolver>,
 }
 
 struct ToolCallReq {
@@ -105,6 +107,7 @@ impl Agent {
             permission_handler: None,
             extra_records: Mutex::new(Vec::new()),
             prompter: None,
+            model_resolver: None,
         }
     }
 
@@ -466,8 +469,9 @@ impl Agent {
             let kind = tool.kind();
             let subject = tool.rule_subject(&call.input);
             let outside = tool.paths(&call.input, &self.ctx).iter().any(|p| {
-                !self.ctx.is_inside_project(p)
-                    && !(kind == ToolKind::Read && self.ctx.is_in_read_root(p))
+                let allowed = self.ctx.is_inside_project(p)
+                    || (kind == ToolKind::Read && self.ctx.is_in_read_root(p));
+                !allowed
             });
             let verdict = self
                 .permissions
@@ -693,6 +697,20 @@ impl Agent {
             call.id.clone(),
         );
         services.prompter = self.prompter.clone();
+        if call.name == "task" {
+            services.parent = Some(Arc::new(crate::services::ParentHandle {
+                provider: self.provider.clone(),
+                tools: self.tools.clone(),
+                permissions: self.permissions.clone(),
+                permission_handler: self.permission_handler.clone(),
+                prompter: self.prompter.clone(),
+                config: self.config.clone(),
+                ctx: self.ctx.clone(),
+                resolver: self.model_resolver.clone(),
+                session_path: self.session_path().map(|p| p.to_path_buf()),
+                events: self.events.clone(),
+            }));
+        }
         ctx.services = Some(services.clone());
         let span = info_span!("tool", name = %call.name, id = %call.id);
         let out = tool.call(call.input.clone(), &ctx).instrument(span).await;

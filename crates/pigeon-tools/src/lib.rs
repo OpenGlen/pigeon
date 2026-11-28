@@ -7,6 +7,7 @@ pub mod fs;
 pub mod search;
 pub mod shell;
 pub mod skill;
+pub mod task;
 pub mod todo;
 pub mod util;
 pub mod web;
@@ -47,6 +48,13 @@ pub fn add_skills(
     roots.extend(skills.iter().filter(|s| s.enabled).map(|s| s.dir.clone()));
     ctx.read_roots = Arc::new(roots);
     tools.register(Arc::new(skill::SkillTool::new(Arc::new(skills))));
+}
+
+/// Register the `task` tool with these sub-agent definitions.
+pub fn add_subagents(tools: &mut ToolRegistry, defs: Vec<pigeon_core::skills::SubAgentDef>) {
+    if !defs.is_empty() {
+        tools.register(Arc::new(task::TaskTool::new(defs)));
+    }
 }
 
 /// HTTP client for web tools.

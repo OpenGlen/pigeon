@@ -52,6 +52,21 @@ impl SkillEntry {
     }
 }
 
+/// A sub-agent the `task` tool can start.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubAgentDef {
+    pub name: String,
+    pub description: String,
+    /// Tools it may use (Pigeon names); `None` means the parent's tools.
+    pub tools: Option<Vec<String>>,
+    /// `provider:model`; `None` means the parent's model.
+    pub model: Option<String>,
+    /// Extra instructions for its system prompt.
+    pub prompt: String,
+    pub source: Source,
+    pub path: Option<PathBuf>,
+}
+
 /// Text after a leading `---` … `---` block.
 pub fn strip_frontmatter(text: &str) -> &str {
     let t = text.strip_prefix('\u{feff}').unwrap_or(text);

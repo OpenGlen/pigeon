@@ -311,3 +311,32 @@ pub fn skills(dirs: &Dirs, cwd: &Path, cmd: &Option<crate::args::SkillsCmd>) -> 
     }
     Ok(())
 }
+
+pub fn subagents(dirs: &Dirs, cwd: &Path) -> Result<()> {
+    let cfg = pigeon_config::load(dirs, cwd)?.config;
+    let defs = pigeon_config::subagents::discover(dirs, cwd, &cfg.subagents.models);
+    for d in &defs {
+        let tools = match &d.tools {
+            None => "same tools as the agent".to_string(),
+            Some(t) => t.join(", "),
+        };
+        println!("{}  ({})", d.name, d.source.label());
+        if !d.description.is_empty() {
+            println!("  {}", d.description);
+        }
+        println!(
+            "  model: {}",
+            d.model.as_deref().unwrap_or("same as the agent")
+        );
+        println!("  tools: {tools}");
+        if let Some(p) = &d.path {
+            println!("  file:  {}", p.display());
+        }
+        println!();
+    }
+    println!(
+        "Add your own as <name>.md in {} or .pigeon/agents (Claude Code's .claude/agents files work too).\nSet a model per sub-agent in config.toml: [subagents.models] explore = \"ollama:qwen3:8b\"",
+        dirs.config.join("agents").display()
+    );
+    Ok(())
+}

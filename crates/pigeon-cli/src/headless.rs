@@ -108,6 +108,11 @@ pub async fn run(mut built: Built, task: String, output: Output) -> Result<i32> 
                 AgentEvent::ToolCallStarted { name, summary, .. } => {
                     let _ = writeln!(err, "{dim}→ {name} {summary}{reset}");
                 }
+                AgentEvent::SubAgent { agent, event, .. } => {
+                    if let AgentEvent::ToolCallStarted { name, summary, .. } = event.as_ref() {
+                        let _ = writeln!(err, "{dim}  ↳ {agent} → {name} {summary}{reset}");
+                    }
+                }
                 AgentEvent::PermissionDecided { decision, .. }
                     if decision.starts_with("denied") =>
                 {

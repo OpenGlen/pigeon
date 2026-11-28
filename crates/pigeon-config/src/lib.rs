@@ -7,6 +7,7 @@ pub mod pricing;
 pub mod rules;
 pub mod runtime;
 pub mod skills;
+pub mod subagents;
 
 pub use runtime::{NoProvider, ProviderEntry, Runtime};
 
@@ -40,6 +41,14 @@ pub struct Config {
     pub permissions: PermissionsConfig,
     pub daemon: DaemonConfig,
     pub skills: SkillsConfig,
+    pub subagents: SubagentsConfig,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SubagentsConfig {
+    /// Model per sub-agent, e.g. `explore = "ollama:qwen3:8b"`.
+    pub models: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -188,6 +197,9 @@ fn merge(base: &mut Config, o: Config) {
     }
     base.permissions.allow.extend(o.permissions.allow);
     base.permissions.deny.extend(o.permissions.deny);
+    for (k, v) in o.subagents.models {
+        base.subagents.models.insert(k, v);
+    }
     for name in o.skills.disabled {
         if !base.skills.disabled.contains(&name) {
             base.skills.disabled.push(name);

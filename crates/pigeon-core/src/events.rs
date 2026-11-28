@@ -251,6 +251,14 @@ pub enum AgentEvent {
         id: String,
         answer: String,
     },
+    /// Something a sub-agent did, for the `task` call `call_id`.
+    /// (Its permission prompts and questions are sent unwrapped.)
+    SubAgent {
+        call_id: String,
+        agent: String,
+        model: String,
+        event: Box<AgentEvent>,
+    },
 }
 
 impl AgentEvent {
@@ -325,6 +333,14 @@ impl AgentEvent {
             AgentEvent::QuestionAnswered { id, answer } => {
                 json!({"type":"question_answered","id":id,"answer":answer})
             }
+            AgentEvent::SubAgent {
+                call_id,
+                agent,
+                model,
+                event,
+            } => {
+                json!({"type":"sub_agent","call_id":call_id,"agent":agent,"model":model,"event":event.to_json()})
+            }
         }
     }
 
@@ -384,6 +400,12 @@ impl AgentEvent {
                 id: s("id"),
                 answer: s("answer"),
             },
+            "sub_agent" => AgentEvent::SubAgent {
+                call_id: s("call_id"),
+                agent: s("agent"),
+                model: s("model"),
+                event: Box::new(AgentEvent::from_json(v.get("event")?)?),
+            },
             "turn_finished" => AgentEvent::TurnFinished {
                 stop: StopReason::from_label(&s("stop")),
                 duration_ms: n("ms") as u128,
@@ -411,6 +433,7 @@ impl AgentEvent {
             AgentEvent::Todos(_) => "Todos",
             AgentEvent::Question(_) => "Question",
             AgentEvent::QuestionAnswered { .. } => "QuestionAnswered",
+            AgentEvent::SubAgent { .. } => "SubAgent",
         }
     }
 }
@@ -466,6 +489,17 @@ mod json_tests {
             AgentEvent::QuestionAnswered {
                 id: "q".into(),
                 answer: "yes".into(),
+            },
+            AgentEvent::SubAgent {
+                call_id: "t1".into(),
+                agent: "explore".into(),
+                model: "mock:m".into(),
+                event: Box::new(AgentEvent::ToolCallStarted {
+                    id: "c".into(),
+                    name: "grep".into(),
+                    summary: "foo".into(),
+                    input: json!({"pattern":"foo"}),
+                }),
             },
             AgentEvent::Todos(vec![crate::services::Todo {
                 content: "a".into(),

@@ -23,8 +23,12 @@ pub struct ToolEntry {
     pub output: String,
     pub preview: Option<Preview>,
     pub ms: Option<u64>,
+    /// Steps of the sub-agent a `task` call started.
+    pub children: Vec<ToolEntry>,
 }
 
+// Tool entries dominate the timeline anyway; boxing them buys nothing here.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
     User(String),
@@ -84,6 +88,7 @@ impl Timeline {
                         output: String::new(),
                         preview: None,
                         ms: None,
+                        children: Vec::new(),
                     })),
                     (
                         Role::User,
@@ -115,7 +120,13 @@ impl Timeline {
 
     fn tool_mut(&mut self, id: &str) -> Option<&mut ToolEntry> {
         self.items.iter_mut().rev().find_map(|i| match i {
-            Item::Tool(t) if t.id == id => Some(t),
+            Item::Tool(t) => {
+                if t.id == id {
+                    Some(t)
+                } else {
+                    t.children.iter_mut().find(|c| c.id == id)
+                }
+            }
             _ => None,
         })
     }
@@ -154,6 +165,7 @@ impl Timeline {
                         output: String::new(),
                         preview: None,
                         ms: None,
+                        children: Vec::new(),
                     }));
                 }
             }
@@ -193,6 +205,26 @@ impl Timeline {
                     }
                     t.preview = serde_json::from_value(ev["preview"].clone()).ok().flatten();
                     t.ms = ev["ms"].as_u64();
+                }
+            }
+            "sub_agent" => {
+                let call = ev["call_id"].as_str().unwrap_or("");
+                if let Some(parent) = self.tool_mut(call) {
+                    // Run the same reducer over the sub-agent's steps.
+                    let mut sub = Timeline {
+                        items: std::mem::take(&mut parent.children)
+                            .into_iter()
+                            .map(Item::Tool)
+                            .collect(),
+                        streaming: false,
+                        loaded: true,
+                    };
+                    sub.apply(&ev["event"]);
+                    parent.children = sub
+                        .items
+                        .into_iter()
+                        .filter_map(|i| if let Item::Tool(t) = i { Some(t) } else { None })
+                        .collect();
                 }
             }
             "warning" => self.items.push(Item::Notice {
@@ -243,6 +275,7 @@ impl Timeline {
     pub fn tool(&self, id: &str) -> Option<&ToolEntry> {
         self.items.iter().find_map(|i| match i {
             Item::Tool(t) if t.id == id => Some(t),
+            Item::Tool(t) => t.children.iter().find(|c| c.id == id),
             _ => None,
         })
     }
@@ -326,5 +359,18 @@ mod tests {
         assert_eq!(h.items.len(), 3);
         assert_eq!(h.items[0], Item::User("do it".into()));
         assert!(matches!(&h.items[1], Item::Tool(t) if t.summary == "a" && t.output == "x"));
+    }
+
+    #[test]
+    fn sub_agent_steps_nest_under_the_task() {
+        let mut t = Timeline::default();
+        t.apply(&json!({"type":"tool_call_started","id":"t1","name":"task","summary":"explore · find x","input":{}}));
+        t.apply(&json!({"type":"sub_agent","call_id":"t1","agent":"explore","model":"m","event":{"type":"tool_call_started","id":"c1","name":"grep","summary":"x","input":{}}}));
+        t.apply(&json!({"type":"sub_agent","call_id":"t1","agent":"explore","model":"m","event":{"type":"text_delta","text":"thinking"}}));
+        t.apply(&json!({"type":"sub_agent","call_id":"t1","agent":"explore","model":"m","event":{"type":"tool_call_finished","id":"c1","name":"grep","is_error":false,"ms":3,"summary":"2 matches","output":"a\nb"}}));
+        assert_eq!(t.items.len(), 1);
+        let task = t.tool("t1").unwrap();
+        assert_eq!(task.children.len(), 1);
+        assert_eq!(t.tool("c1").unwrap().result.as_deref(), Some("2 matches"));
     }
 }

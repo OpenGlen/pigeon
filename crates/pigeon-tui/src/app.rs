@@ -110,6 +110,8 @@ pub struct ToolItem {
     pub preview: Option<Preview>,
     pub started: Instant,
     pub ms: Option<u128>,
+    /// Steps of the sub-agent a `task` call started.
+    pub children: Vec<ToolItem>,
 }
 
 pub enum Level {
@@ -611,11 +613,103 @@ impl App {
         self.queue.clear();
     }
 
+    /// A tool step by call id, including sub-agent steps under a task step.
     fn tool_mut(&mut self, id: &str) -> Option<&mut ToolItem> {
         self.items.iter_mut().rev().find_map(|i| match i {
-            Item::Tool(t) if t.id == id => Some(t),
+            Item::Tool(t) => {
+                if t.id == id {
+                    Some(t)
+                } else {
+                    t.children.iter_mut().find(|c| c.id == id)
+                }
+            }
             _ => None,
         })
+    }
+
+    fn on_sub_agent(&mut self, call_id: &str, agent: &str, ev: AgentEvent) {
+        match ev {
+            AgentEvent::ToolCallStarted {
+                id, name, summary, ..
+            } => {
+                if let Some(t) = self.tool_mut(call_id) {
+                    t.children.push(ToolItem {
+                        id,
+                        name,
+                        summary,
+                        state: ToolState::Running,
+                        meta: None,
+                        output: String::new(),
+                        preview: None,
+                        started: Instant::now(),
+                        ms: None,
+                        children: Vec::new(),
+                    });
+                }
+            }
+            AgentEvent::ToolOutput { id, chunk } => {
+                if let Some(t) = self.tool_mut(&id) {
+                    t.output.push_str(&strip_ansi(&chunk));
+                }
+            }
+            AgentEvent::PermissionDecided { id, decision } => {
+                if self.ask.as_ref().is_some_and(|a| a.ask.call_id == id) {
+                    self.ask = None;
+                }
+                if let Some(t) = self.tool_mut(&id) {
+                    if decision.starts_with("denied") {
+                        t.state = ToolState::Denied;
+                        t.meta = Some(decision);
+                    } else {
+                        t.state = ToolState::Running;
+                    }
+                }
+            }
+            AgentEvent::ToolCallFinished {
+                id,
+                name,
+                is_error,
+                duration_ms,
+                summary,
+                output,
+                preview,
+            } => {
+                let follow = self.viewer.follow;
+                if let Some(t) = self.tool_mut(&id) {
+                    if t.state != ToolState::Denied {
+                        t.state = if is_error {
+                            ToolState::Error
+                        } else {
+                            ToolState::Done
+                        };
+                        t.meta = summary;
+                    }
+                    t.ms = Some(duration_ms);
+                    t.output = output.clone();
+                    t.preview = preview.clone();
+                }
+                if follow {
+                    self.show_preview(&id, &name, &output, preview.as_ref(), false);
+                }
+            }
+            AgentEvent::QuestionAnswered { id, .. } => {
+                if self
+                    .question
+                    .as_ref()
+                    .is_some_and(|q| q.ask.question.id == id)
+                {
+                    self.close_question();
+                }
+                if let Some(t) = self.tool_mut(&id) {
+                    t.state = ToolState::Running;
+                }
+            }
+            // Sub-agent tokens count toward cost, not toward this agent's context.
+            AgentEvent::Usage(u) => self.usage.add(&u),
+            AgentEvent::Warning(w) => self.notice(Level::Warn, format!("{agent}: {w}")),
+            AgentEvent::Error(e) => self.notice(Level::Error, format!("{agent}: {e}")),
+            _ => {}
+        }
     }
 
     pub fn on_agent_event(&mut self, ev: AgentEvent) {
@@ -659,6 +753,7 @@ impl App {
                     preview: None,
                     started: Instant::now(),
                     ms: None,
+                    children: Vec::new(),
                 }));
             }
             AgentEvent::ToolOutput { id, chunk } => {
@@ -804,6 +899,12 @@ impl App {
                     t.state = ToolState::Running;
                 }
             }
+            AgentEvent::SubAgent {
+                call_id,
+                agent,
+                event,
+                ..
+            } => self.on_sub_agent(&call_id, &agent, *event),
             AgentEvent::Todos(t) => {
                 // Show the Plan tab when a list first appears.
                 if self.todos.is_empty() && !t.is_empty() && self.viewer.follow {
@@ -2393,6 +2494,7 @@ pub fn items_from_history(msgs: &[Message]) -> Vec<Item> {
                         preview: None,
                         started: Instant::now(),
                         ms: None,
+                        children: Vec::new(),
                     }));
                 }
                 (

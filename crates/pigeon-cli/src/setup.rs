@@ -162,6 +162,10 @@ pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> 
 
     let mut tools = pigeon_tools::default_tools(pigeon_tools::http_client());
     pigeon_tools::add_skills(&mut tools, &mut ctx, skills);
+    pigeon_tools::add_subagents(
+        &mut tools,
+        pigeon_config::subagents::discover(&dirs, &cwd, &cfg.subagents.models),
+    );
     let perms = Arc::new(Mutex::new(PermissionState::new(
         mode,
         &cfg.permissions.allow,
@@ -180,6 +184,11 @@ pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> 
         interactive,
     };
     let mut agent = Agent::new(provider, tools, perms, ctx, config, tx);
+    let rt = runtime.clone();
+    agent.model_resolver = Some(Arc::new(move |m: &str| {
+        let (p, c) = rt.provider(m)?;
+        Ok((p, c.model, c.label))
+    }));
     agent.messages = history;
     agent.set_session(session);
     tracing::info!(

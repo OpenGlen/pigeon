@@ -68,6 +68,21 @@ async fn start() -> Env {
                 ),
                 MockProvider::text("using it"),
             ])),
+            // Parent and child share this script (the child inherits the model).
+            "mock:delegate" => Arc::new(MockProvider::new(vec![
+                MockProvider::tool_call(
+                    "t1",
+                    "task",
+                    json!({"agent": "general", "description": "write it", "prompt": "write sub.txt"}),
+                ),
+                MockProvider::tool_call(
+                    "w1",
+                    "write_file",
+                    json!({"path": "sub.txt", "content": "from child\n"}),
+                ),
+                MockProvider::text("child wrote sub.txt"),
+                MockProvider::text("parent done"),
+            ])),
             other => panic!("unexpected model {other}"),
         }
     });
@@ -654,5 +669,70 @@ async fn slash_skill_is_expanded_by_the_service() {
         "{first}"
     );
     assert!(first.ends_with("The user's request: the team"));
+    env.daemon.0.shutdown.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sub_agent_approval_answered_over_the_socket() {
+    let env = start().await;
+    let client = Client::connect(&env.endpoint).await.unwrap();
+    let mut events = client.subscribe(Subscribe::default()).await.unwrap();
+    let a: AgentInfo = client
+        .call(
+            methods::AGENTS_CREATE,
+            CreateAgent {
+                project: env.project.display().to_string(),
+                prompt: Some("delegate".into()),
+                model: Some("mock:delegate".into()),
+                mode: None,
+                title: None,
+            },
+        )
+        .await
+        .unwrap();
+    let e = next_matching(&mut events, |e| e.kind == kinds::APPROVAL_ADDED).await;
+    let ap: ApprovalInfo = serde_json::from_value(e.data).unwrap();
+    assert_eq!(ap.agent_id, a.id);
+    assert!(
+        ap.request.summary.starts_with("[general] "),
+        "{}",
+        ap.request.summary
+    );
+    let _: Value = client
+        .call(
+            methods::APPROVALS_ANSWER,
+            AnswerApproval {
+                approval_id: ap.id,
+                answer: Answer::AllowOnce,
+                note: None,
+            },
+        )
+        .await
+        .unwrap();
+    next_matching(&mut events, |e| is_status(e, &a.id, AgentStatus::Done)).await;
+    assert_eq!(
+        std::fs::read_to_string(env.project.join("sub.txt")).unwrap(),
+        "from child\n"
+    );
+    let list: Vec<AgentInfo> = client.call(methods::AGENTS_LIST, json!({})).await.unwrap();
+    let info = list.iter().find(|x| x.id == a.id).unwrap();
+    assert!(
+        info.recent.iter().any(|r| r.tool == "general › write_file"),
+        "{:?}",
+        info.recent
+    );
+    let h: pigeon_protocol::History = client
+        .call(methods::AGENTS_HISTORY, json!({"agent_id": a.id}))
+        .await
+        .unwrap();
+    let task_result = h
+        .messages
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .find_map(|b| match b {
+            pigeon_core::Block::ToolResult { output, .. } => Some(output.clone()),
+            _ => None,
+        });
+    assert_eq!(task_result.as_deref(), Some("child wrote sub.txt"));
     env.daemon.0.shutdown.cancel();
 }

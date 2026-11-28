@@ -325,6 +325,20 @@ impl ToolRegistry {
     pub fn len(&self) -> usize {
         self.tools.len()
     }
+    /// A copy with only the tools `keep` accepts.
+    pub fn filtered(&self, keep: impl Fn(&str) -> bool) -> Self {
+        Self {
+            tools: self
+                .tools
+                .iter()
+                .filter(|(n, _)| keep(n))
+                .map(|(n, t)| (n.clone(), t.clone()))
+                .collect(),
+        }
+    }
+    pub fn names(&self) -> Vec<String> {
+        self.tools.keys().cloned().collect()
+    }
     pub fn is_empty(&self) -> bool {
         self.tools.is_empty()
     }

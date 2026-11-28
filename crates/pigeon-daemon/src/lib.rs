@@ -68,6 +68,8 @@ struct AgentSlot {
     runtime: Arc<Runtime>,
     /// tool call id -> (tool, summary), to describe decisions.
     calls: HashMap<String, (String, String)>,
+    /// Cost of sub-agents (possibly on other models), in USD.
+    sub_cost: f64,
 }
 
 pub struct Inner {
@@ -720,6 +722,10 @@ impl Daemon {
         let system_prompt = build_system_prompt(&env, &files, &skills);
         let mut tools = pigeon_tools::default_tools(pigeon_tools::http_client());
         pigeon_tools::add_skills(&mut tools, &mut ctx, skills);
+        pigeon_tools::add_subagents(
+            &mut tools,
+            pigeon_config::subagents::discover(&self.0.opts.dirs, &project, &cfg.subagents.models),
+        );
         let perms = Arc::new(Mutex::new(PermissionState::new(
             mode,
             &cfg.permissions.allow,
@@ -754,6 +760,19 @@ impl Daemon {
             agent_id: id.clone(),
             inner: Arc::downgrade(&self.0),
         }));
+        agent.model_resolver = Some(match &self.0.opts.provider_factory {
+            Some(f) => {
+                let f = f.clone();
+                Arc::new(move |m: &str| Ok((f(m), m.to_string(), m.to_string())))
+            }
+            None => {
+                let rt = runtime.clone();
+                Arc::new(move |m: &str| {
+                    let (p, c) = rt.provider(m)?;
+                    Ok((p, c.model, c.label))
+                })
+            }
+        });
         agent.prompter = Some(Arc::new(Prompter {
             agent_id: id.clone(),
             inner: Arc::downgrade(&self.0),
@@ -802,6 +821,7 @@ impl Daemon {
                 busy: false,
                 runtime,
                 calls: HashMap::new(),
+                sub_cost: 0.0,
             },
         );
         self.spawn_forwarder(id.clone(), rx);
@@ -1006,7 +1026,8 @@ impl Daemon {
                         slot.info.context_tokens = u.input + u.cache_read + u.cache_write;
                     }
                     slot.info.cost =
-                        pigeon_config::pricing::cost(&slot.info.model, &slot.info.usage);
+                        pigeon_config::pricing::cost(&slot.info.model, &slot.info.usage)
+                            .map(|c| c + slot.sub_cost);
                     let call_cost = pigeon_config::pricing::cost(&slot.info.model, u);
                     self.0
                         .ledger
@@ -1028,9 +1049,87 @@ impl Daemon {
                     changed = true;
                 }
                 AgentEvent::TurnStarted { turn: 1 } => {
-                    slot.info.status = AgentStatus::Running;
-                    changed = true;
+                    // Events are handled after the fact: an approval or question
+                    // may already be waiting, and that status must stay.
+                    let waiting = self.0.approvals.lock().unwrap().values().any(|p| p.info.agent_id == id)
+                        || self.0.questions.lock().unwrap().values().any(|p| p.info.agent_id == id);
+                    if !waiting {
+                        slot.info.status = AgentStatus::Running;
+                        changed = true;
+                    }
                 }
+                AgentEvent::SubAgent {
+                    agent,
+                    model,
+                    event,
+                    ..
+                } => match event.as_ref() {
+                    AgentEvent::ToolCallStarted {
+                        id: call,
+                        name,
+                        summary,
+                        ..
+                    } => {
+                        let tool = format!("{agent} › {name}");
+                        slot.calls
+                            .insert(call.clone(), (name.clone(), summary.clone()));
+                        slot.info.recent.push(RecentStep {
+                            tool,
+                            summary: summary.clone(),
+                            result: None,
+                            is_error: false,
+                        });
+                        if slot.info.recent.len() > 5 {
+                            slot.info.recent.remove(0);
+                        }
+                        changed = true;
+                    }
+                    AgentEvent::ToolCallFinished {
+                        id: call,
+                        name,
+                        is_error,
+                        summary,
+                        ..
+                    } => {
+                        slot.info.steps += 1;
+                        let tool = format!("{agent} › {name}");
+                        let subject = slot
+                            .calls
+                            .get(call)
+                            .map(|c| c.1.clone())
+                            .unwrap_or_default();
+                        if let Some(step) = slot
+                            .info
+                            .recent
+                            .iter_mut()
+                            .rev()
+                            .find(|s| s.tool == tool && s.result.is_none())
+                        {
+                            step.result = summary.clone();
+                            step.is_error = *is_error;
+                        }
+                        self.0.ledger.tool(id, &project, name, &subject, *is_error);
+                        changed = true;
+                    }
+                    AgentEvent::PermissionDecided { id: call, decision } => {
+                        let (tool, subject) = slot.calls.get(call).cloned().unwrap_or_default();
+                        self.0
+                            .ledger
+                            .decision(id, &project, &tool, &subject, decision);
+                    }
+                    AgentEvent::Usage(u) => {
+                        let c = pigeon_config::pricing::cost(model, u);
+                        slot.sub_cost += c.unwrap_or(0.0);
+                        if let Some(total) = slot.info.cost.as_mut() {
+                            *total += c.unwrap_or(0.0);
+                        } else if c.is_some() {
+                            slot.info.cost = c;
+                        }
+                        self.0.ledger.usage(id, &project, model, u, c);
+                        changed = true;
+                    }
+                    _ => {}
+                },
                 _ => {}
             }
             if changed {

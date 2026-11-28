@@ -280,6 +280,114 @@ fn tool_icon(app: &App, st: ToolState) -> Span<'static> {
     }
 }
 
+/// The question card or permission prompt waiting on tool call `id`, if any.
+fn prompt_lines(app: &App, id: &str, w: usize, out: &mut Vec<Line<'static>>) {
+    let t = &app.theme;
+    if let Some(q) = app.question.as_ref().filter(|q| q.ask.question.id == id) {
+        let bar = Span::styled("   ┃ ", Style::default().fg(t.accent2));
+        let qq = &q.ask.question;
+        out.extend(crate::render::wrap(
+            vec![Span::styled(
+                qq.question.clone(),
+                Style::default().fg(t.fg).add_modifier(Modifier::BOLD),
+            )],
+            w,
+            vec![bar.clone()],
+            vec![bar.clone()],
+        ));
+        let n = qq.options.len();
+        for i in 0..=n {
+            let on = i == q.sel;
+            let (label, desc) = if i < n {
+                (
+                    qq.options[i].label.clone(),
+                    qq.options[i].description.clone(),
+                )
+            } else {
+                ("Other…".to_string(), "type your own answer".to_string())
+            };
+            let tick = if qq.multi_select && i < n {
+                if q.picked[i] { "[x] " } else { "[ ] " }
+            } else {
+                ""
+            };
+            let text = format!("{} {}. {tick}{label}", if on { "❯" } else { " " }, i + 1);
+            let st = if on {
+                Style::default()
+                    .fg(t.accent)
+                    .bg(t.selection)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(t.fg)
+            };
+            let used = width(&text) + 5;
+            let mut spans = vec![bar.clone(), Span::styled(text, st)];
+            if !desc.is_empty() {
+                spans.push(Span::styled(
+                    format!("  {}", clip(&desc, w.saturating_sub(used + 2))),
+                    Style::default().fg(t.dim),
+                ));
+            }
+            out.push(Line::from(spans));
+        }
+        let hint = if q.typing {
+            "Type your answer in the prompt below · Enter sends · Esc goes back"
+        } else if qq.multi_select {
+            "↑↓ move · Space tick · Enter confirm · 1-9 · Esc dismiss"
+        } else {
+            "↑↓ choose · Enter confirm · 1-9 · Esc dismiss"
+        };
+        out.push(Line::from(vec![
+            bar,
+            Span::styled(hint, Style::default().fg(t.dim)),
+        ]));
+    }
+    if let Some(a) = app.ask.as_ref().filter(|a| a.ask.call_id == id) {
+        let bar = Span::styled("   ┃ ", Style::default().fg(t.warn));
+        let q = match a.ask.kind {
+            ToolKind::Write => format!("Apply this change to {}?", a.ask.summary),
+            ToolKind::Execute => "Run this command?".to_string(),
+            ToolKind::Network => format!("Allow {} {}?", a.ask.tool, a.ask.summary),
+            ToolKind::Read => format!("Read {}?", a.ask.summary),
+        };
+        out.push(Line::from(vec![
+            bar.clone(),
+            Span::styled(q, Style::default().fg(t.fg).add_modifier(Modifier::BOLD)),
+        ]));
+        if a.ask.outside_project {
+            out.push(Line::from(vec![
+                bar.clone(),
+                Span::styled(
+                    "This is outside the project directory.",
+                    Style::default().fg(t.warn),
+                ),
+            ]));
+        }
+        for (i, o) in app.ask_options().iter().enumerate() {
+            let on = i == a.sel;
+            let text = format!("{} {}. {o}", if on { "❯" } else { " " }, i + 1);
+            let st = if on {
+                Style::default()
+                    .fg(t.accent)
+                    .bg(t.selection)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(t.fg)
+            };
+            out.push(Line::from(vec![bar.clone(), Span::styled(text, st)]));
+        }
+        let hint = if a.noting {
+            "Type your note in the prompt below · Enter sends · Esc denies without a note"
+        } else {
+            "↑↓ choose · Enter confirm · 1/2/3 · Esc deny · d side-by-side diff"
+        };
+        out.push(Line::from(vec![
+            bar,
+            Span::styled(hint, Style::default().fg(t.dim)),
+        ]));
+    }
+}
+
 fn chat_lines(app: &App, w: usize) -> Vec<Line<'static>> {
     let t = &app.theme;
     let mut out: Vec<Line<'static>> = Vec::new();
@@ -403,113 +511,39 @@ fn chat_lines(app: &App, w: usize) -> Vec<Line<'static>> {
                         Span::styled(clip(l, w.saturating_sub(6)), Style::default().fg(t.error)),
                     ]));
                 }
-                if let Some(q) = app
-                    .question
-                    .as_ref()
-                    .filter(|q| q.ask.question.id == tool.id)
-                {
-                    let bar = Span::styled("   ┃ ", Style::default().fg(t.accent2));
-                    let qq = &q.ask.question;
-                    out.extend(crate::render::wrap(
-                        vec![Span::styled(
-                            qq.question.clone(),
-                            Style::default().fg(t.fg).add_modifier(Modifier::BOLD),
-                        )],
-                        w,
-                        vec![bar.clone()],
-                        vec![bar.clone()],
-                    ));
-                    let n = qq.options.len();
-                    for i in 0..=n {
-                        let on = i == q.sel;
-                        let (label, desc) = if i < n {
-                            (
-                                qq.options[i].label.clone(),
-                                qq.options[i].description.clone(),
-                            )
-                        } else {
-                            ("Other…".to_string(), "type your own answer".to_string())
-                        };
-                        let tick = if qq.multi_select && i < n {
-                            if q.picked[i] { "[x] " } else { "[ ] " }
-                        } else {
-                            ""
-                        };
-                        let text =
-                            format!("{} {}. {tick}{label}", if on { "❯" } else { " " }, i + 1);
-                        let st = if on {
-                            Style::default()
-                                .fg(t.accent)
-                                .bg(t.selection)
-                                .add_modifier(Modifier::BOLD)
-                        } else {
-                            Style::default().fg(t.fg)
-                        };
-                        let used = width(&text) + 5;
-                        let mut spans = vec![bar.clone(), Span::styled(text, st)];
-                        if !desc.is_empty() {
-                            spans.push(Span::styled(
-                                format!("  {}", clip(&desc, w.saturating_sub(used + 2))),
-                                Style::default().fg(t.dim),
-                            ));
-                        }
-                        out.push(Line::from(spans));
-                    }
-                    let hint = if q.typing {
-                        "Type your answer in the prompt below · Enter sends · Esc goes back"
-                    } else if qq.multi_select {
-                        "↑↓ move · Space tick · Enter confirm · 1-9 · Esc dismiss"
-                    } else {
-                        "↑↓ choose · Enter confirm · 1-9 · Esc dismiss"
-                    };
+                prompt_lines(app, &tool.id, w, &mut out);
+                // A sub-agent's steps, under its task step.
+                let n = tool.children.len();
+                if n > 6 {
                     out.push(Line::from(vec![
-                        bar,
-                        Span::styled(hint, Style::default().fg(t.dim)),
+                        Span::styled("   │ ", Style::default().fg(t.border)),
+                        Span::styled(
+                            format!("… {} earlier steps", n - 6),
+                            Style::default().fg(t.dim),
+                        ),
                     ]));
                 }
-                if let Some(a) = app.ask.as_ref().filter(|a| a.ask.call_id == tool.id) {
-                    let bar = Span::styled("   ┃ ", Style::default().fg(t.warn));
-                    let q = match a.ask.kind {
-                        ToolKind::Write => format!("Apply this change to {}?", a.ask.summary),
-                        ToolKind::Execute => "Run this command?".to_string(),
-                        ToolKind::Network => format!("Allow {} {}?", a.ask.tool, a.ask.summary),
-                        ToolKind::Read => format!("Read {}?", a.ask.summary),
+                for c in tool.children.iter().skip(n.saturating_sub(6)) {
+                    let meta = match (c.state, &c.meta) {
+                        (ToolState::Running, _) => "running".to_string(),
+                        (ToolState::Waiting, _) => "waiting for you".to_string(),
+                        (_, Some(m)) => m.clone(),
+                        _ => String::new(),
                     };
+                    let name = format!("{} ", c.name);
+                    let fixed = 5 + width(&name) + width(&meta) + 2;
                     out.push(Line::from(vec![
-                        bar.clone(),
-                        Span::styled(q, Style::default().fg(t.fg).add_modifier(Modifier::BOLD)),
+                        Span::styled("   │ ", Style::default().fg(t.border)),
+                        tool_icon(app, c.state),
+                        Span::raw(" "),
+                        Span::styled(name, Style::default().fg(t.fg)),
+                        Span::styled(
+                            clip(&c.summary, w.saturating_sub(fixed)),
+                            Style::default().fg(t.dim),
+                        ),
+                        Span::styled(format!("  {meta}"), Style::default().fg(t.dim)),
                     ]));
-                    if a.ask.outside_project {
-                        out.push(Line::from(vec![
-                            bar.clone(),
-                            Span::styled(
-                                "This is outside the project directory.",
-                                Style::default().fg(t.warn),
-                            ),
-                        ]));
-                    }
-                    for (i, o) in app.ask_options().iter().enumerate() {
-                        let on = i == a.sel;
-                        let text = format!("{} {}. {o}", if on { "❯" } else { " " }, i + 1);
-                        let st = if on {
-                            Style::default()
-                                .fg(t.accent)
-                                .bg(t.selection)
-                                .add_modifier(Modifier::BOLD)
-                        } else {
-                            Style::default().fg(t.fg)
-                        };
-                        out.push(Line::from(vec![bar.clone(), Span::styled(text, st)]));
-                    }
-                    let hint = if a.noting {
-                        "Type your note in the prompt below · Enter sends · Esc denies without a note"
-                    } else {
-                        "↑↓ choose · Enter confirm · 1/2/3 · Esc deny · d side-by-side diff"
-                    };
-                    out.push(Line::from(vec![
-                        bar,
-                        Span::styled(hint, Style::default().fg(t.dim)),
-                    ]));
+                    prompt_lines(app, &c.id, w, &mut out);
                 }
             }
         }

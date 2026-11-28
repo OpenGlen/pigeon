@@ -631,6 +631,31 @@ impl Render for AgentView {
                         .selectable(true),
                     )
                     .into_any_element(),
+                Item::Tool(e) if !e.children.is_empty() => {
+                    // A sub-agent's steps, indented under its task step (latest 8).
+                    let skip = e.children.len().saturating_sub(8);
+                    let mut col = v_flex().gap(px(4.)).child(self.tool_row(e, cx));
+                    if skip > 0 {
+                        col = col.child(
+                            div()
+                                .ml(px(26.))
+                                .text_size(px(11.5))
+                                .text_color(t.dim)
+                                .child(format!("… {skip} earlier steps")),
+                        );
+                    }
+                    for c in e.children.iter().skip(skip) {
+                        col = col.child(
+                            div()
+                                .ml(px(22.))
+                                .pl(px(8.))
+                                .border_l_2()
+                                .border_color(t.line2)
+                                .child(self.tool_row(c, cx)),
+                        );
+                    }
+                    col.into_any_element()
+                }
                 Item::Tool(e) => self.tool_row(e, cx),
                 Item::Notice { error, text } => div()
                     .text_size(px(12.5))

@@ -9,6 +9,29 @@ use tokio::sync::mpsc;
 use crate::events::{AgentEvent, Question, QuestionAsk, QuestionReply, UserPrompter};
 use crate::session::Record;
 
+/// Turns a model name (`provider:model`) into a provider, its model id and label.
+pub type ModelResolver = Arc<
+    dyn Fn(&str) -> anyhow::Result<(Arc<dyn crate::provider::Provider>, String, String)>
+        + Send
+        + Sync,
+>;
+
+/// What the `task` tool needs to start a child agent like its parent.
+#[derive(Clone)]
+pub struct ParentHandle {
+    pub provider: Arc<dyn crate::provider::Provider>,
+    pub tools: crate::tool::ToolRegistry,
+    pub permissions: Arc<Mutex<crate::permission::PermissionState>>,
+    pub permission_handler: Option<Arc<dyn crate::events::PermissionHandler>>,
+    pub prompter: Option<Arc<dyn UserPrompter>>,
+    pub config: crate::agent::AgentConfig,
+    pub ctx: crate::tool::ToolCtx,
+    pub resolver: Option<ModelResolver>,
+    /// The parent's session file; child transcripts go next to it.
+    pub session_path: Option<std::path::PathBuf>,
+    pub events: mpsc::UnboundedSender<AgentEvent>,
+}
+
 /// Set on the `ToolCtx` of each call by the agent loop.
 #[derive(Clone)]
 pub struct AgentServices {
@@ -21,6 +44,8 @@ pub struct AgentServices {
     records: Arc<Mutex<Vec<Record>>>,
     /// Who answers questions; `None` means emit `AgentEvent::Question` (TUI).
     pub prompter: Option<Arc<dyn UserPrompter>>,
+    /// Only for `task` calls.
+    pub parent: Option<Arc<ParentHandle>>,
 }
 
 impl AgentServices {
@@ -35,6 +60,7 @@ impl AgentServices {
             call_id,
             records: Arc::new(Mutex::new(Vec::new())),
             prompter: None,
+            parent: None,
         }
     }
 

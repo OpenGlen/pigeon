@@ -89,6 +89,8 @@ pub enum Cmd {
     Doctor,
     /// List saved sessions for this directory
     Sessions,
+    /// Sub-agents the `task` tool can start here
+    Subagents,
     /// Skills available in this directory
     Skills {
         #[command(subcommand)]

@@ -1,9 +1,10 @@
 //! Pigeon's MCP client: find servers, connect, and expose their tools,
 //! resources and prompts to agents.
 
+pub mod auth;
 pub mod config;
 pub mod extras;
-mod http;
+pub mod http;
 pub mod hub;
 
 pub use config::{ServerConfig, ServerSource, Transport};

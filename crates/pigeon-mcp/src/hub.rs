@@ -258,10 +258,7 @@ impl McpHub {
             Ok(Err(e)) => {
                 let msg = format!("{e:#}");
                 tracing::warn!("MCP server {name}: {msg}");
-                let status = if msg.contains("401")
-                    || msg.to_lowercase().contains("unauthorized")
-                    || msg.contains("auth")
-                {
+                let status = if e.downcast_ref::<crate::http::NeedsAuth>().is_some() {
                     Status::NeedsAuth
                 } else {
                     Status::Failed { error: msg }

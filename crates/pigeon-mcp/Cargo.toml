@@ -35,7 +35,12 @@ rmcp = { version = "3.12", default-features = false, features = [
     "macros",
     "schemars",
     "base64",
+    "transport-streamable-http-server",
 ] }
+# for the test server binary (HTTP mode)
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
 schemars = "1"
 http = "1"
 base64 = "0.22"

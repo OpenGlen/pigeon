@@ -132,14 +132,81 @@ impl ServerHandler for TestServer {
     }
 }
 
+fn new_server() -> TestServer {
+    TestServer {
+        tool_router: TestServer::tool_router(),
+        prompt_router: TestServer::prompt_router(),
+    }
+}
+
+/// `--http <port> [--token <t>]`: serve streamable HTTP on 127.0.0.1, requiring
+/// `Authorization: Bearer <t>` when a token is given. Prints the port it listens on.
+async fn serve_http(port: u16, token: Option<String>) -> anyhow::Result<()> {
+    use rmcp::transport::streamable_http_server::{
+        StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+    };
+    use std::sync::Arc;
+    let service = Arc::new(StreamableHttpService::new(
+        || Ok(new_server()),
+        Arc::new(LocalSessionManager::default()),
+        StreamableHttpServerConfig::default(),
+    ));
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    println!("listening {}", listener.local_addr()?.port());
+    loop {
+        let (sock, _) = listener.accept().await?;
+        let service = service.clone();
+        let token = token.clone();
+        tokio::spawn(async move {
+            let svc =
+                hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
+                    let service = service.clone();
+                    let token = token.clone();
+                    async move {
+                        use http_body_util::BodyExt;
+                        if let Some(t) = &token {
+                            let want = format!("Bearer {t}");
+                            let ok = req
+                                .headers()
+                                .get("authorization")
+                                .and_then(|v| v.to_str().ok())
+                                == Some(want.as_str());
+                            if !ok {
+                                let resp = hyper::Response::builder()
+                                    .status(401)
+                                    .header("www-authenticate", "Bearer")
+                                    .body(
+                                        http_body_util::Full::new(hyper::body::Bytes::new())
+                                            .map_err(|e| match e {})
+                                            .boxed(),
+                                    )
+                                    .unwrap();
+                                return Ok::<_, std::convert::Infallible>(resp);
+                            }
+                        }
+                        Ok(service.handle(req).await.map(|b| b.boxed()))
+                    }
+                });
+            let _ = hyper::server::conn::http1::Builder::new()
+                .serve_connection(hyper_util::rt::TokioIo::new(sock), svc)
+                .await;
+        });
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     eprintln!("test server starting");
-    let server = TestServer {
-        tool_router: TestServer::tool_router(),
-        prompt_router: TestServer::prompt_router(),
-    };
-    server
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--http") {
+        let port = args.get(i + 1).and_then(|p| p.parse().ok()).unwrap_or(0);
+        let token = args
+            .iter()
+            .position(|a| a == "--token")
+            .and_then(|j| args.get(j + 1).cloned());
+        return serve_http(port, token).await;
+    }
+    new_server()
         .serve(rmcp::transport::stdio())
         .await?
         .waiting()

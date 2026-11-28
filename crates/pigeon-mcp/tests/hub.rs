@@ -296,3 +296,73 @@ async fn resources_mentions_and_prompts() {
     assert!(hub.expand_prompt("/help").await.is_none());
     hub.shutdown().await;
 }
+
+async fn http_server(token: &str) -> (tokio::process::Child, u16) {
+    use tokio::io::AsyncBufReadExt;
+    let mut child = tokio::process::Command::new(BIN)
+        .args(["--http", "0", "--token", token])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
+    let line = lines.next_line().await.unwrap().unwrap();
+    let port = line.trim_start_matches("listening ").parse().unwrap();
+    (child, port)
+}
+
+fn http(name: &str, port: u16, auth: &str) -> ServerConfig {
+    let mut headers = std::collections::BTreeMap::new();
+    headers.insert("Authorization".to_string(), auth.to_string());
+    ServerConfig {
+        name: name.into(),
+        transport: Transport::Http {
+            url: format!("http://127.0.0.1:{port}/"),
+            headers,
+            oauth: false,
+        },
+        source: ServerSource::PigeonGlobal,
+        enabled: true,
+        timeout: 30,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn http_servers_with_bearer_tokens() {
+    let t = tempfile::tempdir().unwrap();
+    let (_server, port) = http_server("s3cret").await;
+    let hub = McpHub::start(
+        vec![
+            http("good", port, "Bearer s3cret"),
+            http("bad", port, "Bearer wrong"),
+        ],
+        opts(t.path(), ToolSearch::Never),
+    );
+    hub.ready().await;
+    let st = hub.statuses();
+    let get = |n: &str| st.iter().find(|s| s.name == n).unwrap().status.clone();
+    assert_eq!(
+        get("good"),
+        Status::Ready {
+            tools: 5,
+            prompts: 1,
+            resources: 1
+        }
+    );
+    assert_eq!(
+        get("bad"),
+        Status::NeedsAuth,
+        "a 401 means sign-in, not a crash"
+    );
+    let tool = hub.get("mcp__good__echo").unwrap();
+    let ctx = ToolCtx::new(
+        t.path().to_path_buf(),
+        Arc::new(pigeon_tools::HostExecutor::new()),
+    );
+    assert_eq!(
+        tool.call(json!({"text": "over http"}), &ctx).await.content,
+        "echo: over http"
+    );
+    hub.shutdown().await;
+}

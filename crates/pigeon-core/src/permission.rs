@@ -134,6 +134,90 @@ pub struct PermissionState {
     pub deny: Vec<Rule>,
     /// Rules the user granted with "allow for this session".
     pub session_allow: Vec<Rule>,
+    /// What each mode does for screenshots and mouse/keyboard control.
+    pub desktop: DesktopPolicy,
+    /// Observe/Control approved for the rest of the session.
+    pub desktop_granted: Vec<ToolKind>,
+}
+
+/// One cell of the desktop permission table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DesktopRule {
+    Allow,
+    /// Ask every time ("allow for this session" makes it once).
+    Ask,
+    /// Ask the first time, then allow for the session.
+    Once,
+    Deny,
+}
+
+impl std::str::FromStr for DesktopRule {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s.trim().to_lowercase().as_str() {
+            "allow" | "yes" => Ok(Self::Allow),
+            "ask" => Ok(Self::Ask),
+            "once" => Ok(Self::Once),
+            "deny" | "no" => Ok(Self::Deny),
+            o => Err(format!(
+                "unknown desktop permission '{o}' (allow, ask, once, deny)"
+            )),
+        }
+    }
+}
+
+/// (screenshot, input) per mode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesktopPolicy {
+    pub default: (DesktopRule, DesktopRule),
+    pub accept_edits: (DesktopRule, DesktopRule),
+    pub plan: (DesktopRule, DesktopRule),
+    pub bypass: (DesktopRule, DesktopRule),
+}
+
+impl Default for DesktopPolicy {
+    fn default() -> Self {
+        use DesktopRule::*;
+        Self {
+            default: (Ask, Ask),
+            accept_edits: (Allow, Once),
+            plan: (Allow, Deny),
+            bypass: (Allow, Allow),
+        }
+    }
+}
+
+impl DesktopPolicy {
+    pub fn for_mode(&self, mode: Mode) -> (DesktopRule, DesktopRule) {
+        match mode {
+            Mode::Default => self.default,
+            Mode::AcceptEdits => self.accept_edits,
+            Mode::Plan => self.plan,
+            Mode::Bypass => self.bypass,
+        }
+    }
+    /// Change one mode's cells (`mode` as in config: default, accept_edits, plan, bypass).
+    pub fn set(
+        &mut self,
+        mode: &str,
+        screenshot: Option<DesktopRule>,
+        input: Option<DesktopRule>,
+    ) -> Result<(), String> {
+        let cell = match mode.replace('-', "_").as_str() {
+            "default" => &mut self.default,
+            "accept_edits" => &mut self.accept_edits,
+            "plan" => &mut self.plan,
+            "bypass" => &mut self.bypass,
+            o => return Err(format!("unknown mode '{o}' in [desktop.permissions]")),
+        };
+        if let Some(s) = screenshot {
+            cell.0 = s;
+        }
+        if let Some(i) = input {
+            cell.1 = i;
+        }
+        Ok(())
+    }
 }
 
 impl PermissionState {
@@ -143,7 +227,28 @@ impl PermissionState {
             allow: allow.iter().map(|s| Rule::parse(s)).collect(),
             deny: deny.iter().map(|s| Rule::parse(s)).collect(),
             session_allow: Vec::new(),
+            desktop: DesktopPolicy::default(),
+            desktop_granted: Vec::new(),
         }
+    }
+
+    /// The user approved an Observe/Control call; remember it when the mode's
+    /// rule is "once", or when they chose "allow for this session".
+    pub fn grant_desktop(&mut self, kind: ToolKind, for_session: bool) {
+        let (shot, input) = self.desktop.for_mode(self.mode);
+        let rule = if kind == ToolKind::Observe {
+            shot
+        } else {
+            input
+        };
+        if (for_session || rule == DesktopRule::Once) && !self.desktop_granted.contains(&kind) {
+            self.desktop_granted.push(kind);
+        }
+    }
+
+    /// Forget "once" grants for input (e.g. after the user took over the mouse).
+    pub fn revoke_desktop(&mut self, kind: ToolKind) {
+        self.desktop_granted.retain(|k| *k != kind);
     }
 
     pub fn check(
@@ -153,6 +258,9 @@ impl PermissionState {
         subject: &str,
         outside_project: bool,
     ) -> Verdict {
+        if matches!(kind, ToolKind::Observe | ToolKind::Control) {
+            return self.check_desktop(tool, kind, subject);
+        }
         if self.mode == Mode::Bypass {
             return Verdict::Allow;
         }
@@ -180,6 +288,44 @@ impl PermissionState {
             ToolKind::Read => Verdict::Allow,
             ToolKind::Write if self.mode == Mode::AcceptEdits => Verdict::Allow,
             _ => Verdict::Ask,
+        }
+    }
+
+    /// Screenshots and input follow the per-mode table ([desktop.permissions]).
+    fn check_desktop(&self, tool: &str, kind: ToolKind, subject: &str) -> Verdict {
+        if let Some(r) = self.deny.iter().find(|r| r.matches(tool, subject)) {
+            return Verdict::Deny(format!("blocked by rule {r}"));
+        }
+        let (shot, input) = self.desktop.for_mode(self.mode);
+        let rule = if kind == ToolKind::Observe {
+            shot
+        } else {
+            input
+        };
+        let what = if kind == ToolKind::Observe {
+            "screenshots"
+        } else {
+            "mouse and keyboard control"
+        };
+        match rule {
+            DesktopRule::Allow => Verdict::Allow,
+            DesktopRule::Deny => Verdict::Deny(format!(
+                "{what} is turned off in {} mode",
+                self.mode.label()
+            )),
+            DesktopRule::Ask | DesktopRule::Once => {
+                let allowed = self.desktop_granted.contains(&kind)
+                    || self
+                        .allow
+                        .iter()
+                        .chain(self.session_allow.iter())
+                        .any(|r| r.matches(tool, subject));
+                if allowed {
+                    Verdict::Allow
+                } else {
+                    Verdict::Ask
+                }
+            }
         }
     }
 
@@ -340,5 +486,42 @@ mod tests {
         assert_eq!(r.to_string(), "shell:cargo add*");
         let r = PermissionState::session_rule_for("shell", ToolKind::Execute, "ls -la").unwrap();
         assert_eq!(r.to_string(), "shell:ls*");
+    }
+
+    #[test]
+    fn desktop_table() {
+        use DesktopRule::*;
+        let st = |mode| PermissionState::new(mode, &[], &[]);
+        let obs = |p: &PermissionState| p.check("computer", ToolKind::Observe, "screenshot", false);
+        let ctl = |p: &PermissionState| p.check("computer", ToolKind::Control, "left_click", false);
+        // default: both ask; "allow for this session" turns them into once.
+        let mut d = st(Mode::Default);
+        assert_eq!((obs(&d), ctl(&d)), (Verdict::Ask, Verdict::Ask));
+        d.grant_desktop(ToolKind::Observe, false);
+        assert_eq!(obs(&d), Verdict::Ask, "ask means every time");
+        d.grant_desktop(ToolKind::Observe, true);
+        assert_eq!(obs(&d), Verdict::Allow);
+        assert_eq!(ctl(&d), Verdict::Ask);
+        // accept-edits: screenshots free, input once.
+        let mut a = st(Mode::AcceptEdits);
+        assert_eq!((obs(&a), ctl(&a)), (Verdict::Allow, Verdict::Ask));
+        a.grant_desktop(ToolKind::Control, false);
+        assert_eq!(ctl(&a), Verdict::Allow);
+        a.revoke_desktop(ToolKind::Control);
+        assert_eq!(ctl(&a), Verdict::Ask);
+        // plan: no input.
+        let p = st(Mode::Plan);
+        assert_eq!(obs(&p), Verdict::Allow);
+        assert!(matches!(ctl(&p), Verdict::Deny(m) if m.contains("plan mode")));
+        // bypass: everything, but configurable.
+        let mut b = st(Mode::Bypass);
+        assert_eq!((obs(&b), ctl(&b)), (Verdict::Allow, Verdict::Allow));
+        b.desktop.set("bypass", None, Some(Once)).unwrap();
+        assert_eq!(ctl(&b), Verdict::Ask);
+        assert!(b.desktop.set("nope", None, None).is_err());
+        // Deny rules still win.
+        let r = PermissionState::new(Mode::Bypass, &[], &["computer".into()]);
+        assert!(matches!(obs(&r), Verdict::Deny(_)));
+        assert_eq!("once".parse::<DesktopRule>(), Ok(Once));
     }
 }

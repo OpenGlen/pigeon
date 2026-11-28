@@ -407,6 +407,8 @@ fn prompt_lines(app: &App, id: &str, w: usize, out: &mut Vec<Line<'static>>) {
             ToolKind::Execute => "Run this command?".to_string(),
             ToolKind::Network => format!("Allow {} {}?", a.ask.tool, a.ask.summary),
             ToolKind::Read => format!("Read {}?", a.ask.summary),
+            ToolKind::Observe => "Take a screenshot of your screen?".to_string(),
+            ToolKind::Control => format!("Control your mouse/keyboard: {}?", a.ask.summary),
         };
         out.push(Line::from(vec![
             bar.clone(),

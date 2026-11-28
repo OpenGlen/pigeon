@@ -523,6 +523,38 @@ pub async fn model_vision(
         .unwrap_or(false)
 }
 
+/// The desktop permission table from `[desktop.permissions]` (defaults for
+/// cells left out). Bad values are reported and skipped.
+pub fn desktop_policy(cfg: &Config) -> pigeon_core::DesktopPolicy {
+    let mut p = pigeon_core::DesktopPolicy::default();
+    for (mode, cell) in &cfg.desktop.permissions {
+        let parse = |v: &Option<String>| {
+            v.as_deref().and_then(|s| match s.parse() {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    tracing::warn!("[desktop.permissions] {mode}: {e}");
+                    None
+                }
+            })
+        };
+        if let Err(e) = p.set(mode, parse(&cell.screenshot), parse(&cell.input)) {
+            tracing::warn!("{e}");
+        }
+    }
+    p
+}
+
+/// Computer-use options from `[desktop]`, or None when it's turned off.
+pub fn computer_options(cfg: &Config) -> Option<(bool, u64)> {
+    if cfg.desktop.enabled == Some(false) {
+        return None;
+    }
+    Some((
+        cfg.desktop.screenshot_after_action.unwrap_or(true),
+        cfg.desktop.settle_ms.unwrap_or(500).min(10_000),
+    ))
+}
+
 /// The image store for an agent, from `[images]`.
 pub fn image_store(cfg: &Config, dirs: &Dirs) -> pigeon_core::ImageStore {
     let mut s = pigeon_core::ImageStore::new(dirs.data.join("images"));

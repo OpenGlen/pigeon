@@ -180,15 +180,24 @@ pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> 
             pigeon_dap::DebugSlot::new(pigeon_dap::adapters_dir(&dirs.data)),
         );
     }
+    if let Some((after, settle)) = pigeon_config::computer_options(&cfg) {
+        pigeon_computer::attach(
+            &mut tools,
+            pigeon_computer::Options {
+                screenshot_after_action: after,
+                settle: std::time::Duration::from_millis(settle),
+            },
+        );
+    }
     pigeon_tools::add_subagents(
         &mut tools,
         pigeon_config::subagents::discover(&dirs, &cwd, &cfg.subagents.models),
     );
-    let perms = Arc::new(Mutex::new(PermissionState::new(
-        mode,
-        &cfg.permissions.allow,
-        &cfg.permissions.deny,
-    )));
+    let perms = Arc::new(Mutex::new({
+        let mut p = PermissionState::new(mode, &cfg.permissions.allow, &cfg.permissions.deny);
+        p.desktop = pigeon_config::desktop_policy(&cfg);
+        p
+    }));
     let (tx, rx) = mpsc::unbounded_channel();
     let config = AgentConfig {
         model,
@@ -254,11 +263,11 @@ pub fn placeholder(
     let cfg = loaded.config.clone();
     let runtime = Arc::new(Runtime::new(cfg.clone(), dirs.clone()));
     let mode: Mode = mode.and_then(|m| m.parse().ok()).unwrap_or_default();
-    let perms = Arc::new(Mutex::new(PermissionState::new(
-        mode,
-        &cfg.permissions.allow,
-        &cfg.permissions.deny,
-    )));
+    let perms = Arc::new(Mutex::new({
+        let mut p = PermissionState::new(mode, &cfg.permissions.allow, &cfg.permissions.deny);
+        p.desktop = pigeon_config::desktop_policy(&cfg);
+        p
+    }));
     let ctx = ToolCtx::new(cwd.to_path_buf(), Arc::new(HostExecutor::new()));
     let (tx, rx) = mpsc::unbounded_channel();
     let config = AgentConfig {

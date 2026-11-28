@@ -2694,6 +2694,8 @@ impl App {
                     None => "Yes, and allow it for this session".into(),
                 }
             }
+            ToolKind::Observe => "Yes, and allow screenshots this session".to_string(),
+            ToolKind::Control => "Yes, and allow mouse/keyboard control this session".to_string(),
             _ => format!("Yes, and allow {} this session", st.ask.tool),
         };
         [

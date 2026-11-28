@@ -20,6 +20,10 @@ pub enum ToolKind {
     Write,
     Execute,
     Network,
+    /// Looking at the user's screen (screenshots).
+    Observe,
+    /// Controlling the user's mouse and keyboard.
+    Control,
 }
 
 /// What the user sees before approving a call.
@@ -160,6 +164,8 @@ pub struct ToolCtx {
     pub debug_stop: Option<StopHook>,
     /// Where tools store images they return.
     pub images: Arc<crate::image::ImageStore>,
+    /// The agent's permissions (e.g. to withdraw a grant when the user takes over).
+    pub permissions: Option<Arc<Mutex<crate::permission::PermissionState>>>,
 }
 
 /// One problem a language server reported.
@@ -227,6 +233,7 @@ impl ToolCtx {
             on_stop: Arc::new(Mutex::new(Vec::new())),
             debug_stop: None,
             images: Arc::new(crate::image::ImageStore::default()),
+            permissions: None,
             processes: Arc::new(crate::process::ProcessTable::new(
                 std::env::temp_dir().join(format!("pigeon-processes-{}", std::process::id())),
             )),

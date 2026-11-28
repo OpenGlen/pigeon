@@ -24,7 +24,7 @@ pub use events::{
 };
 pub use image::{ImageRef, ImageStore};
 pub use message::{Block, Message, Role};
-pub use permission::{Mode, PermissionState, Rule, Verdict};
+pub use permission::{DesktopPolicy, DesktopRule, Mode, PermissionState, Rule, Verdict};
 pub use provider::{
     Effort, Event, EventStream, Provider, ProviderRequest, StopReason, ToolSpec, Usage,
 };

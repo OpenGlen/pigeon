@@ -993,15 +993,24 @@ impl Daemon {
         }
         let debug = pigeon_dap::DebugSlot::new(pigeon_dap::adapters_dir(&self.0.opts.dirs.data));
         pigeon_dap::attach(&mut tools, &mut ctx, debug.clone());
+        if let Some((after, settle)) = pigeon_config::computer_options(&cfg) {
+            pigeon_computer::attach(
+                &mut tools,
+                pigeon_computer::Options {
+                    screenshot_after_action: after,
+                    settle: std::time::Duration::from_millis(settle),
+                },
+            );
+        }
         pigeon_tools::add_subagents(
             &mut tools,
             pigeon_config::subagents::discover(&self.0.opts.dirs, &project, &cfg.subagents.models),
         );
-        let perms = Arc::new(Mutex::new(PermissionState::new(
-            mode,
-            &cfg.permissions.allow,
-            &cfg.permissions.deny,
-        )));
+        let perms = Arc::new(Mutex::new({
+            let mut p = PermissionState::new(mode, &cfg.permissions.allow, &cfg.permissions.deny);
+            p.desktop = pigeon_config::desktop_policy(&cfg);
+            p
+        }));
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let config = AgentConfig {
             model,

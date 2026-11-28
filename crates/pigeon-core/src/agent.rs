@@ -97,11 +97,12 @@ impl Agent {
         provider: Arc<dyn Provider>,
         tools: ToolRegistry,
         permissions: Arc<Mutex<PermissionState>>,
-        ctx: ToolCtx,
+        mut ctx: ToolCtx,
         config: AgentConfig,
         events: mpsc::UnboundedSender<AgentEvent>,
     ) -> Self {
         ctx.processes.set_events(events.clone());
+        ctx.permissions = Some(permissions.clone());
         Self {
             provider,
             tools,
@@ -652,11 +653,18 @@ impl Agent {
                     }
                 };
                 match reply {
-                    PermissionReply::AllowOnce => decision = "allowed once",
+                    PermissionReply::AllowOnce => {
+                        decision = "allowed once";
+                        if matches!(kind, ToolKind::Observe | ToolKind::Control) {
+                            self.permissions.lock().unwrap().grant_desktop(kind, false);
+                        }
+                    }
                     PermissionReply::AllowSession => {
                         decision = "allowed for session";
                         let mut p = self.permissions.lock().unwrap();
-                        if kind == ToolKind::Write {
+                        if matches!(kind, ToolKind::Observe | ToolKind::Control) {
+                            p.grant_desktop(kind, true);
+                        } else if kind == ToolKind::Write {
                             if p.mode == Mode::Default {
                                 p.mode = Mode::AcceptEdits;
                             }

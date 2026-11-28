@@ -327,7 +327,7 @@ Built with ratatui and crossterm. Screens and states are shown in the mockups.
   - **Events:** raw AgentEvent stream (the debug panel).
 - **Split:** default 55 / 45. `Ctrl+←` / `Ctrl+→` resize. Below 100 columns the viewer is hidden and `Ctrl+\` toggles it as a full-width overlay.
 - **Focus:** `Alt+1` chat, `Alt+2` viewer, `Alt+3` editor. The editor has focus by default. The focused panel has an accent border.
-- **Chat details:** markdown rendering (`pulldown-cmark`), code highlighting (`syntect`), streaming text, one line per tool call with state (running, done, error, denied); selecting a tool call opens it in the viewer.
+- **Chat details:** line breaks from the model are kept as written; markdown rendering (`pulldown-cmark`), code highlighting (`syntect`), streaming text, one line per tool call with state (running, done, error, denied); selecting a tool call opens it in the viewer.
 - **Permission prompts:** shown inline in the chat; the viewer switches to the diff or command being approved.
 - **Overlays:** model picker, slash command palette, session picker, theme picker; drawn centered over a dimmed layout.
 
@@ -372,6 +372,7 @@ A real multi-line text editor (built on `ratatui-textarea`, the maintained succe
 | d | Viewer: unified or side-by-side diff |
 | F12 | Viewer: Events tab |
 | PgUp / PgDn | Scroll the focused panel |
+| Mouse wheel | Scroll the panel under the pointer (click focuses a panel; Shift+drag selects text) |
 | Ctrl+C twice | Quit (Ctrl+C with a selection copies) |
 
 ### 10.5 Slash commands

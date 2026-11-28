@@ -116,6 +116,7 @@ Chat and a multi-line prompt editor on the left; a viewer on the right with File
 - `@` completes file paths and attaches the file; `/` opens the command palette.
 - `Ctrl+Z` / `Ctrl+Y` undo and redo, `Shift`+arrows select, `Ctrl+E` expands collapsed pastes.
 - `Alt+1/2/3` focus chat, viewer, prompt. `Ctrl+\` shows or hides the viewer.
+- Mouse wheel or `PgUp`/`PgDn` scrolls the chat or the viewer; click a panel to focus it. Pigeon captures the mouse, so hold `Shift` while dragging to select text (most terminals).
 - `Esc` interrupts the agent. `Ctrl+C` twice quits.
 
 Custom themes go in `~/.config/pigeon/themes/<name>.toml` with any of `bg`, `panel`, `border`, `fg`, `dim`, `accent`, `accent2`, `ok`, `warn`, `error`, `diff_add_bg`, `diff_add_fg`, `diff_del_bg`, `diff_del_fg`, `selection`, `status_bg` (hex colors) and `syntax` (a syntect theme name).

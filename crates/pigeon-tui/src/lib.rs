@@ -13,8 +13,9 @@ use std::time::Duration;
 
 use anyhow::Result;
 use crossterm::event::{
-    DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyEventKind,
-    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
+    EventStream, KeyEventKind, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -46,6 +47,7 @@ fn restore(enhanced: bool) {
     let _ = execute!(
         stdout(),
         DisableBracketedPaste,
+        DisableMouseCapture,
         LeaveAlternateScreen,
         crossterm::cursor::Show
     );
@@ -67,7 +69,12 @@ pub async fn run(init: TuiInit) -> Result<()> {
     let mut events = init.events;
 
     enable_raw_mode()?;
-    execute!(stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
+    execute!(
+        stdout(),
+        EnterAlternateScreen,
+        EnableBracketedPaste,
+        EnableMouseCapture
+    )?;
     // Lets terminals that support it report Shift+Enter distinctly.
     let enhanced = matches!(
         crossterm::terminal::supports_keyboard_enhancement(),
@@ -96,6 +103,7 @@ pub async fn run(init: TuiInit) -> Result<()> {
                 ev = reader.next() => match ev {
                     Some(Ok(Event::Key(k))) if k.kind != KeyEventKind::Release => app.on_key(k),
                     Some(Ok(Event::Paste(s))) => app.on_paste(s),
+                    Some(Ok(Event::Mouse(m))) => app.on_mouse(m),
                     Some(Ok(_)) => {}
                     Some(Err(e)) => return Err(e.into()),
                     None => break,

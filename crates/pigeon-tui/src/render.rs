@@ -506,14 +506,20 @@ pub fn markdown(text: &str, theme: &Theme, width: usize, indent: usize) -> Vec<L
                     ));
                 }
             }
-            Md::SoftBreak => spans.push(Span::styled(" ", cur(&styles))),
-            Md::HardBreak => flush(
-                &mut out,
-                &mut spans,
-                &mut item_prefix,
-                list_stack.len(),
-                quote,
-            ),
+            // Keep the model's line breaks: chat output is not reflowed prose.
+            Md::SoftBreak | Md::HardBreak => {
+                flush(
+                    &mut out,
+                    &mut spans,
+                    &mut item_prefix,
+                    list_stack.len(),
+                    quote,
+                );
+                if !list_stack.is_empty() {
+                    // Continuation lines of a list item line up under its text.
+                    item_prefix = Some("  ".into());
+                }
+            }
             Md::Rule => {
                 flush(
                     &mut out,
@@ -574,6 +580,13 @@ mod tests {
             vec![Span::raw("  ")],
         );
         assert!(text(&l).iter().all(|s| width(s) <= 6));
+    }
+
+    #[test]
+    fn single_newlines_are_kept() {
+        let t = crate::theme::builtins().remove(0);
+        let s = text(&markdown("1\n2\n3", &t, 40, 0));
+        assert_eq!(s, vec!["1", "2", "3"]);
     }
 
     #[test]

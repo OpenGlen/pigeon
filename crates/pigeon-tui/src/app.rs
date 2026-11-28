@@ -199,6 +199,10 @@ pub struct App {
     /// Narrow terminals: the viewer is shown over the chat.
     pub narrow_viewer: bool,
     pub last_wide: bool,
+    /// Where each panel was drawn last frame (for mouse hit-testing).
+    pub chat_rect: ratatui::layout::Rect,
+    pub viewer_rect: ratatui::layout::Rect,
+    pub editor_rect: ratatui::layout::Rect,
     pub split: u16,
     pub spinner: usize,
     pub read_only: bool,
@@ -377,6 +381,9 @@ impl App {
             show_viewer: true,
             narrow_viewer: false,
             last_wide: true,
+            chat_rect: Default::default(),
+            viewer_rect: Default::default(),
+            editor_rect: Default::default(),
             split: 55,
             spinner: 0,
             read_only,
@@ -1096,6 +1103,57 @@ impl App {
 
     // ---------------------------------------------------------------- keys
 
+    /// Scroll the chat; positive values move up (towards older messages).
+    pub fn scroll_chat(&mut self, lines: isize) {
+        self.chat_scroll = (self.chat_scroll as isize + lines).max(0) as usize;
+    }
+
+    /// Scroll the viewer; positive values move up. Output and Events are
+    /// anchored to their newest line, the other tabs to their first line.
+    pub fn scroll_viewer(&mut self, lines: isize) {
+        let from_bottom = matches!(self.viewer.tab, Tab::Output | Tab::Events);
+        let delta = if from_bottom { lines } else { -lines };
+        self.viewer.scroll = (self.viewer.scroll as isize + delta).max(0) as usize;
+    }
+
+    pub fn on_mouse(&mut self, m: crossterm::event::MouseEvent) {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        let pos = ratatui::layout::Position {
+            x: m.column,
+            y: m.row,
+        };
+        let up = match m.kind {
+            MouseEventKind::ScrollUp => Some(true),
+            MouseEventKind::ScrollDown => Some(false),
+            _ => None,
+        };
+        if self.overlay.is_some() {
+            if let Some(up) = up {
+                let code = if up { KeyCode::Up } else { KeyCode::Down };
+                self.overlay_key(KeyEvent::new(code, KeyModifiers::NONE));
+            }
+            return;
+        }
+        if let Some(up) = up {
+            let step = if up { 3 } else { -3 };
+            if self.viewer_rect.contains(pos) {
+                self.scroll_viewer(step);
+            } else if self.chat_rect.contains(pos) || self.editor_rect.contains(pos) {
+                self.scroll_chat(step);
+            }
+            return;
+        }
+        if let MouseEventKind::Down(MouseButton::Left) = m.kind {
+            if self.viewer_rect.contains(pos) {
+                self.focus = Focus::Viewer;
+            } else if self.chat_rect.contains(pos) {
+                self.focus = Focus::Chat;
+            } else if self.editor_rect.contains(pos) {
+                self.focus = Focus::Editor;
+            }
+        }
+    }
+
     pub fn on_paste(&mut self, text: String) {
         if self.overlay.is_none() && !self.read_only {
             self.focus = Focus::Editor;
@@ -1201,17 +1259,17 @@ impl App {
             }
             KeyCode::PageUp => {
                 if self.focus == Focus::Viewer {
-                    self.viewer.scroll = self.viewer.scroll.saturating_sub(15);
+                    self.scroll_viewer(15);
                 } else {
-                    self.chat_scroll += 15;
+                    self.scroll_chat(15);
                 }
                 return;
             }
             KeyCode::PageDown => {
                 if self.focus == Focus::Viewer {
-                    self.viewer.scroll += 15;
+                    self.scroll_viewer(-15);
                 } else {
-                    self.chat_scroll = self.chat_scroll.saturating_sub(15);
+                    self.scroll_chat(-15);
                 }
                 return;
             }
@@ -1308,9 +1366,10 @@ impl App {
                 self.viewer.tab = TABS[(idx + 1) % TABS.len()];
                 self.viewer.scroll = 0;
             }
-            KeyCode::Up => self.viewer.scroll = self.viewer.scroll.saturating_sub(1),
-            KeyCode::Down => self.viewer.scroll += 1,
-            KeyCode::Home => self.viewer.scroll = 0,
+            KeyCode::Up => self.scroll_viewer(1),
+            KeyCode::Down => self.scroll_viewer(-1),
+            KeyCode::Home => self.scroll_viewer(100_000),
+            KeyCode::End => self.scroll_viewer(-100_000),
             KeyCode::Char('f') => {
                 self.viewer.follow = !self.viewer.follow;
                 self.toast(if self.viewer.follow {
@@ -1379,8 +1438,8 @@ impl App {
             _ => {
                 if let EditorAction::Unhandled = self.editor.handle_key(k) {
                     match k.code {
-                        KeyCode::Up => self.chat_scroll += 1,
-                        KeyCode::Down => self.chat_scroll = self.chat_scroll.saturating_sub(1),
+                        KeyCode::Up => self.scroll_chat(1),
+                        KeyCode::Down => self.scroll_chat(-1),
                         _ => {}
                     }
                 }

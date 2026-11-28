@@ -72,11 +72,17 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let lc = Layout::vertical([Constraint::Min(3), Constraint::Length(editor_h)]).split(left);
     chat(f, app, lc[0]);
     editor(f, app, lc[1]);
+    app.chat_rect = lc[0];
+    app.editor_rect = lc[1];
+    app.viewer_rect = Rect::default();
     if let Some(r) = right {
         viewer(f, app, r);
+        app.viewer_rect = r;
     } else if !wide && app.narrow_viewer {
         f.render_widget(Clear, lc[0]);
         viewer(f, app, lc[0]);
+        app.viewer_rect = lc[0];
+        app.chat_rect = Rect::default();
     }
     if app.popup.is_some() {
         popup(f, app, lc[1]);
@@ -1025,7 +1031,14 @@ fn overlay(f: &mut Frame, app: &App, area: Rect) {
                 ("Ctrl+\\", "show or hide the viewer"),
                 ("Ctrl+O", "open the last tool call in the viewer"),
                 ("F12", "Events tab"),
-                ("PgUp / PgDn", "scroll"),
+                (
+                    "PgUp / PgDn, mouse wheel",
+                    "scroll the panel (the wheel scrolls the one under the pointer)",
+                ),
+                (
+                    "Click",
+                    "focus a panel · Shift+drag selects text in most terminals",
+                ),
                 ("Ctrl+Z / Ctrl+Y", "undo / redo in the prompt"),
                 ("Ctrl+A, Shift+arrows", "select · Ctrl+X cut · Ctrl+C copy"),
                 ("Ctrl+E", "expand pasted text"),

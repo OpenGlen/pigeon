@@ -57,6 +57,8 @@ pub mod methods {
     pub const PROCESSES_OUTPUT: &str = "processes.output";
     pub const PROCESSES_STOP: &str = "processes.stop";
     pub const DEBUG_STOP: &str = "debug.stop";
+    /// Stop computer use now (stops the agent's turn).
+    pub const COMPUTER_STOP: &str = "computer.stop";
 }
 
 /// Event kinds carried in [`EventEnvelope::kind`].
@@ -256,6 +258,9 @@ pub struct AgentInfo {
     /// The agent's debug session, when it debugs something.
     #[serde(default)]
     pub debug: Option<pigeon_core::DebugInfo>,
+    /// Computer use: what the agent is doing with the screen.
+    #[serde(default)]
+    pub computer: Option<pigeon_core::ComputerInfo>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

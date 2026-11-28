@@ -1154,6 +1154,42 @@ impl Render for AgentView {
                     }))
                     .into_any_element()
             });
+        // Computer use: always visible while the agent looks at or controls the screen.
+        let computer_banner = info
+            .computer
+            .as_ref()
+            .filter(|c| matches!(c.state.as_str(), "controlling" | "observing" | "stopped"))
+            .map(|c| {
+                let aid = self.id.clone();
+                let text = match c.state.as_str() {
+                    "controlling" => format!("Pigeon is controlling your computer · {}", c.action),
+                    "observing" => format!("Pigeon is looking at your screen · {}", c.action),
+                    _ => "Computer use paused: you took over the mouse".to_string(),
+                };
+                let mut row = h_flex()
+                    .gap(px(10.))
+                    .items_center()
+                    .px(px(16.))
+                    .py(px(7.))
+                    .bg(t.yellow)
+                    .text_color(t.canvas)
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(text),
+                    );
+                if c.state != "stopped" {
+                    row = row.child(Button::new("computer-stop").label("Stop").on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            let a = aid.clone();
+                            this.store.update(cx, |s, cx| s.stop_computer(&a, cx));
+                        }),
+                    ));
+                }
+                row
+            });
         let chips = (!self.attachments.is_empty()).then(|| {
             h_flex()
                 .gap(px(6.))
@@ -1263,6 +1299,7 @@ impl Render for AgentView {
                     .h_full()
                     .bg(t.canvas)
                     .child(header)
+                    .children(computer_banner)
                     .children(mcp_row)
                     .child(
                         div()

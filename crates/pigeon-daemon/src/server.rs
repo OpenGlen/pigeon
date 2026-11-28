@@ -126,6 +126,10 @@ async fn dispatch(
                 to(d.process_stop(&p.agent_id, &p.process_id)
                     .map(|_| json!({"ok": true})))?
             }
+            methods::COMPUTER_STOP => {
+                let p: AgentRef = params(req.params)?;
+                to(d.computer_stop(&p.agent_id).map(|_| json!({"ok": true})))?
+            }
             methods::DEBUG_STOP => {
                 let p: AgentRef = params(req.params)?;
                 to(d.debug_stop(&p.agent_id).await.map(|_| json!({"ok": true})))?

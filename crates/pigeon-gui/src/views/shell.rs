@@ -169,6 +169,13 @@ impl Shell {
                         );
                     }
                 }
+                StoreEvent::ControlStarted(title) => {
+                    // Always: the agent's clicks may be going to another window.
+                    crate::prefs::notify(
+                        &format!("{title} is controlling your computer"),
+                        "Pigeon is using the mouse and keyboard. Moving the mouse or pressing Stop ends it.",
+                    );
+                }
                 StoreEvent::ApprovalAdded(a) => {
                     if !window.is_window_active() {
                         crate::prefs::notify(

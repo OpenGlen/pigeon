@@ -100,6 +100,7 @@ Pigeon also reads instruction files into its system prompt: `~/.config/pigeon/PI
 | `process_output`, `process_stop`, `process_list` | Read, stop and list commands running in the background | no |
 | `lsp` | Ask the language server: definition, references, hover, symbols, implementations, callers and callees, current problems | no |
 | `debug` | Run a program under a debugger: breakpoints, stepping, variables, expressions | launching asks; stepping and inspecting don't |
+| `computer` | Screenshots, mouse and keyboard (computer use) | depends on the mode (see below) |
 
 Anything outside the project directory always asks, except in bypass mode. Files inside skill folders can be read without asking.
 
@@ -154,6 +155,50 @@ extensions = { ".zig" = "zig" }
 ```
 
 **Debugger.** With the `debug` tool, an agent sets breakpoints, launches the program, steps through it and reads variables and expressions. You watch in the Debug tab (TUI) or panel (desktop) and can stop it (`/debug stop`, or Stop). Supported: Python (debugpy), Go (Delve), Rust, C and C++ (CodeLLDB, or `lldb-dap` if it's on your PATH; Cargo projects are built first) and JavaScript/TypeScript on Node (js-debug). Missing debuggers are offered for install the same way: debugpy into a venv, CodeLLDB and js-debug from their GitHub releases (all three under `~/.local/share/pigeon/adapters`), and Delve with `go install`.
+
+## Images
+
+Models that can see images get them wherever they come from:
+- **TUI:** paste one with Ctrl+V, drop or paste an image file's path, or mention it with `@shot.png`. Attached images are listed in the prompt box title; Backspace in an empty prompt removes the last one.
+- **Desktop app:** paste, drag and drop, or use Attach image.
+- **CLI:** `pigeon agents send <id> "what's wrong here?" --image shot.png`.
+- **Agents themselves:** `read_file` shows image files as images, and screenshots from MCP tools (Playwright, Chrome DevTools) reach the model too.
+
+Images are scaled down to sizes models accept and kept in `~/.local/share/pigeon/images`. Only the newest five stay in each request (`[images] keep_recent`).
+
+Pigeon tells you when the current model can't read images. If it guesses wrong:
+
+```toml
+[models."ollama:my-vision-model"]
+vision = true
+```
+
+## Computer use
+
+With the `computer` tool, an agent takes screenshots and uses the mouse and keyboard. It clicks, types, presses shortcuts, scrolls and drags, and checks each step with a new screenshot. While it works, the TUI status bar and the desktop app show it (with a Stop button, and a notification when control starts). Esc stops it. If you move the mouse yourself, Pigeon stops, where the system lets it read the cursor (X11, macOS, Windows).
+
+What asks depends on the permission mode:
+
+| Mode | Screenshot | Mouse and keyboard |
+|---|---|---|
+| default | asks each time ("this session" stops asking) | asks each time |
+| accept-edits | no | asks once per session |
+| plan | no | not allowed |
+| bypass | no | no |
+
+```toml
+[desktop.permissions]
+accept_edits = { input = "ask" }   # allow, ask, once, deny
+bypass = { input = "once" }
+
+[desktop]
+enabled = true                     # false removes the tool
+settle_ms = 500                    # wait before the screenshot after an action
+```
+
+It works on Linux (X11, and Wayland through the desktop's screenshot portal and a virtual input device), macOS and Windows:
+- **macOS:** your terminal needs Screen Recording and Accessibility permission.
+- **Linux on Wayland:** typing is limited to US-layout characters, and your user needs access to `/dev/uinput`. Pigeon tells you the one-line udev rule if it's missing.
 
 ## Permission modes
 

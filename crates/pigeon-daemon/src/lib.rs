@@ -1121,6 +1121,7 @@ impl Daemon {
             processes: Vec::new(),
             problems: Vec::new(),
             debug: None,
+            computer: None,
         };
         let mut info = info;
         info.cost = pigeon_config::pricing::cost(&info.model, &info.usage);
@@ -1391,6 +1392,10 @@ impl Daemon {
                     slot.info.debug = Some(d.clone());
                     changed = true;
                 }
+                AgentEvent::Computer(c) => {
+                    slot.info.computer = Some(c.clone());
+                    changed = true;
+                }
                 AgentEvent::Process(p) => {
                     match slot.info.processes.iter_mut().find(|x| x.id == p.id) {
                         Some(x) => *x = p.clone(),
@@ -1417,6 +1422,15 @@ impl Daemon {
                     changed = true;
                 }
                 AgentEvent::TurnFinished { stop, .. } => {
+                    // Computer use ends with the turn.
+                    if slot
+                        .info
+                        .computer
+                        .as_ref()
+                        .is_some_and(|c| c.state != "stopped")
+                    {
+                        slot.info.computer = None;
+                    }
                     slot.calls.clear();
                     let status = status_for(stop);
                     if status == AgentStatus::Stopped {
@@ -1553,6 +1567,28 @@ impl Daemon {
         {
             d.state = "ended".into();
         }
+        Ok(())
+    }
+
+    /// Stop computer use: end the agent's turn (held keys are released by the tool).
+    pub fn computer_stop(&self, id: &str) -> Result<()> {
+        self.stop(id)?;
+        let info = {
+            let mut agents = self.0.agents.lock().unwrap();
+            let Some(slot) = agents.get_mut(id) else {
+                return Ok(());
+            };
+            if let Some(c) = slot.info.computer.as_mut() {
+                c.state = "stopped".into();
+            }
+            slot.info.updated = now();
+            slot.info.clone()
+        };
+        self.0.bus.publish(
+            kinds::AGENT_UPDATED,
+            Some(id),
+            serde_json::to_value(&info).unwrap_or(Value::Null),
+        );
         Ok(())
     }
 

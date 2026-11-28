@@ -32,6 +32,8 @@ pub enum StoreEvent {
     /// A new approval arrived from the service.
     ApprovalAdded(Box<ApprovalInfo>),
     QuestionAdded(Box<pigeon_protocol::QuestionInfo>),
+    /// An agent started controlling the mouse and keyboard (agent title).
+    ControlStarted(String),
 }
 
 pub struct Store {
@@ -456,6 +458,19 @@ impl Store {
             kinds::AGENT_CREATED | kinds::AGENT_UPDATED => {
                 if let Ok(info) = serde_json::from_value::<AgentInfo>(e.data) {
                     let finished = !info.status.is_active();
+                    let controlling = |a: &AgentInfo| {
+                        a.computer
+                            .as_ref()
+                            .is_some_and(|c| c.state == "controlling")
+                    };
+                    let was = self
+                        .agents
+                        .iter()
+                        .find(|a| a.id == info.id)
+                        .is_some_and(controlling);
+                    if !was && controlling(&info) {
+                        cx.emit(StoreEvent::ControlStarted(info.title.clone()));
+                    }
                     match self.agents.iter_mut().find(|a| a.id == info.id) {
                         Some(a) => *a = info,
                         None => self.agents.push(info),
@@ -679,6 +694,18 @@ impl Store {
             cx,
             move |s, _: Value, cx| {
                 s.toast(format!("Stopped {p}."), cx);
+            },
+        );
+    }
+
+    /// Stop an agent's computer use now.
+    pub fn stop_computer(&mut self, agent_id: &str, cx: &mut Context<Self>) {
+        self.call(
+            methods::COMPUTER_STOP,
+            json!({"agent_id": agent_id}),
+            cx,
+            move |s, _: Value, cx| {
+                s.toast("Stopped computer use.".to_string(), cx);
             },
         );
     }

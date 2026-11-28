@@ -257,6 +257,8 @@ pub enum AgentEvent {
     Diagnostics(Vec<crate::tool::DiagItem>),
     /// The debug session changed (launched, stopped somewhere, ended).
     Debug(crate::tool::DebugInfo),
+    /// The agent looked at or used the computer (computer use).
+    Computer(crate::tool::ComputerInfo),
     /// Something a sub-agent did, for the `task` call `call_id`.
     /// (Its permission prompts and questions are sent unwrapped.)
     SubAgent {
@@ -338,6 +340,7 @@ impl AgentEvent {
             AgentEvent::Process(p) => json!({"type":"process","process":p}),
             AgentEvent::Diagnostics(d) => json!({"type":"diagnostics","items":d}),
             AgentEvent::Debug(d) => json!({"type":"debug","debug":d}),
+            AgentEvent::Computer(c) => json!({"type":"computer","computer":c}),
             AgentEvent::Question(q) => json!({"type":"question","question":q.question}),
             AgentEvent::QuestionAnswered { id, answer } => {
                 json!({"type":"question_answered","id":id,"answer":answer})
@@ -409,6 +412,9 @@ impl AgentEvent {
                 AgentEvent::Process(serde_json::from_value(v.get("process")?.clone()).ok()?)
             }
             "debug" => AgentEvent::Debug(serde_json::from_value(v.get("debug")?.clone()).ok()?),
+            "computer" => {
+                AgentEvent::Computer(serde_json::from_value(v.get("computer")?.clone()).ok()?)
+            }
             "diagnostics" => {
                 AgentEvent::Diagnostics(serde_json::from_value(v.get("items")?.clone()).ok()?)
             }
@@ -450,6 +456,7 @@ impl AgentEvent {
             AgentEvent::Process(_) => "Process",
             AgentEvent::Diagnostics(_) => "Diagnostics",
             AgentEvent::Debug(_) => "Debug",
+            AgentEvent::Computer(_) => "Computer",
             AgentEvent::Question(_) => "Question",
             AgentEvent::QuestionAnswered { .. } => "QuestionAnswered",
             AgentEvent::SubAgent { .. } => "SubAgent",
@@ -538,6 +545,11 @@ mod json_tests {
                 message: "mismatched types".into(),
                 source: Some("rustc".into()),
             }]),
+            AgentEvent::Computer(crate::tool::ComputerInfo {
+                state: "controlling".into(),
+                backend: "fake".into(),
+                action: "left_click 10,20".into(),
+            }),
             AgentEvent::Debug(crate::tool::DebugInfo {
                 state: "stopped".into(),
                 language: "python".into(),

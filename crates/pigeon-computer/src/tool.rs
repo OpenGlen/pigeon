@@ -480,6 +480,24 @@ impl Tool for ComputerTool {
         if ctx.cancel.is_cancelled() {
             d.release_all();
         }
+        // Tell the UIs (status bar, banner) what's going on.
+        if let Some(sv) = &ctx.services {
+            let took_over = matches!(&r, Err(e) if e.starts_with("The user moved the mouse"));
+            let state = if took_over || ctx.cancel.is_cancelled() {
+                "stopped"
+            } else if self.kind_for(&input) == ToolKind::Control {
+                "controlling"
+            } else {
+                "observing"
+            };
+            sv.emit(pigeon_core::AgentEvent::Computer(
+                pigeon_core::ComputerInfo {
+                    state: state.into(),
+                    backend: d.name(),
+                    action: self.describe(&input),
+                },
+            ));
+        }
         match r {
             Ok(o) => o,
             Err(e) => ToolOutput::error(e),

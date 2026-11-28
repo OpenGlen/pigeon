@@ -341,7 +341,13 @@ impl BoardView {
                     let live = a.debug.as_ref().is_some_and(|d| {
                         matches!(d.state.as_str(), "starting" | "stopped" | "running")
                     });
-                    div().text_color(t.yellow).child(if live {
+                    let controlling = a
+                        .computer
+                        .as_ref()
+                        .is_some_and(|c| c.state == "controlling");
+                    div().text_color(t.yellow).child(if controlling {
+                        "controlling computer".to_string()
+                    } else if live {
                         "debugging".to_string()
                     } else {
                         String::new()

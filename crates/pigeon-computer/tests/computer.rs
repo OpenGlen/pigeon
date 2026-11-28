@@ -187,6 +187,11 @@ async fn kinds_and_main_agent_only() {
 
 /// The permission table through a real agent loop.
 async fn run_mode(mode: Mode, answer: PermissionReply) -> (Vec<String>, Vec<bool>) {
+    let (a, e, _) = run_mode_full(mode, answer).await;
+    (a, e)
+}
+
+async fn run_mode_full(mode: Mode, answer: PermissionReply) -> (Vec<String>, Vec<bool>, Vec<String>) {
     let (_fake, tool, ctx, _t) = setup(800, 600);
     let provider = Arc::new(MockProvider::new(vec![
         MockProvider::tool_call("a", "computer", json!({"action": "screenshot"})),
@@ -209,8 +214,10 @@ async fn run_mode(mode: Mode, answer: PermissionReply) -> (Vec<String>, Vec<bool
     let mut agent = Agent::new(provider, tools, perms, ctx, AgentConfig::default(), tx);
     let ui = tokio::spawn(async move {
         let mut asked = Vec::new();
+        let mut states = Vec::new();
         while let Some(e) = rx.recv().await {
             match e {
+                AgentEvent::Computer(c) => states.push(c.state),
                 AgentEvent::PermissionRequest(a) => {
                     asked.push(format!("{:?}", a.kind));
                     a.reply(answer.clone());
@@ -219,10 +226,10 @@ async fn run_mode(mode: Mode, answer: PermissionReply) -> (Vec<String>, Vec<bool
                 _ => {}
             }
         }
-        asked
+        (asked, states)
     });
     agent.run("go".into(), CancellationToken::new()).await;
-    let asked = ui.await.unwrap();
+    let (asked, states) = ui.await.unwrap();
     let errs = agent
         .messages
         .iter()
@@ -232,7 +239,7 @@ async fn run_mode(mode: Mode, answer: PermissionReply) -> (Vec<String>, Vec<bool
             _ => None,
         })
         .collect();
-    (asked, errs)
+    (asked, errs, states)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -252,6 +259,9 @@ async fn permission_modes() {
     let (asked, errs) = run_mode(Mode::Plan, PermissionReply::AllowOnce).await;
     assert!(asked.is_empty());
     assert_eq!(errs, vec![false, true, true]);
+    // The UIs hear what's going on.
+    let (_, _, states) = run_mode_full(Mode::Bypass, PermissionReply::AllowOnce).await;
+    assert_eq!(states, vec!["observing", "controlling", "controlling"]);
     // bypass: nothing asks.
     let (asked, errs) = run_mode(Mode::Bypass, PermissionReply::AllowOnce).await;
     assert!(asked.is_empty());

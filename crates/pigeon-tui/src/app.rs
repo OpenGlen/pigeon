@@ -304,6 +304,8 @@ pub struct App {
     pub problems: Vec<pigeon_core::DiagItem>,
     /// The debug session, when the agent debugs something.
     pub debug: Option<pigeon_core::DebugInfo>,
+    /// Computer use in this turn (status bar indicator).
+    pub computer: Option<pigeon_core::ComputerInfo>,
 }
 
 pub fn plan_text(todos: &[pigeon_core::Todo]) -> String {
@@ -495,6 +497,7 @@ impl App {
             process_table,
             problems: Vec::new(),
             debug: None,
+            computer: None,
         };
         app.skills =
             pigeon_config::skills::discover(&app.dirs, &app.cwd, &app.runtime.cfg.skills.disabled);
@@ -586,6 +589,8 @@ impl App {
         let images = std::mem::take(&mut self.attachments);
         let display = with_images(display, &images);
         let q = Queued { prompt, images };
+        // A new message clears an old "you took over" note.
+        self.computer = None;
         if self.needs_model {
             self.queue.push_back(q);
             self.items.push(Item::User(display));
@@ -954,7 +959,12 @@ impl App {
             AgentEvent::Warning(w) => self.notice(Level::Warn, w),
             AgentEvent::Error(e) => self.notice(Level::Error, e),
             AgentEvent::Step(s) => self.step = Some(s),
+            AgentEvent::Computer(c) => self.computer = Some(c),
             AgentEvent::TurnFinished { stop, .. } => {
+                // Computer use ends with the turn (a "you took over" note stays).
+                if self.computer.as_ref().is_some_and(|c| c.state != "stopped") {
+                    self.computer = None;
+                }
                 self.busy = false;
                 self.streaming = false;
                 self.cancel = None;

@@ -183,6 +183,18 @@ pub struct DiagItem {
 /// Something to end when the agent stops.
 pub type StopHook = Arc<dyn Fn() + Send + Sync>;
 
+/// What the agent is doing with the user's computer, for the UIs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ComputerInfo {
+    /// `observing` (screenshots), `controlling` (mouse/keyboard), `stopped`
+    /// (the user took over or stopped it) or `idle`.
+    pub state: String,
+    /// Which backend, e.g. `Wayland (portal + uinput)`.
+    pub backend: String,
+    /// The last action, e.g. `left_click 640,400`.
+    pub action: String,
+}
+
 /// The state of a debug session, for the UIs (read-only view).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DebugInfo {

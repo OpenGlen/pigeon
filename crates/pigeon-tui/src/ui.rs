@@ -229,6 +229,26 @@ fn status(f: &mut Frame, app: &App, r: Rect) {
             Style::default().fg(t.accent).bg(bar_bg),
         ));
     }
+    if let Some(c) = &app.computer {
+        let text = match c.state.as_str() {
+            "controlling" if app.busy => {
+                Some(" controlling your computer · Esc stops ".to_string())
+            }
+            "observing" if app.busy => Some(" looking at your screen · Esc stops ".to_string()),
+            "stopped" => Some(" computer use paused: you took over ".to_string()),
+            _ => None,
+        };
+        if let Some(text) = text {
+            spans.push(sep.clone());
+            spans.push(Span::styled(
+                text,
+                Style::default()
+                    .fg(t.bg)
+                    .bg(t.warn)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+    }
     if let Some(d) = &app.debug
         && matches!(d.state.as_str(), "starting" | "stopped" | "running")
     {

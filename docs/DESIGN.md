@@ -447,7 +447,7 @@ Exit codes in headless mode: 0 done, 1 error, 2 refused, 3 max turns reached, 13
 | 2 ✓ | Skills (`skills/*/SKILL.md`, loaded on demand), sub-agents (`agents/*.md`, `task` tool), todo tool, ask-user tool (see 16) |
 | 3 ✓ | MCP client (`rmcp`; stdio and streamable HTTP), deferred tool loading, browser control through Playwright MCP or chrome-devtools-mcp (see 17) |
 | 4 ✓ | Background processes, LSP diagnostics after edits and the `lsp` tool, debugger (DAP) tool (see 18) |
-| 5 | Images in messages, screenshots, desktop control |
+| 5 ✓ | Images in messages, screenshots, computer use (see 19) |
 | 6 | Memory, hooks, automatic compaction, prompt caching tuning, cost tracking |
 | 7 | Sandbox backend for `Executor` (design pending from the owner; microsandbox is the candidate), git worktrees, scheduled runs |
 
@@ -517,4 +517,24 @@ Tests: a fake language server and a fake debug adapter (both test-only binaries,
 Verified live in the TUI with qwen-plus: a background HTTP server started, read and stopped; rust-analyzer installed through the question card, a type error reported after an edit, and `lsp definition` found the function; a Python off-by-one bug found by stopping at a breakpoint and reading the variables, then `/debug stop`.
 
 Fixed while building: the install question was not shown in the TUI (its id matched no step); diagnostics arrived as an empty list first and the real list later; a debuggee took over the terminal's foreground process group and the TUI stopped receiving keys.
+
+---
+
+## 19. Phase 5: images and computer use (built 2026-11-28)
+
+| Piece | Where | Notes |
+|---|---|---|
+| Image block | pigeon-core/message.rs, image.rs | `Block::Image(ImageRef)` and `images` on `Block::ToolResult` / `ToolOutput` (serde defaults: old sessions parse, results without images serialize as before). `ImageStore` normalizes (long edge 1568, about 1.15 MP; PNG, or JPEG q85 above 1 MB without alpha) and stores by content hash in `<data>/images`; sessions keep only the path. Context estimate: w·h/750 tokens. |
+| Pruning | agent.rs `prune_images` | Requests keep the newest `[images] keep_recent` images (default 5); older ones become `[image removed to save context: <path>]`. |
+| Vision | pigeon-providers/vision.rs, pigeon-config `model_vision` | `[models."p:m"] vision`, then a name table (Claude, Gemini, GPT-4o/4.1/5, o3/o4, *-vl-*, llava, pixtral, gemma3/4, llama4, …; known text-only families), then Ollama `/api/show` capabilities; unknown means no. Without vision, a message with images is refused (`AgentEvent::Error`) and tool images are replaced by a note. Re-checked on model switch. |
+| Providers | anthropic.rs, openai_compat.rs, gemini.rs | Anthropic `image` blocks (also inside `tool_result.content`); OpenAI-style content arrays with data URLs, tool-result images in a user message after the tool messages; Gemini `inlineData` parts (after the `functionResponse`). A missing file becomes `[image missing: path]`. |
+| Getting images in | fs.rs, pigeon-mcp, TUI, desktop, protocol | `read_file` returns image files as images; MCP image content reaches the model (still saved to `<data>/artifacts`). TUI: Ctrl+V clipboard image (arboard), pasted/dropped image paths, `@image.png`, prompt title lists `[Image #n w×h]`, Backspace in an empty prompt removes the last. Desktop: paste, drop, Attach image, chips, timeline thumbnails (click opens). `agents.send {images: [{path}|{data}]}`; `pigeon agents send --image`. |
+| Backends | pigeon-computer | Picked at runtime, no settings. Wayland: screenshot portal (ashpd, non-interactive; the file it writes is read and removed) + kernel uinput device (absolute pointer, wheel, keys; US-layout typing; any compositor; cursor position can't be read). X11: X server GetImage + enigo (x11rb). macOS/Windows: xcap (primary monitor) + enigo. On Linux xcap isn't used: it needs PipeWire headers. Without uinput access, the tool explains the udev rule; Pigeon never runs sudo. |
+| `computer` tool | pigeon-computer/tool.rs | screenshot, zoom (full-resolution crop), cursor_position, wait, mouse_move, left/right/middle/double/triple_click (with modifiers), left_click_drag, scroll, type, key, hold_key. Coordinates are screenshot pixels mapped to the screen (scale from the store, clamped). Input actions return a fresh screenshot after `[desktop] settle_ms` (default 500). Main agent only. `[desktop] enabled = false` removes it. |
+| Permissions | permission.rs | `ToolKind::Observe` / `ToolKind::Control` through `Tool::kind_for`. Per-mode table checked before bypass so every cell is configurable (`[desktop.permissions] <mode> = { screenshot, input }`, values allow/ask/once/deny). Defaults: default ask/ask, accept-edits allow/once, plan allow/deny, bypass allow/allow. "Allow for this session" grants the kind for the session; "once" grants after the first approval. Deny rules still apply. |
+| Safety | tool.rs, TUI, desktop, pigeond | If the cursor moved since Pigeon's last action (backends that can read it), control stops, held keys are released and the input grant is withdrawn. `AgentEvent::Computer {state, backend, action}`: TUI status bar ("controlling your computer · Esc stops"), desktop banner with Stop (`computer.stop`), "controlling computer" on board cards, an OS notification when control starts; `AgentInfo.computer`. Esc/Stop cancels the turn and releases keys. Screenshots stay in `<data>/images` for review. |
+
+Tests: image normalization and dedup, pruning, refusal without vision, old-session compatibility, provider request JSON for all three families, `read_file` and MCP images, TUI paste-path detection; the computer tool against a fake desktop (coordinate mapping, clicks with modifiers, keys, typing, scroll, drag, zoom, takeover) and the permission table for every mode through the agent loop.
+
+Not verified: live screenshots and input on a real screen; macOS and Windows backends (not compiled here); a vision model live.
 

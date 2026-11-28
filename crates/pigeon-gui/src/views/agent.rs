@@ -1160,15 +1160,12 @@ impl Render for AgentView {
                     .child(info.title.clone()),
             )
             .child(div().text_size(px(12.)).text_color(t.dim).child(format!(
-                "{} · {} · {} steps · {} ctx{}",
+                "{} · {} · {} steps · {} ctx · {} tokens",
                 project_name(&info.project),
                 info.model,
                 info.steps,
                 human(info.context_tokens),
-                format!(
-                    " · {} tokens",
-                    pigeon_core::budget::human(pigeon_core::budget::weighted(&info.usage))
-                )
+                pigeon_core::budget::human(pigeon_core::budget::weighted(&info.usage))
             )))
             .children((!active && info.context_tokens > 0).then(|| {
                 let id = self.id.clone();

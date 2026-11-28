@@ -695,6 +695,24 @@ pub fn content_text(
     parts.join("\n")
 }
 
+/// The images in a tool result, normalized and stored for the model.
+pub fn content_images(
+    content: &[ContentBlock],
+    store: &pigeon_core::ImageStore,
+) -> Vec<pigeon_core::ImageRef> {
+    use base64::Engine;
+    content
+        .iter()
+        .filter_map(|c| c.as_image())
+        .filter_map(|img| {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(img.data.as_bytes())
+                .ok()?;
+            store.store_bytes(&bytes).ok()
+        })
+        .collect()
+}
+
 fn uuid_like() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
     let n = SystemTime::now()
@@ -758,11 +776,12 @@ impl Tool for McpTool {
                     r.structured_content.as_ref(),
                     &self.hub.0.opts.artifact_dir,
                 );
-                let out = if r.is_error == Some(true) {
+                let mut out = if r.is_error == Some(true) {
                     ToolOutput::error(text)
                 } else {
                     ToolOutput::ok(text)
                 };
+                out.images = content_images(&r.content, &ctx.images);
                 out.with_summary(self.server.clone())
             }
         }

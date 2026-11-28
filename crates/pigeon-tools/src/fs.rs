@@ -18,7 +18,7 @@ impl Tool for ReadFile {
             name: "read_file".into(),
             description: "Read a text file. Returns lines prefixed with their line numbers (`   12\\t...`). \
                 Reads up to 2000 lines from `offset` (1-based, default 1); use `offset` and `limit` for larger files. \
-                Reading a directory lists its entries. Always read a file before editing it."
+                Reading a directory lists its entries. Image files (PNG, JPEG, GIF, WebP, BMP) are shown to you as images. Always read a file before editing it."
                 .into(),
             schema: json!({
                 "type": "object",
@@ -81,6 +81,29 @@ impl Tool for ReadFile {
             }
             Err(e) => return ToolOutput::error(format!("cannot read {shown}: {e}")),
         };
+        if pigeon_core::image::is_image(&bytes) {
+            // Images go to the model as images (vision models only; the agent
+            // replaces them with a note for others).
+            return match ctx.images.store_bytes(&bytes) {
+                Ok(img) => {
+                    let mut out = ToolOutput::ok(format!(
+                        "{shown} is an image ({} bytes); it is attached{}.",
+                        bytes.len(),
+                        if img.width > 0 {
+                            format!(", shown at {}×{}", img.width, img.height)
+                        } else {
+                            String::new()
+                        }
+                    ))
+                    .with_summary(img.label());
+                    out.images = vec![img];
+                    out
+                }
+                Err(e) => ToolOutput::error(format!(
+                    "{shown} looks like an image but can't be read: {e:#}"
+                )),
+            };
+        }
         if looks_binary(&bytes) {
             return ToolOutput::error(format!(
                 "{shown} is a binary file ({} bytes) and cannot be shown as text.",
@@ -282,6 +305,27 @@ mod tests {
         assert!(out.content.contains("     3\tthree"));
         assert!(!out.content.contains("four\n"));
         assert!(out.content.contains("offset=4"));
+    }
+
+    #[tokio::test]
+    async fn read_image() {
+        let d = tempfile::tempdir().unwrap();
+        // A 1×1 PNG.
+        let png: &[u8] = &[
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52,
+            0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89, 0, 0, 0, 0x0d, 0x49,
+            0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0x64, 0xf8, 0xcf, 0x50, 0x0f, 0, 0x03, 0x86, 0x01,
+            0x80, 0x5a, 0x34, 0x7d, 0x6b, 0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60,
+            0x82,
+        ];
+        std::fs::write(d.path().join("p.png"), png).unwrap();
+        let mut c = ctx(d.path());
+        c.images = Arc::new(pigeon_core::ImageStore::new(d.path().join("store")));
+        let out = ReadFile.call(json!({"path":"p.png"}), &c).await;
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(out.images.len(), 1);
+        assert_eq!((out.images[0].width, out.images[0].height), (1, 1));
+        assert!(out.images[0].path.starts_with(d.path().join("store")));
     }
 
     #[tokio::test]

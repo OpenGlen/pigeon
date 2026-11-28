@@ -194,6 +194,20 @@ async fn agent_uses_mcp_tools_with_permissions() {
             .count(),
         1
     );
+    // The image also reaches the model as an image.
+    let imgs: Vec<_> = agent
+        .messages
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .filter_map(|b| match b {
+            Block::ToolResult { id, images, .. } if id == "e" => Some(images.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        (imgs[0].len(), imgs[0][0].width, imgs[0][0].height),
+        (1, 1, 1)
+    );
 
     // Plan mode: the writing tool is refused without asking.
     let script = vec![

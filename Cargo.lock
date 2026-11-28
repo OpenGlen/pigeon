@@ -6390,6 +6390,7 @@ dependencies = [
  "pigeon-config",
  "pigeon-core",
  "pigeon-daemon",
+ "pigeon-mcp",
  "pigeon-protocol",
  "pigeon-providers",
  "pulldown-cmark",

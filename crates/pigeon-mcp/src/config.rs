@@ -145,7 +145,11 @@ fn claude_servers(obj: Option<&Value>) -> Vec<(String, Transport)> {
     // Sorted, so the result doesn't depend on serde_json's map ordering.
     let mut v: Vec<(String, Transport)> = obj
         .and_then(Value::as_object)
-        .map(|o| o.iter().filter_map(|(k, v)| from_claude(v).map(|t| (k.clone(), t))).collect())
+        .map(|o| {
+            o.iter()
+                .filter_map(|(k, v)| from_claude(v).map(|t| (k.clone(), t)))
+                .collect()
+        })
         .unwrap_or_default();
     v.sort_by(|a, b| a.0.cmp(&b.0));
     v

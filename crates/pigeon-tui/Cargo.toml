@@ -12,6 +12,7 @@ pigeon-providers.workspace = true
 pigeon-config.workspace = true
 pigeon-protocol.workspace = true
 pigeon-client.workspace = true
+pigeon-mcp.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 futures.workspace = true

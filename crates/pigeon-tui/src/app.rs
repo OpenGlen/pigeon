@@ -277,6 +277,8 @@ pub struct App {
     pub question: Option<QuestionState>,
     /// Skills for this project (`/name` starts one).
     pub skills: Vec<pigeon_core::skills::SkillEntry>,
+    /// This agent's MCP servers (local mode).
+    pub mcp: Option<pigeon_mcp::McpHub>,
 }
 
 pub fn plan_text(todos: &[pigeon_core::Todo]) -> String {
@@ -461,6 +463,7 @@ impl App {
             todos,
             question: None,
             skills: Vec::new(),
+            mcp: None,
         };
         app.skills =
             pigeon_config::skills::discover(&app.dirs, &app.cwd, &app.runtime.cfg.skills.disabled);
@@ -580,7 +583,22 @@ impl App {
         self.busy = true;
         self.streaming = false;
         self.turn_started = Some(Instant::now());
+        let hub = self.mcp.clone();
         tokio::spawn(async move {
+            // MCP prompts (`/mcp__server__prompt …`) and `@server:uri` resources.
+            let prompt = match &hub {
+                Some(h) => {
+                    let p = match h.expand_prompt(&prompt).await {
+                        Some(Ok(text)) => text,
+                        Some(Err(e)) => {
+                            format!("{prompt}\n\n(The MCP prompt could not be loaded: {e:#})")
+                        }
+                        None => prompt,
+                    };
+                    h.expand_mentions(&p).await
+                }
+                None => prompt,
+            };
             let mut a = agent.lock().await;
             a.run(prompt, cancel).await;
         });
@@ -1904,6 +1922,17 @@ impl App {
                 .map(|f| (f.clone(), String::new()))
                 .collect();
             items.sort_by_key(|(f, _)| (!f.to_lowercase().contains(&q), f.len()));
+            if let Some(h) = &self.mcp {
+                items.extend(
+                    h.resources()
+                        .into_iter()
+                        .map(|(s, r)| (format!("{s}:{}", r.uri), r.name.clone()))
+                        .filter(|(m, n)| {
+                            fuzzy(&q, &m.to_lowercase()) || fuzzy(&q, &n.to_lowercase())
+                        })
+                        .take(6),
+                );
+            }
             if items.is_empty() {
                 self.popup = None;
             } else {
@@ -1926,6 +1955,14 @@ impl App {
                 .filter(|(c, _)| c.starts_with(tok.as_str()))
                 .map(|(c, d)| (c.to_string(), d.to_string()))
                 .collect();
+            if let Some(h) = &self.mcp {
+                items.extend(
+                    h.prompt_commands()
+                        .into_iter()
+                        .filter(|(c, _)| c.starts_with(tok.as_str()))
+                        .map(|(c, d)| (c, format!("MCP prompt · {d}"))),
+                );
+            }
             items.extend(
                 self.skills
                     .iter()
@@ -1957,6 +1994,25 @@ impl App {
         }
         // `/skill-name …` starts a skill: its instructions go with the message.
         let first = raw.split_whitespace().next().unwrap_or("").to_string();
+        // `/mcp__server__prompt …`: expanded when sent (here, or by pigeond when attached).
+        let is_prompt = first.starts_with("/mcp__")
+            && (self.remote.is_some()
+                || self
+                    .mcp
+                    .as_ref()
+                    .is_some_and(|h| h.prompt_commands().iter().any(|(c, _)| *c == first)));
+        if is_prompt {
+            let full = self.editor.take();
+            self.popup = None;
+            if self.busy {
+                self.queue.push_back(full.clone());
+                self.items.push(Item::User(full));
+                self.toast("Queued. It will be sent when the current request finishes.");
+            } else {
+                self.start(full.clone(), full);
+            }
+            return;
+        }
         if let Some(name) = first.strip_prefix('/')
             && !COMMANDS.iter().any(|(c, _)| *c == first)
             && self.skills.iter().any(|s| s.enabled && s.name == name)

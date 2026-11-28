@@ -16,8 +16,7 @@ use crate::args::Args;
 
 pub struct Built {
     pub agent: Agent,
-    /// The agent's MCP servers, if any are configured (shown by the TUI's /mcp).
-    #[allow(dead_code)]
+    /// The agent's MCP servers, if any are configured.
     pub mcp: Option<pigeon_mcp::McpHub>,
     pub events: mpsc::UnboundedReceiver<AgentEvent>,
     pub runtime: Arc<Runtime>,

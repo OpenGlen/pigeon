@@ -2,6 +2,7 @@
 //! resources and prompts to agents.
 
 pub mod config;
+pub mod extras;
 mod http;
 pub mod hub;
 

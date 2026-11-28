@@ -128,6 +128,7 @@ async fn attach(
             .as_ref()
             .is_some_and(|i| matches!(i.status, AgentStatus::Running | AgentStatus::Waiting)),
         todos: info.as_ref().map(|i| i.todos.clone()).unwrap_or_default(),
+        mcp: None,
     };
     pigeon_tui::run(init).await?;
     Ok(0)
@@ -174,6 +175,7 @@ async fn run_tui(
         remote: None,
         remote_busy: false,
         todos: Vec::new(),
+        mcp: built.mcp,
     };
     pigeon_tui::run(init).await?;
     Ok(0)

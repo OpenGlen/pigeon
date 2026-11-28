@@ -254,3 +254,45 @@ async fn deferred_tools_load_through_tool_search() {
     );
     hub.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resources_mentions_and_prompts() {
+    let t = tempfile::tempdir().unwrap();
+    let hub = McpHub::start(
+        vec![server("test", BIN, 120)],
+        opts(t.path(), ToolSearch::Never),
+    );
+    hub.ready().await;
+    assert_eq!(
+        hub.read_resource("test", "test://notes/readme")
+            .await
+            .unwrap(),
+        "The readme says hi."
+    );
+    assert!(hub.read_resource("test", "test://nope").await.is_err());
+    let msg = hub
+        .expand_mentions(
+            "Summarize @test:test://notes/readme, please. Also @other:x and @src/main.rs",
+        )
+        .await;
+    assert!(msg.ends_with("<resource server=\"test\" uri=\"test://notes/readme\">\nThe readme says hi.\n</resource>"), "{msg}");
+    assert_eq!(msg.matches("<resource").count(), 1);
+    let cmds = hub.prompt_commands();
+    assert_eq!(cmds[0].0, "/mcp__test__review");
+    assert!(cmds[0].1.contains("args: subject"));
+    let p = hub
+        .expand_prompt("/mcp__test__review the login form")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(p, "Please review the login form carefully.");
+    assert!(
+        hub.expand_prompt("/mcp__test__review")
+            .await
+            .unwrap()
+            .is_err(),
+        "required argument"
+    );
+    assert!(hub.expand_prompt("/help").await.is_none());
+    hub.shutdown().await;
+}

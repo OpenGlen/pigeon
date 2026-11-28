@@ -46,6 +46,8 @@ pub struct TuiInit {
     pub remote_busy: bool,
     /// Task list to start with (attach mode; local sessions load their own).
     pub todos: Vec<pigeon_core::Todo>,
+    /// The agent's MCP servers (local mode).
+    pub mcp: Option<pigeon_mcp::McpHub>,
 }
 
 fn restore(enhanced: bool) {
@@ -72,6 +74,7 @@ pub async fn run(init: TuiInit) -> Result<()> {
         init.read_only,
         init.needs_model,
     );
+    app.mcp = init.mcp;
     if !init.todos.is_empty() {
         app.todos = init.todos;
     }

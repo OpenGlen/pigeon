@@ -86,9 +86,15 @@ async fn dispatch(
             }
             methods::SESSIONS_LIST => {
                 let p: ProjectRef = params(req.params)?;
-                let project = p.project.unwrap_or_else(|| ".".into());
-                to(d.sessions(&project)
+                to(d.sessions(p.project.as_deref())
                     .map(|s| serde_json::to_value(s).unwrap()))?
+            }
+            methods::PROJECTS_LIST => serde_json::to_value(d.projects()).unwrap(),
+            methods::AGENTS_RESUME => {
+                let p: pigeon_protocol::ResumeAgent = params(req.params)?;
+                to(d.resume_agent(p)
+                    .await
+                    .map(|i| serde_json::to_value(i).unwrap()))?
             }
             methods::PROVIDERS_LIST => {
                 let p: ProjectRef = params(req.params)?;

@@ -16,6 +16,7 @@ use crate::ui::{self, Status};
 use crate::views::agent::AgentView;
 use crate::views::approvals::ApprovalsView;
 use crate::views::board::{BoardEvent, BoardView, project_name};
+use crate::views::history::{HistoryEvent, HistoryView, ReplayView};
 
 actions!(
     pigeon,
@@ -50,6 +51,7 @@ pub enum Route {
     Agents,
     Agent(String),
     Approvals,
+    Replay(String),
     Sessions,
     Projects,
     Skills,
@@ -62,7 +64,7 @@ impl Route {
         match self {
             Route::Agents | Route::Agent(_) => "Agents",
             Route::Approvals => "Approvals",
-            Route::Sessions => "Sessions",
+            Route::Sessions | Route::Replay(_) => "Sessions",
             Route::Projects => "Projects",
             Route::Skills => "Skills",
             Route::Mcp => "MCP servers",
@@ -78,6 +80,9 @@ pub struct Shell {
     agent: Option<Entity<AgentView>>,
     approvals: Entity<ApprovalsView>,
     approvals_focus: FocusHandle,
+    projects: Entity<HistoryView>,
+    sessions: Entity<HistoryView>,
+    replay: Option<Entity<ReplayView>>,
 }
 
 impl Shell {
@@ -85,6 +90,33 @@ impl Shell {
         let store = cx.new(Store::new);
         let board = cx.new(|cx| BoardView::new(store.clone(), window, cx));
         let approvals = cx.new(|cx| ApprovalsView::new(store.clone(), cx));
+        let projects = cx.new(|cx| HistoryView::new(store.clone(), false, cx));
+        let sessions = cx.new(|cx| HistoryView::new(store.clone(), true, cx));
+        for h in [&projects, &sessions] {
+            cx.subscribe_in(
+                h,
+                window,
+                |this, _, ev: &HistoryEvent, window, cx| match ev {
+                    HistoryEvent::NewAgentIn(path) => {
+                        let path = path.clone();
+                        this.board.update(cx, |b, cx| {
+                            b.set_project(&path, window, cx);
+                            b.open_form(window, cx);
+                        });
+                        this.route = Route::Agents;
+                        cx.notify();
+                    }
+                    HistoryEvent::Replay(path) => {
+                        let store = this.store.clone();
+                        let path = path.clone();
+                        this.replay = Some(cx.new(|_| ReplayView::new(store, path.clone())));
+                        this.route = Route::Replay(path);
+                        cx.notify();
+                    }
+                },
+            )
+            .detach();
+        }
         cx.subscribe_in(
             &board,
             window,
@@ -130,6 +162,9 @@ impl Shell {
             agent: None,
             approvals,
             approvals_focus: cx.focus_handle(),
+            projects,
+            sessions,
+            replay: None,
         }
     }
 
@@ -150,6 +185,11 @@ impl Shell {
         if route == Route::Approvals {
             window.focus(&self.approvals_focus, cx);
         }
+        match route {
+            Route::Projects => self.projects.update(cx, |h, cx| h.refresh(cx)),
+            Route::Sessions => self.sessions.update(cx, |h, cx| h.refresh(cx)),
+            _ => {}
+        }
         self.route = route;
         cx.notify();
     }
@@ -164,6 +204,7 @@ impl Shell {
         let t = tokens();
         let selected = match (&self.route, &route) {
             (Route::Agent(_), Route::Agents) => true,
+            (Route::Replay(_), Route::Sessions) => true,
             (a, b) => a == b,
         };
         let r = route.clone();
@@ -354,14 +395,6 @@ impl Shell {
     fn placeholder(&self) -> AnyElement {
         let t = tokens();
         let (title, body): (&'static str, &'static str) = match self.route {
-            Route::Sessions => (
-                "Sessions arrive in the next update",
-                "Past conversations, ready to resume or replay. Until then: `pigeon sessions` and `pigeon --resume`.",
-            ),
-            Route::Projects => (
-                "Projects arrive in the next update",
-                "Open a folder and see which projects have agents running. For now, pick the folder in the New agent form.",
-            ),
             Route::Skills => (
                 "Skills are coming",
                 "Reusable instructions agents load when a task matches. This screen arrives with skill support.",
@@ -408,6 +441,12 @@ impl Render for Shell {
             Route::Agent(_) => match &self.agent {
                 Some(a) => a.clone().into_any_element(),
                 None => self.board.clone().into_any_element(),
+            },
+            Route::Projects => self.projects.clone().into_any_element(),
+            Route::Sessions => self.sessions.clone().into_any_element(),
+            Route::Replay(_) => match &self.replay {
+                Some(r) => r.clone().into_any_element(),
+                None => self.sessions.clone().into_any_element(),
             },
             Route::Approvals => div()
                 .size_full()

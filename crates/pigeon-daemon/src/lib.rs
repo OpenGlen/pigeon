@@ -280,20 +280,101 @@ impl Daemon {
         )))
     }
 
-    pub fn sessions(&self, project: &str) -> Result<Vec<SessionSummary>> {
-        let p = Self::project_path(project)?;
-        Ok(session::list_sessions(&self.0.opts.dirs.sessions_for(&p))
-            .into_iter()
-            .map(|s| SessionSummary {
-                id: s.id,
-                path: s.path.display().to_string(),
-                title: s.title,
-                turns: s.turns,
-                model: s.model,
-                modified: chrono::DateTime::<chrono::Local>::from(s.modified)
-                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
-            })
-            .collect())
+    fn summarize(s: session::SessionInfo) -> SessionSummary {
+        SessionSummary {
+            id: s.id,
+            project: s.cwd,
+            path: s.path.display().to_string(),
+            title: s.title,
+            turns: s.turns,
+            model: s.model,
+            modified: chrono::DateTime::<chrono::Local>::from(s.modified)
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
+        }
+    }
+
+    /// Sessions for one project, or the newest across all projects.
+    pub fn sessions(&self, project: Option<&str>) -> Result<Vec<SessionSummary>> {
+        if let Some(project) = project {
+            let p = Self::project_path(project)?;
+            return Ok(session::list_sessions(&self.0.opts.dirs.sessions_for(&p))
+                .into_iter()
+                .map(Self::summarize)
+                .collect());
+        }
+        let mut all = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(self.0.opts.dirs.data.join("sessions")) {
+            for d in rd.flatten() {
+                all.extend(session::list_sessions(&d.path()));
+            }
+        }
+        all.sort_by_key(|s| std::cmp::Reverse(s.modified));
+        Ok(all.into_iter().take(300).map(Self::summarize).collect())
+    }
+
+    /// Projects known from saved sessions and live agents.
+    pub fn projects(&self) -> Vec<pigeon_protocol::ProjectSummary> {
+        use std::collections::BTreeMap as Map;
+        let mut map: Map<String, pigeon_protocol::ProjectSummary> = Map::new();
+        let entry = |path: &str| -> pigeon_protocol::ProjectSummary {
+            let p = Path::new(path);
+            let branch = std::fs::read_to_string(p.join(".git/HEAD"))
+                .ok()
+                .and_then(|h| h.trim().strip_prefix("ref: refs/heads/").map(String::from));
+            let instruction_files = ["PIGEON.md", "AGENTS.md", "CLAUDE.md"]
+                .iter()
+                .filter(|f| p.join(f).is_file())
+                .map(|f| f.to_string())
+                .collect();
+            pigeon_protocol::ProjectSummary {
+                path: path.to_string(),
+                name: p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.to_string()),
+                sessions: 0,
+                last_active: None,
+                agents: 0,
+                running: 0,
+                waiting: 0,
+                branch,
+                instruction_files,
+            }
+        };
+        if let Ok(rd) = std::fs::read_dir(self.0.opts.dirs.data.join("sessions")) {
+            for d in rd.flatten() {
+                let list = session::list_sessions(&d.path());
+                let Some(first) = list.first() else { continue };
+                if first.cwd.is_empty() || !Path::new(&first.cwd).is_dir() {
+                    continue;
+                }
+                let e = map
+                    .entry(first.cwd.clone())
+                    .or_insert_with(|| entry(&first.cwd));
+                e.sessions += list.len();
+                let newest = chrono::DateTime::<chrono::Local>::from(first.modified)
+                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+                if e.last_active.as_ref().is_none_or(|l| *l < newest) {
+                    e.last_active = Some(newest);
+                }
+            }
+        }
+        for a in self.0.agents.lock().unwrap().values() {
+            let e = map
+                .entry(a.info.project.clone())
+                .or_insert_with(|| entry(&a.info.project));
+            e.agents += 1;
+            match a.info.status {
+                AgentStatus::Running => e.running += 1,
+                AgentStatus::Waiting => e.waiting += 1,
+                _ => {}
+            }
+        }
+        let mut v: Vec<_> = map.into_values().collect();
+        v.sort_by(|a, b| {
+            (b.running + b.waiting, &b.last_active).cmp(&(a.running + a.waiting, &a.last_active))
+        });
+        v
     }
 
     pub async fn providers(&self, project: Option<&str>) -> Result<Vec<ProviderSummary>> {
@@ -407,6 +488,64 @@ impl Daemon {
     // ------------------------------------------------------------ agents
 
     pub async fn create_agent(&self, req: pigeon_protocol::CreateAgent) -> Result<AgentInfo> {
+        self.spawn_agent(req, None).await
+    }
+
+    /// Continue a saved session as a live agent.
+    pub async fn resume_agent(&self, req: pigeon_protocol::ResumeAgent) -> Result<AgentInfo> {
+        let path = PathBuf::from(&req.session_path);
+        if !path.is_file() {
+            bail!("no session file at {}", path.display());
+        }
+        if self
+            .0
+            .agents
+            .lock()
+            .unwrap()
+            .values()
+            .any(|a| a.session_path == path)
+        {
+            bail!("that session is already open as an agent");
+        }
+        let records = session::read_records(&path)?;
+        let (cwd, title) = {
+            let mut cwd = None;
+            let mut title = None;
+            for r in &records {
+                match r {
+                    session::Record::Meta { cwd: c, .. } => cwd = Some(c.clone()),
+                    session::Record::Message { message }
+                        if title.is_none() && message.role == pigeon_core::Role::User =>
+                    {
+                        let t = message.text();
+                        if !t.trim().is_empty() {
+                            title = Some(title_from(&t));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            (
+                cwd.ok_or_else(|| anyhow!("the session has no project folder recorded"))?,
+                title,
+            )
+        };
+        let (_, session_model) = session::load_messages(&path)?;
+        let create = pigeon_protocol::CreateAgent {
+            project: cwd,
+            prompt: req.prompt,
+            model: req.model.or(session_model.filter(|m| m != "none")),
+            mode: None,
+            title,
+        };
+        self.spawn_agent(create, Some(path)).await
+    }
+
+    async fn spawn_agent(
+        &self,
+        req: pigeon_protocol::CreateAgent,
+        resume: Option<PathBuf>,
+    ) -> Result<AgentInfo> {
         let project = Self::project_path(&req.project)?;
         let runtime = self.runtime_for(&project)?;
         let cfg = runtime.cfg.clone();
@@ -471,8 +610,15 @@ impl Daemon {
             config,
             tx,
         );
-        let writer =
-            SessionWriter::create(&self.0.opts.dirs.sessions_for(&project), &project, &label)?;
+        let writer = match &resume {
+            Some(path) => {
+                agent.messages = session::load_messages(path)?.0;
+                SessionWriter::open(path)?
+            }
+            None => {
+                SessionWriter::create(&self.0.opts.dirs.sessions_for(&project), &project, &label)?
+            }
+        };
         let session_id = writer.id.clone();
         let session_path = writer.path.clone();
         agent.set_session(writer);

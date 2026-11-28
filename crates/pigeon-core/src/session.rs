@@ -161,6 +161,8 @@ pub struct SessionInfo {
     pub title: String,
     pub turns: usize,
     pub model: String,
+    /// Project folder the session ran in.
+    pub cwd: String,
 }
 
 /// Sessions in `dir`, newest first.
@@ -180,11 +182,16 @@ pub fn list_sessions(dir: &Path) -> Vec<SessionInfo> {
         let mut title = String::new();
         let mut turns = 0;
         let mut model = String::new();
+        let mut cwd = String::new();
         for r in &records {
             match r {
-                Record::Meta { model: m, .. } | Record::ModelChange { model: m } => {
-                    model = m.clone()
+                Record::Meta {
+                    model: m, cwd: c, ..
+                } => {
+                    model = m.clone();
+                    cwd = c.clone();
                 }
+                Record::ModelChange { model: m } => model = m.clone(),
                 Record::Message { message } if message.role == Role::User => {
                     let t = message.text();
                     if !t.is_empty() {
@@ -211,6 +218,7 @@ pub fn list_sessions(dir: &Path) -> Vec<SessionInfo> {
             title,
             turns,
             model,
+            cwd,
         });
     }
     out.sort_by_key(|s| std::cmp::Reverse(s.modified));
@@ -342,6 +350,7 @@ mod tests {
         let list = list_sessions(dir.path());
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].title, "hello");
+        assert_eq!(list[0].cwd, dir.path().display().to_string());
         assert!(timeline(&w.path).unwrap().contains("turn 1"));
     }
 }

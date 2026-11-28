@@ -384,3 +384,77 @@ async fn closing_a_subscribed_client_is_noticed() {
     assert_eq!(clients, 1, "the closed subscriber is still counted");
     env.daemon.0.shutdown.cancel();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn projects_sessions_and_resume() {
+    let env = start().await;
+    let client = Client::connect(&env.endpoint).await.unwrap();
+    let mut events = client.subscribe(Subscribe::default()).await.unwrap();
+    let project = env.project.canonicalize().unwrap().display().to_string();
+    let a: AgentInfo = client
+        .call(
+            methods::AGENTS_CREATE,
+            CreateAgent {
+                project: project.clone(),
+                prompt: Some("read the seed".into()),
+                model: Some("mock:reader".into()),
+                mode: None,
+                title: None,
+            },
+        )
+        .await
+        .unwrap();
+    next_matching(&mut events, |e| is_status(e, &a.id, AgentStatus::Done)).await;
+    let _: Value = client
+        .call(methods::AGENTS_ARCHIVE, json!({"agent_id": a.id}))
+        .await
+        .unwrap();
+
+    let projects: Vec<pigeon_protocol::ProjectSummary> = client
+        .call(methods::PROJECTS_LIST, json!({}))
+        .await
+        .unwrap();
+    let p = projects
+        .iter()
+        .find(|p| p.path == project)
+        .unwrap_or_else(|| panic!("project {project} not in {projects:#?}"));
+    assert_eq!((p.sessions, p.agents), (1, 0));
+    let sessions: Vec<pigeon_protocol::SessionSummary> = client
+        .call(methods::SESSIONS_LIST, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].project, project);
+    assert_eq!(sessions[0].title, "read the seed");
+
+    let resumed: AgentInfo = client
+        .call(
+            methods::AGENTS_RESUME,
+            json!({"session_path": sessions[0].path, "prompt": "once more"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resumed.title, "read the seed");
+    assert_eq!(resumed.model, "mock:reader");
+    next_matching(&mut events, |e| {
+        is_status(e, &resumed.id, AgentStatus::Done)
+    })
+    .await;
+    let h: pigeon_protocol::History = client
+        .call(methods::AGENTS_HISTORY, json!({"agent_id": resumed.id}))
+        .await
+        .unwrap();
+    // old conversation (4 messages) + new request (user, tool call, tool result, answer)
+    assert!(h.messages.len() >= 8, "{}", h.messages.len());
+    assert!(
+        client
+            .call::<_, Value>(
+                methods::AGENTS_RESUME,
+                json!({"session_path": sessions[0].path})
+            )
+            .await
+            .is_err(),
+        "can't open the same session twice"
+    );
+    env.daemon.0.shutdown.cancel();
+}

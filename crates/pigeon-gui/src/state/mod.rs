@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use gpui_kit::{Context, EventEmitter};
 use pigeon_protocol::{
-    AgentInfo, Answer, ApprovalInfo, CreateAgent, EventEnvelope, History, LedgerSummary, kinds,
-    methods,
+    AgentInfo, Answer, ApprovalInfo, CreateAgent, EventEnvelope, History, LedgerSummary,
+    ProjectSummary, SessionSummary, kinds, methods,
 };
 use serde_json::{Value, json};
 
@@ -39,6 +39,8 @@ pub struct Store {
     pub approvals: Vec<ApprovalInfo>,
     pub timelines: HashMap<String, Timeline>,
     pub summary: LedgerSummary,
+    pub projects: Vec<ProjectSummary>,
+    pub sessions: Vec<SessionSummary>,
     pub toast: Option<(String, Instant)>,
     last_seq: Option<u64>,
 }
@@ -55,6 +57,8 @@ impl Store {
             approvals: Vec::new(),
             timelines: HashMap::new(),
             summary: LedgerSummary::default(),
+            projects: Vec::new(),
+            sessions: Vec::new(),
             toast: None,
             last_seq: None,
         };
@@ -79,7 +83,10 @@ impl Store {
                             s.last_seq
                         });
                         let Ok(after) = after else { return };
-                        let _ = this.update(cx, |s, cx| s.refresh(cx));
+                        let _ = this.update(cx, |s, cx| {
+                            s.refresh(cx);
+                            s.refresh_history(cx);
+                        });
                         match b.subscribe(after).await {
                             Ok(mut rx) => {
                                 while let Some(e) = rx.next().await {
@@ -163,6 +170,47 @@ impl Store {
             },
         );
         self.refresh_summary(cx);
+    }
+
+    /// Projects and recent sessions (for the Projects and Sessions screens).
+    pub fn refresh_history(&mut self, cx: &mut Context<Self>) {
+        if self.backend.is_none() {
+            return; // loaded on connect
+        }
+        self.call(
+            methods::PROJECTS_LIST,
+            json!({}),
+            cx,
+            |s, v: Vec<ProjectSummary>, cx| {
+                s.projects = v;
+                cx.notify();
+            },
+        );
+        self.call(
+            methods::SESSIONS_LIST,
+            json!({}),
+            cx,
+            |s, v: Vec<SessionSummary>, cx| {
+                s.sessions = v;
+                cx.notify();
+            },
+        );
+    }
+
+    /// Continue a saved session as a live agent; opens it when ready.
+    pub fn resume(&mut self, session_path: &str, cx: &mut Context<Self>) {
+        self.call(
+            methods::AGENTS_RESUME,
+            json!({"session_path": session_path}),
+            cx,
+            |s, info: AgentInfo, cx| {
+                if !s.agents.iter().any(|a| a.id == info.id) {
+                    s.agents.push(info.clone());
+                }
+                cx.emit(StoreEvent::Created(info.id));
+                cx.notify();
+            },
+        );
     }
 
     pub fn refresh_summary(&mut self, cx: &mut Context<Self>) {

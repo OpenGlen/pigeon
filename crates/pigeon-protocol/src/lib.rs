@@ -34,6 +34,8 @@ pub mod methods {
     pub const RULES_ADD: &str = "rules.add";
     pub const RULES_REMOVE: &str = "rules.remove";
     pub const LEDGER_SUMMARY: &str = "ledger.summary";
+    pub const PROJECTS_LIST: &str = "projects.list";
+    pub const AGENTS_RESUME: &str = "agents.resume";
 }
 
 /// Event kinds carried in [`EventEnvelope::kind`].
@@ -348,11 +350,39 @@ pub struct RuleInfo {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionSummary {
     pub id: String,
+    /// Project folder the session ran in.
+    #[serde(default)]
+    pub project: String,
     pub path: String,
     pub title: String,
     pub turns: usize,
     pub model: String,
     pub modified: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProjectSummary {
+    pub path: String,
+    pub name: String,
+    pub sessions: usize,
+    /// Newest session time (RFC 3339), if any.
+    pub last_active: Option<String>,
+    pub agents: usize,
+    pub running: usize,
+    pub waiting: usize,
+    pub branch: Option<String>,
+    /// PIGEON.md / AGENTS.md / CLAUDE.md found in the folder.
+    pub instruction_files: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ResumeAgent {
+    /// Path of the session file to continue.
+    pub session_path: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub prompt: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

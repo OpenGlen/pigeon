@@ -163,7 +163,7 @@ Each phase ends with a commit and something you can run.
 | **G0 Foundations** ✓ | Confirm a working `gpui` + `gpui-component` version pair; hello-world window on Linux (COSMIC Wayland and X11), macOS and Windows CI; `pigeon-gui` crate with theme tokens and the `ui/` wrappers | Window opens with the mockup titlebar, sidebar and status bar on Linux; CI builds all three platforms |
 | **G1 Service** ✓ | `pigeon-protocol`, `pigeon-daemon` (`pigeond`), `pigeon-client`; core changes from section 6; FileGuard; `pigeon daemon status/stop` | Two agents run at once through `pigeond` from a test client; approvals answered over the socket; stale-write check covered by tests |
 | **G2 Agents board + workspace** ✓ (not yet checked by eye) | Board with live cards and approvals rail; agent workspace with timeline, inline approvals, composer, viewer tabs | You start two agents from the GUI, approve their edits, and watch both stream |
-| **G3 Approvals, projects, sessions** | Approvals inbox; projects and recent sessions; resume and read-only replay | Approvals from several agents are cleared from the inbox with the keyboard |
+| **G3 Approvals, projects, sessions** ✓ (not yet checked by eye) | Approvals inbox; projects and recent sessions; resume and read-only replay | Approvals from several agents are cleared from the inbox with the keyboard |
 | **G4 Settings, palette, model picker** | Providers and keys (with connection test), models, permissions (rules, usage counts, "asked often"), keyboard, logs; Ctrl K and Ctrl M | Settings changes are saved to config/keychain and take effect without restarting |
 | **G5 TUI client mode** | `pigeon --attach` connects the TUI to `pigeond` and shows or controls the same agents | The same agent is visible and answerable from both the GUI and the TUI |
 | **G6 Polish and packaging** | Light theme and the TUI themes; notifications; accessibility check (keyboard-only, screen reader labels); packages: `.deb` + AppImage (Linux), `.dmg` (macOS), `.msi` (Windows) | Installable builds for all three platforms, built by CI |
@@ -211,3 +211,9 @@ Each phase ends with a commit and something you can run.
 - Tests: timeline reducer unit tests; live smoke test with two DashScope agents while the app was open (no errors).
 - Fixed while testing: the service never noticed a subscribed client closing (subscription kept the writer alive, so idle exit never happened after using the app), and dropping a client didn't close its socket. Both covered by a regression test; idle exit verified live.
 - Not yet verified by eye: the new screens' layout. Screenshots need someone at the desktop (COSMIC asks for confirmation).
+
+## 14. G3 results (2026-11-28)
+
+- Service: `projects.list` (projects found from saved sessions plus live agents, with branch, instruction files, session count, last activity), `sessions.list` across all projects, `agents.resume` (a saved session becomes a live agent again with its history; the same session can't be opened twice).
+- Desktop: Projects screen (project cards, "New agent here", "Open folder" with the system folder picker), Sessions screen (all sessions with Resume and Replay), read-only Replay view with "Resume as agent".
+- Found while testing: sessions didn't record their project folder in listings (an edit hadn't applied); fixed and covered by tests.

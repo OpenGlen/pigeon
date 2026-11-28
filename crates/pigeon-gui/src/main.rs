@@ -6,7 +6,8 @@ mod views;
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::{
-    App, AppContext, Bounds, KeyBinding, WindowBounds, WindowOptions, actions, px, size,
+    App, AppContext, Bounds, KeyBinding, WindowBounds, WindowDecorations, WindowOptions, actions,
+    px, size,
 };
 
 actions!(pigeon, [Quit]);
@@ -24,6 +25,9 @@ fn main() {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(900.), px(560.))),
             app_id: Some("dev.pigeon.desktop".into()),
+            // Draw our own title bar (with the window buttons) instead of the
+            // desktop adding its own above it. Matters on Wayland desktops such as COSMIC.
+            window_decorations: Some(WindowDecorations::Client),
             ..TitleBar::window_options()
         };
         gpui_kit::open_window(options, cx, |_, cx| cx.new(views::shell::Shell::new))

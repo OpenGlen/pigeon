@@ -1,9 +1,29 @@
-//! Pigeon's terminal UI (work in progress).
+//! Pigeon's terminal UI: chat and prompt editor on the left, a viewer on the right.
 
+mod app;
+mod editor;
+mod render;
+pub mod theme;
+mod ui;
+
+use std::io::stdout;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
+use anyhow::Result;
+use crossterm::event::{
+    DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyEventKind,
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
+use crossterm::execute;
+use crossterm::terminal::{
+    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+};
+use futures::StreamExt;
 use pigeon_core::{Agent, AgentEvent};
+use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
 use tokio::sync::mpsc;
 
 pub struct TuiInit {
@@ -18,6 +38,92 @@ pub struct TuiInit {
     pub dirs: pigeon_config::Dirs,
 }
 
-pub async fn run(_init: TuiInit) -> anyhow::Result<()> {
-    anyhow::bail!("the TUI is not built yet; use -p")
+fn restore(enhanced: bool) {
+    let _ = disable_raw_mode();
+    if enhanced {
+        let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
+    }
+    let _ = execute!(
+        stdout(),
+        DisableBracketedPaste,
+        LeaveAlternateScreen,
+        crossterm::cursor::Show
+    );
+}
+
+pub async fn run(init: TuiInit) -> Result<()> {
+    render::preload();
+    let mut app = app::App::new(
+        init.agent,
+        init.runtime,
+        init.dirs,
+        init.cwd,
+        init.read_only,
+        init.needs_model,
+    );
+    if init.open_resume_picker {
+        app.run_command("/resume");
+    }
+    let mut events = init.events;
+
+    enable_raw_mode()?;
+    execute!(stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
+    // Lets terminals that support it report Shift+Enter distinctly.
+    let enhanced = matches!(
+        crossterm::terminal::supports_keyboard_enhancement(),
+        Ok(true)
+    );
+    if enhanced {
+        let _ = execute!(
+            stdout(),
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        );
+    }
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        restore(enhanced);
+        prev_hook(info);
+    }));
+
+    let mut terminal = Terminal::new(CrosstermBackend::new(stdout()))?;
+    terminal.clear()?;
+    let mut reader = EventStream::new();
+    let mut tick = tokio::time::interval(Duration::from_millis(100));
+    let result: Result<()> = async {
+        loop {
+            terminal.draw(|f| ui::draw(f, &mut app))?;
+            tokio::select! {
+                ev = reader.next() => match ev {
+                    Some(Ok(Event::Key(k))) if k.kind != KeyEventKind::Release => app.on_key(k),
+                    Some(Ok(Event::Paste(s))) => app.on_paste(s),
+                    Some(Ok(_)) => {}
+                    Some(Err(e)) => return Err(e.into()),
+                    None => break,
+                },
+                Some(ev) = events.recv() => {
+                    app.on_agent_event(ev);
+                    while let Ok(ev) = events.try_recv() {
+                        app.on_agent_event(ev);
+                    }
+                }
+                _ = tick.tick() => app.tick(),
+            }
+            if app.should_quit {
+                break;
+            }
+        }
+        Ok(())
+    }
+    .await;
+    app.interrupt();
+    app.editor.save_draft();
+    restore(enhanced);
+    let _ = std::panic::take_hook();
+    if let Some(id) = Some(app.session_id.clone()).filter(|s| !s.is_empty()) {
+        println!(
+            "Session saved. Resume with: pigeon --resume {}",
+            &id[..13.min(id.len())]
+        );
+    }
+    result
 }

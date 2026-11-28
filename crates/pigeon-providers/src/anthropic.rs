@@ -6,7 +6,9 @@ use std::sync::Arc;
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use futures::StreamExt;
-use pigeon_core::{Block, Event, EventStream, Message, Provider, ProviderRequest, Role, StopReason, Usage};
+use pigeon_core::{
+    Block, Event, EventStream, Message, Provider, ProviderRequest, Role, StopReason, Usage,
+};
 use serde_json::{Value, json};
 
 use crate::ProviderSpec;
@@ -14,7 +16,13 @@ use crate::http::{Capture, send_with_retry, sse_stream};
 
 const API_VERSION: &str = "2026-10-21";
 /// Models that accept the server-side refusal fallback.
-const FALLBACK_MODELS: &[&str] = &["claude-opus-5-5", "claude-opus-5", "claude-fable-5-2", "claude-fable-5-1", "claude-sonnet-5-5"];
+const FALLBACK_MODELS: &[&str] = &[
+    "claude-opus-5-5",
+    "claude-opus-5",
+    "claude-fable-5-2",
+    "claude-fable-5-1",
+    "claude-sonnet-5-5",
+];
 
 pub struct Anthropic {
     spec: ProviderSpec,
@@ -24,7 +32,11 @@ pub struct Anthropic {
 
 impl Anthropic {
     pub fn new(spec: ProviderSpec, http: reqwest::Client, capture: Option<Arc<Capture>>) -> Self {
-        Self { spec, http, capture }
+        Self {
+            spec,
+            http,
+            capture,
+        }
     }
 
     fn official(&self) -> bool {
@@ -36,7 +48,8 @@ impl Anthropic {
             .tools
             .iter()
             .map(|t| {
-                let mut v = json!({"name": t.name, "description": t.description, "input_schema": t.schema});
+                let mut v =
+                    json!({"name": t.name, "description": t.description, "input_schema": t.schema});
                 if self.official() {
                     // Stream large tool inputs as they are generated; the agent validates the JSON.
                     v["eager_input_streaming"] = json!(true);
@@ -79,16 +92,20 @@ pub fn to_messages(msgs: &[Message]) -> Vec<Value> {
             let content: Vec<Value> = m
                 .content
                 .iter()
-                .filter_map(|b| match b {
-                    Block::Text { text } => Some(json!({"type": "text", "text": text})),
-                    Block::ToolCall { id, name, input, .. } => {
-                        Some(json!({"type": "tool_use", "id": id, "name": name, "input": input}))
-                    }
-                    Block::ToolResult { id, output, is_error } => Some(json!({
+                .map(|b| match b {
+                    Block::Text { text } => json!({"type": "text", "text": text}),
+                    Block::ToolCall {
+                        id, name, input, ..
+                    } => json!({"type": "tool_use", "id": id, "name": name, "input": input}),
+                    Block::ToolResult {
+                        id,
+                        output,
+                        is_error,
+                    } => json!({
                         "type": "tool_result", "tool_use_id": id,
                         "content": if output.is_empty() { "(empty)" } else { output.as_str() },
-                        "is_error": is_error})),
-                    Block::Opaque { data, .. } => Some(data.clone()),
+                        "is_error": is_error}),
+                    Block::Opaque { data, .. } => data.clone(),
                 })
                 .collect();
             json!({"role": role, "content": content})
@@ -105,7 +122,10 @@ impl Provider for Anthropic {
     async fn stream(&self, req: ProviderRequest) -> Result<EventStream> {
         let body = self.body(&req);
         let url = format!("{}/v1/messages", self.spec.base_url.trim_end_matches('/'));
-        let cap = self.capture.as_ref().map(|c| (c.clone(), c.request(&url, &body)));
+        let cap = self
+            .capture
+            .as_ref()
+            .map(|c| (c.clone(), c.request(&url, &body)));
         let key = self.spec.api_key.clone().unwrap_or_default();
         let use_fallback = body.get("fallbacks").is_some();
         let resp = send_with_retry(
@@ -167,16 +187,22 @@ impl State {
             Ok(v) => v,
             Err(_) => return vec![],
         };
-        let kind = if event.is_empty() || event == "message" { v["type"].as_str().unwrap_or("") } else { event };
+        let kind = if event.is_empty() || event == "message" {
+            v["type"].as_str().unwrap_or("")
+        } else {
+            event
+        };
         match kind {
             "message_start" => {
                 let u = &v["message"]["usage"];
-                vec![Ok(Event::Usage { usage: Usage {
-                    input: u["input_tokens"].as_u64().unwrap_or(0),
-                    output: u["output_tokens"].as_u64().unwrap_or(0),
-                    cache_read: u["cache_read_input_tokens"].as_u64().unwrap_or(0),
-                    cache_write: u["cache_creation_input_tokens"].as_u64().unwrap_or(0),
-                } })]
+                vec![Ok(Event::Usage {
+                    usage: Usage {
+                        input: u["input_tokens"].as_u64().unwrap_or(0),
+                        output: u["output_tokens"].as_u64().unwrap_or(0),
+                        cache_read: u["cache_read_input_tokens"].as_u64().unwrap_or(0),
+                        cache_write: u["cache_creation_input_tokens"].as_u64().unwrap_or(0),
+                    },
+                })]
             }
             "content_block_start" => {
                 let idx = v["index"].as_u64().unwrap_or(0) as usize;
@@ -184,7 +210,11 @@ impl State {
                 match b["type"].as_str().unwrap_or("") {
                     "text" => {
                         let t = b["text"].as_str().unwrap_or("");
-                        if t.is_empty() { vec![] } else { vec![Ok(Event::TextDelta { text: t.into() })] }
+                        if t.is_empty() {
+                            vec![]
+                        } else {
+                            vec![Ok(Event::TextDelta { text: t.into() })]
+                        }
                     }
                     "tool_use" => {
                         self.tools.insert(idx, ());
@@ -206,7 +236,9 @@ impl State {
                 let idx = v["index"].as_u64().unwrap_or(0) as usize;
                 let d = &v["delta"];
                 match d["type"].as_str().unwrap_or("") {
-                    "text_delta" => vec![Ok(Event::TextDelta { text: d["text"].as_str().unwrap_or("").into() })],
+                    "text_delta" => vec![Ok(Event::TextDelta {
+                        text: d["text"].as_str().unwrap_or("").into(),
+                    })],
                     "input_json_delta" => vec![Ok(Event::ToolCallArgsDelta {
                         index: idx,
                         json: d["partial_json"].as_str().unwrap_or("").into(),
@@ -241,10 +273,17 @@ impl State {
             "message_delta" => {
                 let mut out = Vec::new();
                 if let Some(u) = v.get("usage") {
-                    out.push(Ok(Event::Usage { usage: Usage { output: u["output_tokens"].as_u64().unwrap_or(0), ..Default::default() } }));
+                    out.push(Ok(Event::Usage {
+                        usage: Usage {
+                            output: u["output_tokens"].as_u64().unwrap_or(0),
+                            ..Default::default()
+                        },
+                    }));
                 }
                 if let Some(r) = v["delta"]["stop_reason"].as_str() {
-                    out.push(Ok(Event::Stop { reason: stop_reason(r) }));
+                    out.push(Ok(Event::Stop {
+                        reason: stop_reason(r),
+                    }));
                 }
                 out
             }
@@ -300,7 +339,11 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
             model: "claude-opus-5-5".into(),
             system: "sys".into(),
             messages: vec![Message::user_text("hi")],
-            tools: vec![ToolSpec { name: "read_file".into(), description: "d".into(), schema: json!({"type":"object"}) }],
+            tools: vec![ToolSpec {
+                name: "read_file".into(),
+                description: "d".into(),
+                schema: json!({"type":"object"}),
+            }],
             max_tokens: 1000,
             effort: Some(pigeon_core::Effort::High),
         }
@@ -309,20 +352,38 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
     #[tokio::test]
     async fn streams_thinking_text_and_tool_call() {
         let server = MockServer::start().await;
-        Mock::given(method("POST")).and(path("/v1/messages")).and(header("x-api-key", "k")).and(header("anthropic-version", API_VERSION))
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .and(header("x-api-key", "k"))
+            .and(header("anthropic-version", API_VERSION))
             .respond_with(ResponseTemplate::new(200).set_body_raw(SSE, "text/event-stream"))
-            .mount(&server).await;
+            .mount(&server)
+            .await;
         let mut spec = ProviderSpec::from_preset(preset("anthropic").unwrap(), Some("k".into()));
         spec.base_url = server.uri();
         let dir = tempfile::tempdir().unwrap();
         let cap = Arc::new(Capture::new(dir.path().into()).unwrap());
         let p = Anthropic::new(spec, crate::http_client(), Some(cap));
-        let events: Vec<Event> = p.stream(req()).await.unwrap().map(|e| e.unwrap()).collect().await;
-        assert!(matches!(&events[0], Event::Usage { usage } if usage.input == 12 && usage.cache_read == 3));
-        assert!(matches!(&events[1], Event::Opaque { data } if data["type"] == "thinking" && data["signature"] == "sig"));
+        let events: Vec<Event> = p
+            .stream(req())
+            .await
+            .unwrap()
+            .map(|e| e.unwrap())
+            .collect()
+            .await;
+        assert!(
+            matches!(&events[0], Event::Usage { usage } if usage.input == 12 && usage.cache_read == 3)
+        );
+        assert!(
+            matches!(&events[1], Event::Opaque { data } if data["type"] == "thinking" && data["signature"] == "sig")
+        );
         assert!(matches!(&events[2], Event::TextDelta { text } if text == "Reading it."));
-        assert!(matches!(&events[3], Event::ToolCallStart { id, name, .. } if id == "toolu_1" && name == "read_file"));
-        assert!(events.contains(&Event::Stop { reason: StopReason::ToolUse }));
+        assert!(
+            matches!(&events[3], Event::ToolCallStart { id, name, .. } if id == "toolu_1" && name == "read_file")
+        );
+        assert!(events.contains(&Event::Stop {
+            reason: StopReason::ToolUse
+        }));
         // capture wrote the request without the key
         let reqf = std::fs::read_to_string(dir.path().join("turn-001.request.json")).unwrap();
         assert!(reqf.contains("claude-opus-5-5") && !reqf.contains("\"k\""));
@@ -331,15 +392,27 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
 
     #[test]
     fn body_shape() {
-        let p = Anthropic::new(ProviderSpec::from_preset(preset("anthropic").unwrap(), None), crate::http_client(), None);
+        let p = Anthropic::new(
+            ProviderSpec::from_preset(preset("anthropic").unwrap(), None),
+            crate::http_client(),
+            None,
+        );
         let b = p.body(&req());
         assert_eq!(b["output_config"]["effort"], "high");
         assert_eq!(b["fallbacks"], "default");
         assert_eq!(b["tools"][0]["input_schema"]["type"], "object");
         assert_eq!(b["tools"][0]["cache_control"]["type"], "ephemeral");
         let m = to_messages(&[Message::assistant(vec![
-            Block::Opaque { provider: "anthropic".into(), data: json!({"type":"thinking","thinking":"","signature":"s"}) },
-            Block::ToolCall { id: "t".into(), name: "x".into(), input: json!({}), extra: None },
+            Block::Opaque {
+                provider: "anthropic".into(),
+                data: json!({"type":"thinking","thinking":"","signature":"s"}),
+            },
+            Block::ToolCall {
+                id: "t".into(),
+                name: "x".into(),
+                input: json!({}),
+                extra: None,
+            },
         ])]);
         assert_eq!(m[0]["content"][0]["type"], "thinking");
         assert_eq!(m[0]["content"][1]["type"], "tool_use");

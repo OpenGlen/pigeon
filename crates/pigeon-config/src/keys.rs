@@ -31,15 +31,17 @@ pub fn env_vars(provider: &str, custom: Option<&str>) -> Vec<String> {
 
 /// Does this provider need a key at all?
 pub fn needs_key(provider: &str) -> bool {
-    presets::preset(provider).map(|p| !p.key_env.is_empty()).unwrap_or(true)
+    presets::preset(provider)
+        .map(|p| !p.key_env.is_empty())
+        .unwrap_or(true)
 }
 
 pub fn find(provider: &str, custom_env: Option<&str>) -> Option<(String, KeySource)> {
     for var in env_vars(provider, custom_env) {
-        if let Ok(k) = std::env::var(&var) {
-            if !k.trim().is_empty() {
-                return Some((k.trim().to_string(), KeySource::Env(var)));
-            }
+        if let Ok(k) = std::env::var(&var)
+            && !k.trim().is_empty()
+        {
+            return Some((k.trim().to_string(), KeySource::Env(var)));
         }
     }
     if std::env::var_os("PIGEON_NO_KEYCHAIN").is_some() {

@@ -33,7 +33,11 @@ impl Default for HostExecutor {
 impl HostExecutor {
     pub fn new() -> Self {
         let shell = if cfg!(windows) {
-            let exe = if which("pwsh").is_some() { "pwsh" } else { "powershell" };
+            let exe = if which("pwsh").is_some() {
+                "pwsh"
+            } else {
+                "powershell"
+            };
             ShellKind::PowerShell(exe.into())
         } else if let Some(b) = which("bash") {
             ShellKind::Bash(b)
@@ -65,7 +69,8 @@ impl HostExecutor {
             }
             ShellKind::PowerShell(exe) => {
                 let mut c = Command::new(exe);
-                c.args(["-NoProfile", "-NonInteractive", "-Command"]).arg(wrap_powershell(script));
+                c.args(["-NoProfile", "-NonInteractive", "-Command"])
+                    .arg(wrap_powershell(script));
                 c
             }
         }
@@ -73,7 +78,9 @@ impl HostExecutor {
 }
 
 fn wrap_posix(script: &str) -> String {
-    format!("trap '__pigeon_ec=$?; printf \"\\n{CWD_MARKER}%s\\n\" \"$PWD\" >&2; exit $__pigeon_ec' EXIT\n{script}\n")
+    format!(
+        "trap '__pigeon_ec=$?; printf \"\\n{CWD_MARKER}%s\\n\" \"$PWD\" >&2; exit $__pigeon_ec' EXIT\n{script}\n"
+    )
 }
 
 fn wrap_powershell(script: &str) -> String {
@@ -85,7 +92,11 @@ fn wrap_powershell(script: &str) -> String {
 pub fn which(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     let exts: Vec<String> = if cfg!(windows) {
-        std::env::var("PATHEXT").unwrap_or(".EXE;.CMD;.BAT".into()).split(';').map(|s| s.to_lowercase()).collect()
+        std::env::var("PATHEXT")
+            .unwrap_or(".EXE;.CMD;.BAT".into())
+            .split(';')
+            .map(|s| s.to_lowercase())
+            .collect()
     } else {
         vec![String::new()]
     };
@@ -111,9 +122,11 @@ async fn pump<R: AsyncRead + Unpin>(r: R, tx: Option<mpsc::UnboundedSender<Strin
             Ok(_) => {
                 let line = String::from_utf8_lossy(&buf).into_owned();
                 if let Some(tx) = &tx
-                    && !line.starts_with(CWD_MARKER) && !line.trim_start().starts_with(CWD_MARKER) {
-                        let _ = tx.send(line.clone());
-                    }
+                    && !line.starts_with(CWD_MARKER)
+                    && !line.trim_start().starts_with(CWD_MARKER)
+                {
+                    let _ = tx.send(line.clone());
+                }
                 all.push_str(&line);
             }
         }
@@ -162,7 +175,9 @@ impl Executor for HostExecutor {
             .env("PAGER", "cat");
         #[cfg(unix)]
         cmd.process_group(0);
-        let mut child = cmd.spawn().with_context(|| format!("starting {}", self.shell_name()))?;
+        let mut child = cmd
+            .spawn()
+            .with_context(|| format!("starting {}", self.shell_name()))?;
         let out_task = tokio::spawn(pump(child.stdout.take().unwrap(), spec.on_output.clone()));
         let err_task = tokio::spawn(pump(child.stderr.take().unwrap(), spec.on_output.clone()));
 
@@ -244,7 +259,12 @@ mod tests {
     use std::time::Duration;
 
     fn spec(cmd: &str, cwd: &Path) -> ExecSpec {
-        ExecSpec { command: cmd.into(), cwd: cwd.into(), timeout: Duration::from_secs(10), on_output: None }
+        ExecSpec {
+            command: cmd.into(),
+            cwd: cwd.into(),
+            timeout: Duration::from_secs(10),
+            on_output: None,
+        }
     }
 
     #[tokio::test]
@@ -252,7 +272,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("sub")).unwrap();
         let ex = HostExecutor::new();
-        let out = ex.run(spec("cd sub && echo hi && echo oops >&2 && exit 3", dir.path()), CancellationToken::new()).await.unwrap();
+        let out = ex
+            .run(
+                spec("cd sub && echo hi && echo oops >&2 && exit 3", dir.path()),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
         assert_eq!(out.stdout.trim(), "hi");
         assert_eq!(out.stderr.trim(), "oops");
         assert_eq!(out.exit_code, Some(3));

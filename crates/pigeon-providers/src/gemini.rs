@@ -6,7 +6,9 @@ use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use futures::StreamExt;
 use pigeon_core::message::tool_name_for_id;
-use pigeon_core::{Block, Event, EventStream, Message, Provider, ProviderRequest, Role, StopReason, Usage};
+use pigeon_core::{
+    Block, Event, EventStream, Message, Provider, ProviderRequest, Role, StopReason, Usage,
+};
 use serde_json::{Map, Value, json};
 
 use crate::ProviderSpec;
@@ -20,7 +22,11 @@ pub struct Gemini {
 
 impl Gemini {
     pub fn new(spec: ProviderSpec, http: reqwest::Client, capture: Option<Arc<Capture>>) -> Self {
-        Self { spec, http, capture }
+        Self {
+            spec,
+            http,
+            capture,
+        }
     }
 
     pub fn body(&self, req: &ProviderRequest) -> Value {
@@ -47,7 +53,10 @@ pub fn clean_schema(v: &Value) -> Value {
         Value::Object(m) => {
             let mut out = Map::new();
             for (k, val) in m {
-                if matches!(k.as_str(), "additionalProperties" | "$schema" | "$id" | "default" | "examples") {
+                if matches!(
+                    k.as_str(),
+                    "additionalProperties" | "$schema" | "$id" | "default" | "examples"
+                ) {
                     continue;
                 }
                 out.insert(k.clone(), clean_schema(val));
@@ -69,9 +78,14 @@ pub fn to_contents(msgs: &[Message]) -> Vec<Value> {
             let parts: Vec<Value> = m
                 .content
                 .iter()
-                .filter_map(|b| match b {
-                    Block::Text { text } => Some(json!({"text": text})),
-                    Block::ToolCall { id, name, input, extra } => {
+                .map(|b| match b {
+                    Block::Text { text } => json!({"text": text}),
+                    Block::ToolCall {
+                        id,
+                        name,
+                        input,
+                        extra,
+                    } => {
                         let mut fc = json!({"name": name, "args": input});
                         let ex = extra.clone().unwrap_or(Value::Null);
                         if ex["has_id"].as_bool().unwrap_or(false) {
@@ -81,22 +95,34 @@ pub fn to_contents(msgs: &[Message]) -> Vec<Value> {
                         if let Some(sig) = ex["thoughtSignature"].as_str() {
                             part["thoughtSignature"] = json!(sig);
                         }
-                        Some(part)
+                        part
                     }
-                    Block::ToolResult { id, output, is_error } => {
+                    Block::ToolResult {
+                        id,
+                        output,
+                        is_error,
+                    } => {
                         let name = tool_name_for_id(msgs, id).unwrap_or("tool");
-                        let response = if *is_error { json!({"error": output}) } else { json!({"content": output}) };
+                        let response = if *is_error {
+                            json!({"error": output})
+                        } else {
+                            json!({"content": output})
+                        };
                         let mut fr = json!({"name": name, "response": response});
                         // Only echo ids Gemini itself issued.
                         if !id.starts_with("call_") {
                             fr["id"] = json!(id);
                         }
-                        Some(json!({"functionResponse": fr}))
+                        json!({"functionResponse": fr})
                     }
-                    Block::Opaque { data, .. } => Some(data.clone()),
+                    Block::Opaque { data, .. } => data.clone(),
                 })
                 .collect();
-            if parts.is_empty() { None } else { Some(json!({"role": role, "parts": parts})) }
+            if parts.is_empty() {
+                None
+            } else {
+                Some(json!({"role": role, "parts": parts}))
+            }
         })
         .collect()
 }
@@ -112,11 +138,19 @@ impl State {
     fn chunk(&mut self, v: &Value) -> Vec<Result<Event>> {
         let mut out = Vec::new();
         if let Some(e) = v.get("error") {
-            return vec![Err(anyhow!("Gemini API error: {}", e["message"].as_str().unwrap_or(&e.to_string())))];
+            return vec![Err(anyhow!(
+                "Gemini API error: {}",
+                e["message"].as_str().unwrap_or(&e.to_string())
+            ))];
         }
-        if let Some(reason) = v.pointer("/promptFeedback/blockReason").and_then(|r| r.as_str()) {
+        if let Some(reason) = v
+            .pointer("/promptFeedback/blockReason")
+            .and_then(|r| r.as_str())
+        {
             self.stop = Some(StopReason::Refusal);
-            out.push(Ok(Event::TextDelta { text: format!("[Gemini blocked the prompt: {reason}]") }));
+            out.push(Ok(Event::TextDelta {
+                text: format!("[Gemini blocked the prompt: {reason}]"),
+            }));
         }
         let cand = &v["candidates"][0];
         if let Some(parts) = cand["content"]["parts"].as_array() {
@@ -130,19 +164,31 @@ impl State {
                     if let Some(sig) = p["thoughtSignature"].as_str() {
                         extra["thoughtSignature"] = json!(sig);
                     }
-                    out.push(Ok(Event::ToolCallStart { index: idx, id, name: fc["name"].as_str().unwrap_or("").into(), extra: Some(extra) }));
-                    let args = if fc["args"].is_object() { fc["args"].to_string() } else { "{}".into() };
-                    out.push(Ok(Event::ToolCallArgsDelta { index: idx, json: args }));
+                    out.push(Ok(Event::ToolCallStart {
+                        index: idx,
+                        id,
+                        name: fc["name"].as_str().unwrap_or("").into(),
+                        extra: Some(extra),
+                    }));
+                    let args = if fc["args"].is_object() {
+                        fc["args"].to_string()
+                    } else {
+                        "{}".into()
+                    };
+                    out.push(Ok(Event::ToolCallArgsDelta {
+                        index: idx,
+                        json: args,
+                    }));
                     out.push(Ok(Event::ToolCallEnd { index: idx }));
                 } else if p["thought"].as_bool() == Some(true) {
                     // Thought summaries: not shown, but returned unchanged if they carry a signature.
                     if p.get("thoughtSignature").is_some() {
                         out.push(Ok(Event::Opaque { data: p.clone() }));
                     }
-                } else if let Some(t) = p["text"].as_str() {
-                    if !t.is_empty() {
-                        out.push(Ok(Event::TextDelta { text: t.into() }));
-                    }
+                } else if let Some(t) = p["text"].as_str()
+                    && !t.is_empty()
+                {
+                    out.push(Ok(Event::TextDelta { text: t.into() }));
                 }
             }
         }
@@ -150,19 +196,27 @@ impl State {
             self.stop = Some(match r {
                 "STOP" => StopReason::EndTurn,
                 "MAX_TOKENS" => StopReason::MaxTokens,
-                "SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII" => StopReason::Refusal,
+                "SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII" => {
+                    StopReason::Refusal
+                }
                 other => StopReason::Other(other.to_lowercase()),
             });
         }
         let u = &v["usageMetadata"];
         if u.is_object() {
             let cached = u["cachedContentTokenCount"].as_u64().unwrap_or(0);
-            out.push(Ok(Event::Usage { usage: Usage {
-                input: u["promptTokenCount"].as_u64().unwrap_or(0).saturating_sub(cached),
-                output: u["candidatesTokenCount"].as_u64().unwrap_or(0) + u["thoughtsTokenCount"].as_u64().unwrap_or(0),
-                cache_read: cached,
-                cache_write: 0,
-            } }));
+            out.push(Ok(Event::Usage {
+                usage: Usage {
+                    input: u["promptTokenCount"]
+                        .as_u64()
+                        .unwrap_or(0)
+                        .saturating_sub(cached),
+                    output: u["candidatesTokenCount"].as_u64().unwrap_or(0)
+                        + u["thoughtsTokenCount"].as_u64().unwrap_or(0),
+                    cache_read: cached,
+                    cache_write: 0,
+                },
+            }));
         }
         out
     }
@@ -186,12 +240,23 @@ impl Provider for Gemini {
     async fn stream(&self, req: ProviderRequest) -> Result<EventStream> {
         let body = self.body(&req);
         let model = req.model.trim_start_matches("models/");
-        let url = format!("{}/v1beta/models/{}:streamGenerateContent?alt=sse", self.spec.base_url.trim_end_matches('/'), model);
-        let cap = self.capture.as_ref().map(|c| (c.clone(), c.request(&url, &body)));
+        let url = format!(
+            "{}/v1beta/models/{}:streamGenerateContent?alt=sse",
+            self.spec.base_url.trim_end_matches('/'),
+            model
+        );
+        let cap = self
+            .capture
+            .as_ref()
+            .map(|c| (c.clone(), c.request(&url, &body)));
         let key = self.spec.api_key.clone().unwrap_or_default();
         let resp = send_with_retry(
             || {
-                let mut r = self.http.post(&url).header("x-goog-api-key", &key).json(&body);
+                let mut r = self
+                    .http
+                    .post(&url)
+                    .header("x-goog-api-key", &key)
+                    .json(&body);
                 for (k, v) in &self.spec.headers {
                     r = r.header(k, v);
                 }
@@ -247,9 +312,12 @@ mod tests {
         let sse = "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Looking.\"}]}}]}\n\n\
 data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"read_file\",\"args\":{\"path\":\"a.rs\"}},\"thoughtSignature\":\"SIG\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":10,\"candidatesTokenCount\":5,\"thoughtsTokenCount\":2}}\n\n";
         let server = MockServer::start().await;
-        Mock::given(method("POST")).and(path("/v1beta/models/gemini-x:streamGenerateContent")).and(header("x-goog-api-key", "k"))
+        Mock::given(method("POST"))
+            .and(path("/v1beta/models/gemini-x:streamGenerateContent"))
+            .and(header("x-goog-api-key", "k"))
             .respond_with(ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream"))
-            .mount(&server).await;
+            .mount(&server)
+            .await;
         let mut spec = ProviderSpec::from_preset(preset("gemini").unwrap(), Some("k".into()));
         spec.base_url = server.uri();
         let p = Gemini::new(spec, crate::http_client(), None);
@@ -257,25 +325,69 @@ data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCa
             model: "gemini-x".into(),
             system: "s".into(),
             messages: vec![Message::user_text("hi")],
-            tools: vec![ToolSpec { name: "read_file".into(), description: "d".into(), schema: json!({"type":"object","additionalProperties":false,"properties":{}}) }],
+            tools: vec![ToolSpec {
+                name: "read_file".into(),
+                description: "d".into(),
+                schema: json!({"type":"object","additionalProperties":false,"properties":{}}),
+            }],
             max_tokens: 100,
             effort: None,
         };
-        assert!(p.body(&req)["tools"][0]["functionDeclarations"][0]["parameters"].get("additionalProperties").is_none());
-        let ev: Vec<Event> = p.stream(req).await.unwrap().map(|e| e.unwrap()).collect().await;
-        assert_eq!(ev[0], Event::TextDelta { text: "Looking.".into() });
-        let Event::ToolCallStart { extra, .. } = &ev[1] else { panic!("{ev:?}") };
+        assert!(
+            p.body(&req)["tools"][0]["functionDeclarations"][0]["parameters"]
+                .get("additionalProperties")
+                .is_none()
+        );
+        let ev: Vec<Event> = p
+            .stream(req)
+            .await
+            .unwrap()
+            .map(|e| e.unwrap())
+            .collect()
+            .await;
+        assert_eq!(
+            ev[0],
+            Event::TextDelta {
+                text: "Looking.".into()
+            }
+        );
+        let Event::ToolCallStart { extra, .. } = &ev[1] else {
+            panic!("{ev:?}")
+        };
         assert_eq!(extra.as_ref().unwrap()["thoughtSignature"], "SIG");
-        assert!(ev.iter().any(|e| matches!(e, Event::Usage { usage } if usage.output == 7)));
-        assert_eq!(ev.last().unwrap(), &Event::Stop { reason: StopReason::ToolUse });
+        assert!(
+            ev.iter()
+                .any(|e| matches!(e, Event::Usage { usage } if usage.output == 7))
+        );
+        assert_eq!(
+            ev.last().unwrap(),
+            &Event::Stop {
+                reason: StopReason::ToolUse
+            }
+        );
 
         // Sending it back includes the signature, and the result names the function.
         let contents = to_contents(&[
-            Message::assistant(vec![Block::ToolCall { id: "call_abc".into(), name: "read_file".into(), input: json!({"path":"a.rs"}), extra: extra.clone() }]),
-            Message { role: Role::User, content: vec![Block::ToolResult { id: "call_abc".into(), output: "x".into(), is_error: false }] },
+            Message::assistant(vec![Block::ToolCall {
+                id: "call_abc".into(),
+                name: "read_file".into(),
+                input: json!({"path":"a.rs"}),
+                extra: extra.clone(),
+            }]),
+            Message {
+                role: Role::User,
+                content: vec![Block::ToolResult {
+                    id: "call_abc".into(),
+                    output: "x".into(),
+                    is_error: false,
+                }],
+            },
         ]);
         assert_eq!(contents[0]["parts"][0]["thoughtSignature"], "SIG");
         assert!(contents[0]["parts"][0]["functionCall"].get("id").is_none());
-        assert_eq!(contents[1]["parts"][0]["functionResponse"]["name"], "read_file");
+        assert_eq!(
+            contents[1]["parts"][0]["functionResponse"]["name"],
+            "read_file"
+        );
     }
 }

@@ -144,20 +144,42 @@ impl AgentEvent {
     pub fn to_json(&self) -> Value {
         match self {
             AgentEvent::TurnStarted { turn } => json!({"type":"turn_started","turn":turn}),
-            AgentEvent::RequestSent { turn, provider, model, messages, tools, est_tokens } => json!({
+            AgentEvent::RequestSent {
+                turn,
+                provider,
+                model,
+                messages,
+                tools,
+                est_tokens,
+            } => json!({
                 "type":"request_sent","turn":turn,"provider":provider,"model":model,
                 "messages":messages,"tools":tools,"est_tokens":est_tokens}),
             AgentEvent::TextDelta(t) => json!({"type":"text_delta","text":t}),
             AgentEvent::AssistantMessage(m) => json!({"type":"assistant_message","message":m}),
-            AgentEvent::ToolCallStarted { id, name, summary, input } => json!({
+            AgentEvent::ToolCallStarted {
+                id,
+                name,
+                summary,
+                input,
+            } => json!({
                 "type":"tool_call_started","id":id,"name":name,"summary":summary,"input":input}),
-            AgentEvent::ToolOutput { id, chunk } => json!({"type":"tool_output","id":id,"chunk":chunk}),
+            AgentEvent::ToolOutput { id, chunk } => {
+                json!({"type":"tool_output","id":id,"chunk":chunk})
+            }
             AgentEvent::PermissionRequest(a) => json!({
                 "type":"permission_request","id":a.call_id,"tool":a.tool,"summary":a.summary,
                 "outside_project":a.outside_project}),
             AgentEvent::PermissionDecided { id, decision } => json!({
                 "type":"permission_decided","id":id,"decision":decision}),
-            AgentEvent::ToolCallFinished { id, name, is_error, duration_ms, summary, output, .. } => json!({
+            AgentEvent::ToolCallFinished {
+                id,
+                name,
+                is_error,
+                duration_ms,
+                summary,
+                output,
+                ..
+            } => json!({
                 "type":"tool_call_finished","id":id,"name":name,"is_error":is_error,
                 "ms":duration_ms,"summary":summary,"output_chars":output.len()}),
             AgentEvent::Usage(u) => json!({"type":"usage","usage":u}),

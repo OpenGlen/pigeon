@@ -12,7 +12,11 @@ impl std::str::FromStr for Kind {
             "anthropic" => Kind::Anthropic,
             "openai_compat" | "openai-compat" | "openai" => Kind::OpenAiCompat,
             "gemini" | "google" => Kind::Gemini,
-            _ => return Err(format!("unknown provider kind '{s}' (anthropic, openai_compat, gemini)")),
+            _ => {
+                return Err(format!(
+                    "unknown provider kind '{s}' (anthropic, openai_compat, gemini)"
+                ));
+            }
         })
     }
 }

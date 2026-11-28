@@ -7,7 +7,9 @@ use pigeon_core::session;
 
 pub fn login(provider: &str) -> Result<()> {
     if pigeon_providers::presets::preset(provider).is_none() {
-        eprintln!("note: '{provider}' is not a built-in provider; the key is saved under that name for [providers.{provider}].");
+        eprintln!(
+            "note: '{provider}' is not a built-in provider; the key is saved under that name for [providers.{provider}]."
+        );
     } else if !keys::needs_key(provider) {
         println!("{provider} does not need an API key.");
         return Ok(());
@@ -41,14 +43,30 @@ pub fn logout(provider: &str) -> Result<()> {
 pub fn config(dirs: &Dirs, cwd: &Path) -> Result<()> {
     let loaded = pigeon_config::load(dirs, cwd)?;
     println!("# config files (later wins)");
-    println!("#   global:  {}{}", dirs.config_file().display(), if dirs.config_file().exists() { "" } else { "  (not present)" });
+    println!(
+        "#   global:  {}{}",
+        dirs.config_file().display(),
+        if dirs.config_file().exists() {
+            ""
+        } else {
+            "  (not present)"
+        }
+    );
     let proj = cwd.join(".pigeon/config.toml");
-    println!("#   project: {}{}", proj.display(), if proj.exists() { "" } else { "  (not present)" });
+    println!(
+        "#   project: {}{}",
+        proj.display(),
+        if proj.exists() { "" } else { "  (not present)" }
+    );
     println!("# sessions:  {}", dirs.sessions_for(cwd).display());
     println!("# logs:      {}", dirs.logs().display());
     println!("\n# keys");
     for name in pigeon_config::provider_names(&loaded.config) {
-        let custom = loaded.config.providers.get(&name).and_then(|p| p.key_env.clone());
+        let custom = loaded
+            .config
+            .providers
+            .get(&name)
+            .and_then(|p| p.key_env.clone());
         let status = match keys::find(&name, custom.as_deref()) {
             Some((_, src)) => format!("found ({src})"),
             None if !keys::needs_key(&name) => "not needed".into(),
@@ -68,7 +86,10 @@ pub async fn doctor(dirs: &Dirs, cwd: &Path) -> Result<()> {
     println!("Pigeon {}\n", env!("CARGO_PKG_VERSION"));
     let loaded = match pigeon_config::load(dirs, cwd) {
         Ok(l) => {
-            println!("{}", ok(&format!("config: {} file(s) loaded", l.files.len())));
+            println!(
+                "{}",
+                ok(&format!("config: {} file(s) loaded", l.files.len()))
+            );
             l
         }
         Err(e) => {
@@ -82,12 +103,31 @@ pub async fn doctor(dirs: &Dirs, cwd: &Path) -> Result<()> {
             Ok(_) => println!("{}", ok(&format!("model: {m}"))),
             Err(e) => println!("{}", bad(&format!("model {m}: {e:#}"))),
         },
-        None => println!("{}", warn("model: not set in config (Pigeon picks Anthropic if a key exists, else a local Ollama model)")),
+        None => println!(
+            "{}",
+            warn(
+                "model: not set in config (Pigeon picks Anthropic if a key exists, else a local Ollama model)"
+            )
+        ),
     }
     let exe = pigeon_tools::HostExecutor::new();
     println!("{}", ok(&format!("shell: {}", exe.shell_name())));
     let files = pigeon_config::instruction_files(dirs, cwd);
-    println!("{}", ok(&format!("instruction files: {}", if files.is_empty() { "none".into() } else { files.iter().map(|f| f.path.display().to_string()).collect::<Vec<_>>().join(", ") })));
+    println!(
+        "{}",
+        ok(&format!(
+            "instruction files: {}",
+            if files.is_empty() {
+                "none".into()
+            } else {
+                files
+                    .iter()
+                    .map(|f| f.path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        ))
+    );
 
     println!("\nProviders");
     let rt = Runtime::new(cfg.clone(), dirs.clone());
@@ -98,22 +138,51 @@ pub async fn doctor(dirs: &Dirs, cwd: &Path) -> Result<()> {
             (None, true) => "no key".into(),
         };
         match &e.models {
-            Ok(m) => println!("  {}", ok(&format!("{:<13} {key} · {} models · {}", e.label, m.len(), e.base_url))),
-            Err(err) if e.needs_key && e.key.is_none() => println!("  {}", warn(&format!("{:<13} {err}", e.label))),
+            Ok(m) => println!(
+                "  {}",
+                ok(&format!(
+                    "{:<13} {key} · {} models · {}",
+                    e.label,
+                    m.len(),
+                    e.base_url
+                ))
+            ),
+            Err(err) if e.needs_key && e.key.is_none() => {
+                println!("  {}", warn(&format!("{:<13} {err}", e.label)))
+            }
             Err(err) => println!("  {}", bad(&format!("{:<13} {key} · {err}", e.label))),
         }
     }
 
     println!("\nWeb search");
     match &cfg.web_search.searxng_url {
-        None => println!("  {}", warn("SearXNG not configured: set [web_search] searxng_url in config.toml")),
+        None => println!(
+            "  {}",
+            warn("SearXNG not configured: set [web_search] searxng_url in config.toml")
+        ),
         Some(u) => {
             let url = format!("{}/search", u.trim_end_matches('/'));
-            let r = rt.http.get(&url).query(&[("q", "pigeon"), ("format", "json")]).timeout(std::time::Duration::from_secs(8)).send().await;
+            let r = rt
+                .http
+                .get(&url)
+                .query(&[("q", "pigeon"), ("format", "json")])
+                .timeout(std::time::Duration::from_secs(8))
+                .send()
+                .await;
             match r {
-                Ok(r) if r.status().is_success() => println!("  {}", ok(&format!("SearXNG reachable at {u}"))),
-                Ok(r) if r.status().as_u16() == 403 => println!("  {}", bad(&format!("SearXNG at {u} returned 403: enable the json format in its settings.yml"))),
-                Ok(r) => println!("  {}", bad(&format!("SearXNG at {u} returned HTTP {}", r.status()))),
+                Ok(r) if r.status().is_success() => {
+                    println!("  {}", ok(&format!("SearXNG reachable at {u}")))
+                }
+                Ok(r) if r.status().as_u16() == 403 => println!(
+                    "  {}",
+                    bad(&format!(
+                        "SearXNG at {u} returned 403: enable the json format in its settings.yml"
+                    ))
+                ),
+                Ok(r) => println!(
+                    "  {}",
+                    bad(&format!("SearXNG at {u} returned HTTP {}", r.status()))
+                ),
                 Err(e) => println!("  {}", bad(&format!("SearXNG at {u}: {e}"))),
             }
         }
@@ -134,7 +203,14 @@ pub fn sessions(dirs: &Dirs, cwd: &Path) -> Result<()> {
     }
     for s in list {
         let when: chrono_like::Ago = s.modified.into();
-        println!("{}  {:<12} {:>3} turns  {:<32} {}", &s.id[..13.min(s.id.len())], when.to_string(), s.turns, s.model, s.title.chars().take(60).collect::<String>());
+        println!(
+            "{}  {:<12} {:>3} turns  {:<32} {}",
+            &s.id[..13.min(s.id.len())],
+            when.to_string(),
+            s.turns,
+            s.model,
+            s.title.chars().take(60).collect::<String>()
+        );
     }
     Ok(())
 }
@@ -159,7 +235,10 @@ mod chrono_like {
     }
     impl std::fmt::Display for Ago {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            let secs = SystemTime::now().duration_since(self.0).map(|d| d.as_secs()).unwrap_or(0);
+            let secs = SystemTime::now()
+                .duration_since(self.0)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
             match secs {
                 0..60 => write!(f, "just now"),
                 60..3600 => write!(f, "{} min ago", secs / 60),

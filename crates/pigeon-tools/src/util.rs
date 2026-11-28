@@ -8,15 +8,23 @@ pub fn str_arg<'a>(input: &'a Value, key: &str) -> Result<&'a str, String> {
 }
 
 pub fn opt_str<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
-    input.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+    input
+        .get(key)
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
 }
 
 pub fn opt_u64(input: &Value, key: &str) -> Option<u64> {
-    input.get(key).and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+    input.get(key).and_then(|v| {
+        v.as_u64()
+            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+    })
 }
 
 pub fn opt_bool(input: &Value, key: &str) -> Option<bool> {
-    input.get(key).and_then(|v| v.as_bool().or_else(|| v.as_str().map(|s| s == "true")))
+    input
+        .get(key)
+        .and_then(|v| v.as_bool().or_else(|| v.as_str().map(|s| s == "true")))
 }
 
 /// Unified diff plus added/removed line counts.

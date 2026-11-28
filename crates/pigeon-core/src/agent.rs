@@ -123,14 +123,17 @@ impl Agent {
     }
 
     pub fn record_mode(&mut self, mode: Mode) {
-        self.record(Record::ModeChange { mode: mode.label().into() });
+        self.record(Record::ModeChange {
+            mode: mode.label().into(),
+        });
     }
 
     fn record(&mut self, r: Record) {
         if let Some(s) = &mut self.session
-            && let Err(e) = s.append(&r) {
-                warn!("could not write session: {e}");
-            }
+            && let Err(e) = s.append(&r)
+        {
+            warn!("could not write session: {e}");
+        }
     }
 
     fn emit(&self, e: AgentEvent) {
@@ -141,10 +144,11 @@ impl Agent {
         self.record(Record::Message { message: m.clone() });
         // Merge consecutive user messages (e.g. after a failed request).
         if let (Some(last), Role::User) = (self.messages.last_mut(), m.role)
-            && last.role == Role::User {
-                last.content.extend(m.content);
-                return;
-            }
+            && last.role == Role::User
+        {
+            last.content.extend(m.content);
+            return;
+        }
         self.messages.push(m);
     }
 
@@ -178,16 +182,23 @@ impl Agent {
     /// Estimated tokens of the next request, by part.
     pub fn context_breakdown(&self) -> ContextBreakdown {
         let req = self.build_request();
-        let tools_chars: usize = req.tools.iter().map(|t| t.name.len() + t.description.len() + t.schema.to_string().len()).sum();
+        let tools_chars: usize = req
+            .tools
+            .iter()
+            .map(|t| t.name.len() + t.description.len() + t.schema.to_string().len())
+            .sum();
         let msg_chars: usize = req.messages.iter().map(|m| m.char_len()).sum();
         let mut largest = None::<(String, usize)>;
         for m in &self.messages {
             for b in &m.content {
                 if let Block::ToolResult { output, id, .. } = b
-                    && largest.as_ref().is_none_or(|(_, n)| output.len() > *n) {
-                        let name = crate::message::tool_name_for_id(&self.messages, id).unwrap_or("tool").to_string();
-                        largest = Some((name, output.len()));
-                    }
+                    && largest.as_ref().is_none_or(|(_, n)| output.len() > *n)
+                {
+                    let name = crate::message::tool_name_for_id(&self.messages, id)
+                        .unwrap_or("tool")
+                        .to_string();
+                    largest = Some((name, output.len()));
+                }
             }
         }
         ContextBreakdown {
@@ -219,13 +230,18 @@ impl Agent {
             }
             self.emit(AgentEvent::TurnStarted { turn });
             if self.config.step
-                && self.step_gate(format!("model call (turn {turn})"), &cancel).await != StepReply::Continue
+                && self
+                    .step_gate(format!("model call (turn {turn})"), &cancel)
+                    .await
+                    != StepReply::Continue
             {
                 return self.finish(StopReason::Cancelled, started);
             }
 
             let req = self.build_request();
-            let est = crate::estimate_tokens(req.system.len() + req.messages.iter().map(|m| m.char_len()).sum::<usize>());
+            let est = crate::estimate_tokens(
+                req.system.len() + req.messages.iter().map(|m| m.char_len()).sum::<usize>(),
+            );
             self.emit(AgentEvent::RequestSent {
                 turn,
                 provider: self.provider.name().into(),
@@ -234,7 +250,12 @@ impl Agent {
                 tools: req.tools.len(),
                 est_tokens: est,
             });
-            info!(turn, messages = req.messages.len(), est_tokens = est, "model call");
+            info!(
+                turn,
+                messages = req.messages.len(),
+                est_tokens = est,
+                "model call"
+            );
             let t0 = Instant::now();
             let (blocks, invalid, stop) = match self.stream_response(req, &cancel).await {
                 Ok(x) => x,
@@ -251,7 +272,11 @@ impl Agent {
             let calls: Vec<ToolCallReq> = msg
                 .tool_calls()
                 .into_iter()
-                .map(|(id, name, input)| ToolCallReq { id: id.into(), name: name.into(), input: input.clone() })
+                .map(|(id, name, input)| ToolCallReq {
+                    id: id.into(),
+                    name: name.into(),
+                    input: input.clone(),
+                })
                 .collect();
             if !msg.content.is_empty() {
                 self.emit(AgentEvent::AssistantMessage(msg.clone()));
@@ -262,9 +287,16 @@ impl Agent {
                 if !calls.is_empty() {
                     let results = calls
                         .iter()
-                        .map(|c| Block::ToolResult { id: c.id.clone(), output: "Cancelled by the user.".into(), is_error: true })
+                        .map(|c| Block::ToolResult {
+                            id: c.id.clone(),
+                            output: "Cancelled by the user.".into(),
+                            is_error: true,
+                        })
                         .collect();
-                    self.push(Message { role: Role::User, content: results });
+                    self.push(Message {
+                        role: Role::User,
+                        content: results,
+                    });
                 }
                 return self.finish(StopReason::Cancelled, started);
             }
@@ -277,7 +309,11 @@ impl Agent {
                 if sig == last_sig {
                     repeats += 1;
                     if repeats + 1 >= 3 {
-                        let w = format!("The model called {} with identical input {} times in a row.", c.name, repeats + 1);
+                        let w = format!(
+                            "The model called {} with identical input {} times in a row.",
+                            c.name,
+                            repeats + 1
+                        );
                         warn!("{w}");
                         self.emit(AgentEvent::Warning(w));
                     }
@@ -288,7 +324,10 @@ impl Agent {
             }
 
             let results = self.run_tools(calls, &invalid, &cancel).await;
-            self.push(Message { role: Role::User, content: results });
+            self.push(Message {
+                role: Role::User,
+                content: results,
+            });
             if cancel.is_cancelled() {
                 return self.finish(StopReason::Cancelled, started);
             }
@@ -301,7 +340,10 @@ impl Agent {
     fn finish(&mut self, stop: StopReason, started: Instant) -> StopReason {
         let duration_ms = started.elapsed().as_millis();
         info!(stop = %stop.label(), ms = duration_ms as u64, "request finished");
-        self.emit(AgentEvent::TurnFinished { stop: stop.clone(), duration_ms });
+        self.emit(AgentEvent::TurnFinished {
+            stop: stop.clone(),
+            duration_ms,
+        });
         stop
     }
 
@@ -383,15 +425,26 @@ impl Agent {
             }
             if let Some(e) = invalid.get(&call.id) {
                 self.emit_started(&call, None);
-                let msg = format!("Your arguments for {} were not valid JSON ({e}). Send the call again with a valid JSON object.", call.name);
+                let msg = format!(
+                    "Your arguments for {} were not valid JSON ({e}). Send the call again with a valid JSON object.",
+                    call.name
+                );
                 self.emit_finished(&call, &ToolOutput::error(&msg), 0);
                 results[i] = Some((err_block(&call.id, &msg), None));
                 continue;
             }
             let Some(tool) = self.tools.get(&call.name) else {
                 self.emit_started(&call, None);
-                let msg = format!("There is no tool named {}. Available tools: {}.", call.name,
-                    self.tools.specs().iter().map(|s| s.name.clone()).collect::<Vec<_>>().join(", "));
+                let msg = format!(
+                    "There is no tool named {}. Available tools: {}.",
+                    call.name,
+                    self.tools
+                        .specs()
+                        .iter()
+                        .map(|s| s.name.clone())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
                 self.emit_finished(&call, &ToolOutput::error(&msg), 0);
                 results[i] = Some((err_block(&call.id, &msg), None));
                 continue;
@@ -400,15 +453,28 @@ impl Agent {
 
             let kind = tool.kind();
             let subject = tool.rule_subject(&call.input);
-            let outside = tool.paths(&call.input, &self.ctx).iter().any(|p| !self.ctx.is_inside_project(p));
-            let verdict = self.permissions.lock().unwrap().check(&call.name, kind, &subject, outside);
+            let outside = tool
+                .paths(&call.input, &self.ctx)
+                .iter()
+                .any(|p| !self.ctx.is_inside_project(p));
+            let verdict = self
+                .permissions
+                .lock()
+                .unwrap()
+                .check(&call.name, kind, &subject, outside);
 
             if let Verdict::Deny(reason) = &verdict {
                 self.flush_batch(&mut batch, &mut results, cancel).await;
                 let msg = format!("Permission denied: {reason}.");
-                self.emit(AgentEvent::PermissionDecided { id: call.id.clone(), decision: format!("denied ({reason})") });
+                self.emit(AgentEvent::PermissionDecided {
+                    id: call.id.clone(),
+                    decision: format!("denied ({reason})"),
+                });
                 self.emit_finished(&call, &ToolOutput::error(&msg), 0);
-                results[i] = Some((err_block(&call.id, &msg), Some(tool_record(&call, true, 0, Some("denied by rule")))));
+                results[i] = Some((
+                    err_block(&call.id, &msg),
+                    Some(tool_record(&call, true, 0, Some("denied by rule"))),
+                ));
                 continue;
             }
             if verdict == Verdict::Allow && kind == ToolKind::Read && !self.config.step {
@@ -424,18 +490,34 @@ impl Agent {
                     Err(e) => {
                         let out = ToolOutput::error(&e);
                         self.emit_finished(&call, &out, 0);
-                        results[i] = Some((err_block(&call.id, &e), Some(tool_record(&call, true, 0, None))));
+                        results[i] = Some((
+                            err_block(&call.id, &e),
+                            Some(tool_record(&call, true, 0, None)),
+                        ));
                         continue;
                     }
                 };
                 if !self.config.interactive {
                     let msg = "Permission denied: this call needs the user's approval, and Pigeon is running non-interactively. Allow it with --mode or an allow rule in config.toml.";
-                    self.emit(AgentEvent::PermissionDecided { id: call.id.clone(), decision: "denied (non-interactive)".into() });
+                    self.emit(AgentEvent::PermissionDecided {
+                        id: call.id.clone(),
+                        decision: "denied (non-interactive)".into(),
+                    });
                     self.emit_finished(&call, &ToolOutput::error(msg), 0);
-                    results[i] = Some((err_block(&call.id, msg), Some(tool_record(&call, true, 0, Some("denied: non-interactive")))));
+                    results[i] = Some((
+                        err_block(&call.id, msg),
+                        Some(tool_record(&call, true, 0, Some("denied: non-interactive"))),
+                    ));
                     continue;
                 }
-                let (ask, rx) = PermissionAsk::new(call.id.clone(), call.name.clone(), kind, tool.describe(&call.input), preview, outside);
+                let (ask, rx) = PermissionAsk::new(
+                    call.id.clone(),
+                    call.name.clone(),
+                    kind,
+                    tool.describe(&call.input),
+                    preview,
+                    outside,
+                );
                 self.emit(AgentEvent::PermissionRequest(ask));
                 let reply = tokio::select! {
                     r = rx => r.unwrap_or(PermissionReply::Deny { note: None }),
@@ -450,7 +532,9 @@ impl Agent {
                             if p.mode == Mode::Default {
                                 p.mode = Mode::AcceptEdits;
                             }
-                        } else if let Some(rule) = PermissionState::session_rule_for(&call.name, kind, &subject) {
+                        } else if let Some(rule) =
+                            PermissionState::session_rule_for(&call.name, kind, &subject)
+                        {
                             p.session_allow.push(rule);
                         }
                     }
@@ -459,16 +543,31 @@ impl Agent {
                         if let Some(n) = note.filter(|n| !n.trim().is_empty()) {
                             msg.push_str(&format!(" Their note: {n}"));
                         }
-                        self.emit(AgentEvent::PermissionDecided { id: call.id.clone(), decision: "denied by user".into() });
+                        self.emit(AgentEvent::PermissionDecided {
+                            id: call.id.clone(),
+                            decision: "denied by user".into(),
+                        });
                         self.emit_finished(&call, &ToolOutput::error(&msg), 0);
-                        results[i] = Some((err_block(&call.id, &msg), Some(tool_record(&call, true, 0, Some("denied by user")))));
+                        results[i] = Some((
+                            err_block(&call.id, &msg),
+                            Some(tool_record(&call, true, 0, Some("denied by user"))),
+                        ));
                         continue;
                     }
                 }
-                self.emit(AgentEvent::PermissionDecided { id: call.id.clone(), decision: decision.into() });
+                self.emit(AgentEvent::PermissionDecided {
+                    id: call.id.clone(),
+                    decision: decision.into(),
+                });
             }
             if self.config.step {
-                match self.step_gate(format!("{} {}", call.name, tool.describe(&call.input)), cancel).await {
+                match self
+                    .step_gate(
+                        format!("{} {}", call.name, tool.describe(&call.input)),
+                        cancel,
+                    )
+                    .await
+                {
                     StepReply::Continue => {}
                     StepReply::Skip => {
                         let msg = "The user skipped this tool call.";
@@ -512,21 +611,31 @@ impl Agent {
             return;
         }
         let items = std::mem::take(batch);
-        let futs = items.iter().map(|(_, call, tool)| self.exec_tool(call, tool.clone(), cancel));
+        let futs = items
+            .iter()
+            .map(|(_, call, tool)| self.exec_tool(call, tool.clone(), cancel));
         let outs = futures::future::join_all(futs).await;
         for ((i, _, _), (block, rec)) in items.iter().zip(outs) {
             results[*i] = Some((block, Some(rec)));
         }
     }
 
-    async fn exec_tool(&self, call: &ToolCallReq, tool: Arc<dyn Tool>, cancel: &CancellationToken) -> (Block, Record) {
+    async fn exec_tool(
+        &self,
+        call: &ToolCallReq,
+        tool: Arc<dyn Tool>,
+        cancel: &CancellationToken,
+    ) -> (Block, Record) {
         let started = Instant::now();
         let (otx, mut orx) = mpsc::unbounded_channel::<String>();
         let events = self.events.clone();
         let id = call.id.clone();
         let fwd = tokio::spawn(async move {
             while let Some(chunk) = orx.recv().await {
-                let _ = events.send(AgentEvent::ToolOutput { id: id.clone(), chunk });
+                let _ = events.send(AgentEvent::ToolOutput {
+                    id: id.clone(),
+                    chunk,
+                });
             }
         });
         let mut ctx = self.ctx.clone();
@@ -541,14 +650,23 @@ impl Agent {
         self.emit_finished(call, &out, ms);
         let content = truncate_middle(&out.content, self.config.output_limit);
         (
-            Block::ToolResult { id: call.id.clone(), output: content, is_error: out.is_error },
+            Block::ToolResult {
+                id: call.id.clone(),
+                output: content,
+                is_error: out.is_error,
+            },
             tool_record(call, out.is_error, ms, None),
         )
     }
 
     fn emit_started(&self, call: &ToolCallReq, tool: Option<&Arc<dyn Tool>>) {
         let summary = tool.map(|t| t.describe(&call.input)).unwrap_or_default();
-        self.emit(AgentEvent::ToolCallStarted { id: call.id.clone(), name: call.name.clone(), summary, input: call.input.clone() });
+        self.emit(AgentEvent::ToolCallStarted {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            summary,
+            input: call.input.clone(),
+        });
     }
 
     fn emit_finished(&self, call: &ToolCallReq, out: &ToolOutput, ms: u128) {
@@ -582,7 +700,11 @@ impl ContextBreakdown {
 }
 
 fn err_block(id: &str, msg: &str) -> Block {
-    Block::ToolResult { id: id.into(), output: msg.into(), is_error: true }
+    Block::ToolResult {
+        id: id.into(),
+        output: msg.into(),
+        is_error: true,
+    }
 }
 
 fn tool_record(call: &ToolCallReq, is_error: bool, ms: u128, decision: Option<&str>) -> Record {
@@ -605,7 +727,10 @@ pub fn truncate_middle(s: &str, limit: usize) -> String {
     let tail = limit - head;
     let h: String = s.chars().take(head).collect();
     let t: String = s.chars().skip(count - tail).collect();
-    format!("{h}\n\n… [{} characters omitted] …\n\n{t}", count - head - tail)
+    format!(
+        "{h}\n\n… [{} characters omitted] …\n\n{t}",
+        count - head - tail
+    )
 }
 
 /// Builds the assistant message from streamed events, keeping block order.
@@ -631,7 +756,12 @@ struct PendingCall {
 
 impl Assembler {
     fn new(provider: &str) -> Self {
-        Self { provider: provider.into(), items: Vec::new(), calls: BTreeMap::new(), stop: None }
+        Self {
+            provider: provider.into(),
+            items: Vec::new(),
+            calls: BTreeMap::new(),
+            stop: None,
+        }
     }
 
     fn has_tools(&self) -> bool {
@@ -644,15 +774,32 @@ impl Assembler {
                 Some(Item::Text(t)) => t.push_str(&text),
                 _ => self.items.push(Item::Text(text)),
             },
-            Event::ToolCallStart { index, id, name, extra } => {
-                let id = if id.is_empty() { format!("call_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]) } else { id };
+            Event::ToolCallStart {
+                index,
+                id,
+                name,
+                extra,
+            } => {
+                let id = if id.is_empty() {
+                    format!("call_{}", &uuid::Uuid::new_v4().simple().to_string()[..12])
+                } else {
+                    id
+                };
                 if let Some(existing) = self.calls.get_mut(&index) {
                     // Some providers repeat the start; keep the first id/name.
                     if existing.name.is_empty() {
                         existing.name = name;
                     }
                 } else {
-                    self.calls.insert(index, PendingCall { id, name, json: String::new(), extra });
+                    self.calls.insert(
+                        index,
+                        PendingCall {
+                            id,
+                            name,
+                            json: String::new(),
+                            extra,
+                        },
+                    );
                     self.items.push(Item::Call(index));
                 }
             }
@@ -679,7 +826,10 @@ impl Assembler {
                         blocks.push(Block::Text { text: t });
                     }
                 }
-                Item::Opaque(data) => blocks.push(Block::Opaque { provider: self.provider.clone(), data }),
+                Item::Opaque(data) => blocks.push(Block::Opaque {
+                    provider: self.provider.clone(),
+                    data,
+                }),
                 Item::Call(idx) => {
                     let c = calls.remove(&idx).expect("call registered");
                     let input = if c.json.trim().is_empty() {
@@ -688,7 +838,10 @@ impl Assembler {
                         match serde_json::from_str::<Value>(&c.json) {
                             Ok(v @ Value::Object(_)) => v,
                             Ok(other) => {
-                                invalid.insert(c.id.clone(), format!("expected a JSON object, got {other}"));
+                                invalid.insert(
+                                    c.id.clone(),
+                                    format!("expected a JSON object, got {other}"),
+                                );
                                 Value::Object(Default::default())
                             }
                             Err(e) => {
@@ -697,7 +850,12 @@ impl Assembler {
                             }
                         }
                     };
-                    blocks.push(Block::ToolCall { id: c.id, name: c.name, input, extra: c.extra });
+                    blocks.push(Block::ToolCall {
+                        id: c.id,
+                        name: c.name,
+                        input,
+                        extra: c.extra,
+                    });
                 }
             }
         }
@@ -717,28 +875,56 @@ mod tests {
     struct NullExec;
     #[async_trait]
     impl Executor for NullExec {
-        fn name(&self) -> &str { "null" }
-        async fn run(&self, _: ExecSpec, _: CancellationToken) -> anyhow::Result<ExecOutput> { Ok(ExecOutput::default()) }
-        async fn read(&self, _: &Path) -> std::io::Result<Vec<u8>> { Ok(vec![]) }
-        async fn write(&self, _: &Path, _: &[u8]) -> std::io::Result<()> { Ok(()) }
-        async fn exists(&self, _: &Path) -> bool { false }
+        fn name(&self) -> &str {
+            "null"
+        }
+        async fn run(&self, _: ExecSpec, _: CancellationToken) -> anyhow::Result<ExecOutput> {
+            Ok(ExecOutput::default())
+        }
+        async fn read(&self, _: &Path) -> std::io::Result<Vec<u8>> {
+            Ok(vec![])
+        }
+        async fn write(&self, _: &Path, _: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn exists(&self, _: &Path) -> bool {
+            false
+        }
     }
 
     struct Echo(ToolKind, &'static str);
     #[async_trait]
     impl Tool for Echo {
         fn spec(&self) -> crate::ToolSpec {
-            crate::ToolSpec { name: self.1.into(), description: "echo".into(), schema: json!({"type":"object"}) }
+            crate::ToolSpec {
+                name: self.1.into(),
+                description: "echo".into(),
+                schema: json!({"type":"object"}),
+            }
         }
-        fn kind(&self) -> ToolKind { self.0 }
-        fn describe(&self, input: &Value) -> String { input["text"].as_str().unwrap_or("").into() }
-        async fn preview(&self, _: &Value, _: &ToolCtx) -> Result<Option<Preview>, String> { Ok(None) }
+        fn kind(&self) -> ToolKind {
+            self.0
+        }
+        fn describe(&self, input: &Value) -> String {
+            input["text"].as_str().unwrap_or("").into()
+        }
+        async fn preview(&self, _: &Value, _: &ToolCtx) -> Result<Option<Preview>, String> {
+            Ok(None)
+        }
         async fn call(&self, input: Value, _: &ToolCtx) -> ToolOutput {
             ToolOutput::ok(format!("echo: {}", input["text"].as_str().unwrap_or("")))
         }
     }
 
-    fn agent(responses: Vec<Vec<Event>>, mode: Mode, interactive: bool) -> (Agent, mpsc::UnboundedReceiver<AgentEvent>, Arc<Mutex<Vec<ProviderRequest>>>) {
+    fn agent(
+        responses: Vec<Vec<Event>>,
+        mode: Mode,
+        interactive: bool,
+    ) -> (
+        Agent,
+        mpsc::UnboundedReceiver<AgentEvent>,
+        Arc<Mutex<Vec<ProviderRequest>>>,
+    ) {
         let mock = MockProvider::new(responses);
         let reqs = mock.requests.clone();
         let mut tools = ToolRegistry::new();
@@ -751,7 +937,11 @@ mod tests {
             tools,
             Arc::new(Mutex::new(PermissionState::new(mode, &[], &[]))),
             ctx,
-            AgentConfig { model: "m".into(), interactive, ..Default::default() },
+            AgentConfig {
+                model: "m".into(),
+                interactive,
+                ..Default::default()
+            },
             tx,
         );
         (a, rx, reqs)
@@ -770,7 +960,10 @@ mod tests {
     async fn parallel_reads_then_answer() {
         let (mut a, _rx, reqs) = agent(
             vec![
-                MockProvider::tool_calls(&[("a", "look", json!({"text":"1"})), ("b", "look", json!({"text":"2"}))]),
+                MockProvider::tool_calls(&[
+                    ("a", "look", json!({"text":"1"})),
+                    ("b", "look", json!({"text":"2"})),
+                ]),
                 MockProvider::text("done"),
             ],
             Mode::Default,
@@ -782,7 +975,9 @@ mod tests {
         assert_eq!(a.messages.len(), 4);
         let results = &a.messages[2].content;
         assert_eq!(results.len(), 2);
-        assert!(matches!(&results[0], Block::ToolResult { id, output, .. } if id == "a" && output == "echo: 1"));
+        assert!(
+            matches!(&results[0], Block::ToolResult { id, output, .. } if id == "a" && output == "echo: 1")
+        );
         assert!(matches!(&results[1], Block::ToolResult { id, .. } if id == "b"));
         assert_eq!(reqs.lock().unwrap().len(), 2);
     }
@@ -790,18 +985,26 @@ mod tests {
     #[tokio::test]
     async fn headless_denies_calls_that_need_approval() {
         let (mut a, _rx, _) = agent(
-            vec![MockProvider::tool_call("x", "run", json!({"text":"ls"})), MockProvider::text("ok")],
+            vec![
+                MockProvider::tool_call("x", "run", json!({"text":"ls"})),
+                MockProvider::text("ok"),
+            ],
             Mode::Default,
             false,
         );
         a.run("go".into(), CancellationToken::new()).await;
-        assert!(matches!(&a.messages[2].content[0], Block::ToolResult { is_error: true, output, .. } if output.contains("non-interactively")));
+        assert!(
+            matches!(&a.messages[2].content[0], Block::ToolResult { is_error: true, output, .. } if output.contains("non-interactively"))
+        );
     }
 
     #[tokio::test]
     async fn permission_prompt_allow_session_adds_rule() {
         let (mut a, mut rx, _) = agent(
-            vec![MockProvider::tool_call("x", "run", json!({"text":"cargo test -q"})), MockProvider::text("ok")],
+            vec![
+                MockProvider::tool_call("x", "run", json!({"text":"cargo test -q"})),
+                MockProvider::text("ok"),
+            ],
             Mode::Default,
             true,
         );
@@ -814,8 +1017,17 @@ mod tests {
             }
         });
         a.run("go".into(), CancellationToken::new()).await;
-        assert!(matches!(&a.messages[2].content[0], Block::ToolResult { is_error: false, .. }));
-        assert_eq!(perms.lock().unwrap().session_allow[0].to_string(), "run:cargo test*");
+        assert!(matches!(
+            &a.messages[2].content[0],
+            Block::ToolResult {
+                is_error: false,
+                ..
+            }
+        ));
+        assert_eq!(
+            perms.lock().unwrap().session_allow[0].to_string(),
+            "run:cargo test*"
+        );
         drop(a);
         h.abort();
     }
@@ -823,32 +1035,58 @@ mod tests {
     #[tokio::test]
     async fn invalid_json_and_unknown_tool_become_errors() {
         let bad = vec![
-            Event::ToolCallStart { index: 0, id: "j".into(), name: "look".into(), extra: None },
-            Event::ToolCallArgsDelta { index: 0, json: "{\"text\": ".into() },
-            Event::ToolCallStart { index: 1, id: "u".into(), name: "nope".into(), extra: None },
-            Event::Stop { reason: StopReason::ToolUse },
+            Event::ToolCallStart {
+                index: 0,
+                id: "j".into(),
+                name: "look".into(),
+                extra: None,
+            },
+            Event::ToolCallArgsDelta {
+                index: 0,
+                json: "{\"text\": ".into(),
+            },
+            Event::ToolCallStart {
+                index: 1,
+                id: "u".into(),
+                name: "nope".into(),
+                extra: None,
+            },
+            Event::Stop {
+                reason: StopReason::ToolUse,
+            },
         ];
         let (mut a, _rx, _) = agent(vec![bad, MockProvider::text("ok")], Mode::Default, true);
         a.run("go".into(), CancellationToken::new()).await;
         let r = &a.messages[2].content;
-        assert!(matches!(&r[0], Block::ToolResult { is_error: true, output, .. } if output.contains("not valid JSON")));
-        assert!(matches!(&r[1], Block::ToolResult { is_error: true, output, .. } if output.contains("no tool named nope")));
+        assert!(
+            matches!(&r[0], Block::ToolResult { is_error: true, output, .. } if output.contains("not valid JSON"))
+        );
+        assert!(
+            matches!(&r[1], Block::ToolResult { is_error: true, output, .. } if output.contains("no tool named nope"))
+        );
     }
 
     #[tokio::test]
     async fn plan_mode_blocks_execute() {
         let (mut a, _rx, _) = agent(
-            vec![MockProvider::tool_call("x", "run", json!({"text":"rm"})), MockProvider::text("ok")],
+            vec![
+                MockProvider::tool_call("x", "run", json!({"text":"rm"})),
+                MockProvider::text("ok"),
+            ],
             Mode::Plan,
             true,
         );
         a.run("go".into(), CancellationToken::new()).await;
-        assert!(matches!(&a.messages[2].content[0], Block::ToolResult { is_error: true, output, .. } if output.contains("plan mode")));
+        assert!(
+            matches!(&a.messages[2].content[0], Block::ToolResult { is_error: true, output, .. } if output.contains("plan mode"))
+        );
     }
 
     #[tokio::test]
     async fn max_turns_stops_the_loop() {
-        let responses = (0..5).map(|i| MockProvider::tool_call(&format!("t{i}"), "look", json!({"text":"same"}))).collect();
+        let responses = (0..5)
+            .map(|i| MockProvider::tool_call(&format!("t{i}"), "look", json!({"text":"same"})))
+            .collect();
         let (mut a, mut rx, _) = agent(responses, Mode::Default, true);
         a.config.max_turns = 3;
         let stop = a.run("go".into(), CancellationToken::new()).await;
@@ -856,7 +1094,10 @@ mod tests {
         let mut warned = false;
         while let Ok(ev) = rx.try_recv() {
             if let AgentEvent::Warning(w) = ev
-                && w.contains("identical input") { warned = true; }
+                && w.contains("identical input")
+            {
+                warned = true;
+            }
         }
         assert!(warned);
     }
@@ -871,7 +1112,9 @@ mod tests {
 
     #[test]
     fn truncation_keeps_head_and_tail() {
-        let s: String = (0..1000).map(|i| char::from(b'a' + (i % 26) as u8)).collect();
+        let s: String = (0..1000)
+            .map(|i| char::from(b'a' + (i % 26) as u8))
+            .collect();
         let t = truncate_middle(&s, 100);
         assert!(t.starts_with(&s[..60]));
         assert!(t.ends_with(&s[960..]));
@@ -882,7 +1125,10 @@ mod tests {
     fn opaque_blocks_only_go_to_their_provider() {
         let (mut a, _rx, _) = agent(vec![], Mode::Default, true);
         a.messages.push(Message::assistant(vec![
-            Block::Opaque { provider: "anthropic".into(), data: json!({}) },
+            Block::Opaque {
+                provider: "anthropic".into(),
+                data: json!({}),
+            },
             Block::Text { text: "x".into() },
         ]));
         let r = a.build_request();

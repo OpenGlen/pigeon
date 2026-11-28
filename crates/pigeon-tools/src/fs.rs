@@ -39,7 +39,10 @@ impl Tool for ReadFile {
         input["path"].as_str().unwrap_or("").to_string()
     }
     fn paths(&self, input: &Value, ctx: &ToolCtx) -> Vec<PathBuf> {
-        input["path"].as_str().map(|p| vec![ctx.resolve(p)]).unwrap_or_default()
+        input["path"]
+            .as_str()
+            .map(|p| vec![ctx.resolve(p)])
+            .unwrap_or_default()
     }
     async fn call(&self, input: Value, ctx: &ToolCtx) -> ToolOutput {
         let p = match str_arg(&input, "path") {
@@ -54,15 +57,22 @@ impl Tool for ReadFile {
                     .flatten()
                     .map(|e| {
                         let n = e.file_name().to_string_lossy().into_owned();
-                        if e.path().is_dir() { format!("{n}/") } else { n }
+                        if e.path().is_dir() {
+                            format!("{n}/")
+                        } else {
+                            n
+                        }
                     })
                     .collect(),
                 Err(e) => return ToolOutput::error(format!("cannot list {shown}: {e}")),
             };
             entries.sort();
             let n = entries.len();
-            return ToolOutput::ok(format!("{shown} is a directory with {n} entries:\n{}", entries.join("\n")))
-                .with_summary(format!("{n} entries"));
+            return ToolOutput::ok(format!(
+                "{shown} is a directory with {n} entries:\n{}",
+                entries.join("\n")
+            ))
+            .with_summary(format!("{n} entries"));
         }
         let bytes = match ctx.executor.read(&path).await {
             Ok(b) => b,
@@ -72,7 +82,10 @@ impl Tool for ReadFile {
             Err(e) => return ToolOutput::error(format!("cannot read {shown}: {e}")),
         };
         if looks_binary(&bytes) {
-            return ToolOutput::error(format!("{shown} is a binary file ({} bytes) and cannot be shown as text.", bytes.len()));
+            return ToolOutput::error(format!(
+                "{shown} is a binary file ({} bytes) and cannot be shown as text.",
+                bytes.len()
+            ));
         }
         let text = String::from_utf8_lossy(&bytes);
         ctx.read_files.lock().unwrap().insert(path.clone());
@@ -81,16 +94,24 @@ impl Tool for ReadFile {
             return ToolOutput::ok(format!("{shown} is empty.")).with_summary("empty");
         }
         let offset = opt_u64(&input, "offset").unwrap_or(1).max(1) as usize;
-        let limit = opt_u64(&input, "limit").map(|l| l as usize).unwrap_or(DEFAULT_LIMIT).max(1);
+        let limit = opt_u64(&input, "limit")
+            .map(|l| l as usize)
+            .unwrap_or(DEFAULT_LIMIT)
+            .max(1);
         if offset > total {
-            return ToolOutput::error(format!("{shown} has {total} lines; offset {offset} is past the end."));
+            return ToolOutput::error(format!(
+                "{shown} has {total} lines; offset {offset} is past the end."
+            ));
         }
         let mut out = String::new();
         let mut shown_text = String::new();
         let mut count = 0;
         for (i, line) in text.lines().enumerate().skip(offset - 1).take(limit) {
             let line = if line.chars().count() > MAX_LINE {
-                format!("{}… [line truncated]", line.chars().take(MAX_LINE).collect::<String>())
+                format!(
+                    "{}… [line truncated]",
+                    line.chars().take(MAX_LINE).collect::<String>()
+                )
             } else {
                 line.to_string()
             };
@@ -101,19 +122,34 @@ impl Tool for ReadFile {
         }
         let last = offset + count - 1;
         if last < total {
-            out.push_str(&format!("\n[Showing lines {offset}-{last} of {total}. Use offset={} to read more.]\n", last + 1));
+            out.push_str(&format!(
+                "\n[Showing lines {offset}-{last} of {total}. Use offset={} to read more.]\n",
+                last + 1
+            ));
         }
-        let summary = if count == total { format!("{total} lines") } else { format!("lines {offset}-{last} of {total}") };
+        let summary = if count == total {
+            format!("{total} lines")
+        } else {
+            format!("lines {offset}-{last} of {total}")
+        };
         ToolOutput::ok(out)
             .with_summary(summary)
-            .with_preview(Preview::File { path: shown, start_line: offset, text: shown_text })
+            .with_preview(Preview::File {
+                path: shown,
+                start_line: offset,
+                text: shown_text,
+            })
     }
 }
 
 pub struct WriteFile;
 
 impl WriteFile {
-    async fn plan(&self, input: &Value, ctx: &ToolCtx) -> Result<(PathBuf, String, Option<String>), String> {
+    async fn plan(
+        &self,
+        input: &Value,
+        ctx: &ToolCtx,
+    ) -> Result<(PathBuf, String, Option<String>), String> {
         let p = str_arg(input, "path")?;
         let content = str_arg(input, "content")?;
         let path = ctx.resolve(p);
@@ -162,13 +198,21 @@ impl Tool for WriteFile {
         input["path"].as_str().unwrap_or("").to_string()
     }
     fn paths(&self, input: &Value, ctx: &ToolCtx) -> Vec<PathBuf> {
-        input["path"].as_str().map(|p| vec![ctx.resolve(p)]).unwrap_or_default()
+        input["path"]
+            .as_str()
+            .map(|p| vec![ctx.resolve(p)])
+            .unwrap_or_default()
     }
     async fn preview(&self, input: &Value, ctx: &ToolCtx) -> Result<Option<Preview>, String> {
         let (path, content, old) = self.plan(input, ctx).await?;
         let shown = ctx.display_path(&path);
         let (unified, added, removed) = diff(&shown, old.as_deref().unwrap_or(""), &content);
-        Ok(Some(Preview::Diff { path: shown, unified, added, removed }))
+        Ok(Some(Preview::Diff {
+            path: shown,
+            unified,
+            added,
+            removed,
+        }))
     }
     async fn call(&self, input: Value, ctx: &ToolCtx) -> ToolOutput {
         let (path, content, old) = match self.plan(&input, ctx).await {
@@ -182,12 +226,23 @@ impl Tool for WriteFile {
         ctx.read_files.lock().unwrap().insert(path.clone());
         let (unified, added, removed) = diff(&shown, old.as_deref().unwrap_or(""), &content);
         let (msg, summary) = match old {
-            None => (format!("Created {shown} ({} lines).", content.lines().count()), format!("+{added} · new")),
-            Some(_) => (format!("Wrote {shown} (+{added} −{removed})."), format!("+{added} −{removed}")),
+            None => (
+                format!("Created {shown} ({} lines).", content.lines().count()),
+                format!("+{added} · new"),
+            ),
+            Some(_) => (
+                format!("Wrote {shown} (+{added} −{removed})."),
+                format!("+{added} −{removed}"),
+            ),
         };
         ToolOutput::ok(msg)
             .with_summary(summary)
-            .with_preview(Preview::Diff { path: shown, unified, added, removed })
+            .with_preview(Preview::Diff {
+                path: shown,
+                unified,
+                added,
+                removed,
+            })
     }
 }
 
@@ -206,7 +261,9 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("a.txt"), "one\ntwo\nthree\nfour\n").unwrap();
         let c = ctx(d.path());
-        let out = ReadFile.call(json!({"path":"a.txt","offset":2,"limit":2}), &c).await;
+        let out = ReadFile
+            .call(json!({"path":"a.txt","offset":2,"limit":2}), &c)
+            .await;
         assert!(!out.is_error);
         assert!(out.content.contains("     2\ttwo"));
         assert!(out.content.contains("     3\tthree"));
@@ -219,8 +276,20 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("b.bin"), [0u8, 1, 2]).unwrap();
         let c = ctx(d.path());
-        assert!(ReadFile.call(json!({"path":"nope"}), &c).await.content.contains("does not exist"));
-        assert!(ReadFile.call(json!({"path":"b.bin"}), &c).await.content.contains("binary"));
+        assert!(
+            ReadFile
+                .call(json!({"path":"nope"}), &c)
+                .await
+                .content
+                .contains("does not exist")
+        );
+        assert!(
+            ReadFile
+                .call(json!({"path":"b.bin"}), &c)
+                .await
+                .content
+                .contains("binary")
+        );
     }
 
     #[tokio::test]
@@ -228,13 +297,22 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("x.txt"), "old\n").unwrap();
         let c = ctx(d.path());
-        let out = WriteFile.call(json!({"path":"x.txt","content":"new\n"}), &c).await;
+        let out = WriteFile
+            .call(json!({"path":"x.txt","content":"new\n"}), &c)
+            .await;
         assert!(out.is_error && out.content.contains("Read it"));
         ReadFile.call(json!({"path":"x.txt"}), &c).await;
-        let out = WriteFile.call(json!({"path":"x.txt","content":"new\n"}), &c).await;
+        let out = WriteFile
+            .call(json!({"path":"x.txt","content":"new\n"}), &c)
+            .await;
         assert!(!out.is_error, "{}", out.content);
-        assert_eq!(std::fs::read_to_string(d.path().join("x.txt")).unwrap(), "new\n");
-        let out = WriteFile.call(json!({"path":"sub/dir/new.txt","content":"hi\n"}), &c).await;
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("x.txt")).unwrap(),
+            "new\n"
+        );
+        let out = WriteFile
+            .call(json!({"path":"sub/dir/new.txt","content":"hi\n"}), &c)
+            .await;
         assert!(!out.is_error);
         assert!(d.path().join("sub/dir/new.txt").exists());
     }

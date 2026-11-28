@@ -55,7 +55,11 @@ impl SessionWriter {
         let id = uuid::Uuid::now_v7().to_string();
         let path = dir.join(format!("{id}.jsonl"));
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
-        let mut w = Self { id: id.clone(), path, file };
+        let mut w = Self {
+            id: id.clone(),
+            path,
+            file,
+        };
         w.append(&Record::Meta {
             id,
             created: chrono::Local::now().to_rfc3339(),
@@ -126,22 +130,27 @@ pub fn load_messages(path: &Path) -> Result<(Vec<Message>, Option<String>)> {
 pub fn repair_history(msgs: &mut Vec<Message>) {
     use crate::message::Block;
     if let Some(last) = msgs.last()
-        && last.role == Role::Assistant {
-            let ids: Vec<String> = last.tool_calls().iter().map(|(id, _, _)| id.to_string()).collect();
-            if !ids.is_empty() {
-                msgs.push(Message {
-                    role: Role::User,
-                    content: ids
-                        .into_iter()
-                        .map(|id| Block::ToolResult {
-                            id,
-                            output: "Interrupted before this tool ran.".into(),
-                            is_error: true,
-                        })
-                        .collect(),
-                });
-            }
+        && last.role == Role::Assistant
+    {
+        let ids: Vec<String> = last
+            .tool_calls()
+            .iter()
+            .map(|(id, _, _)| id.to_string())
+            .collect();
+        if !ids.is_empty() {
+            msgs.push(Message {
+                role: Role::User,
+                content: ids
+                    .into_iter()
+                    .map(|id| Block::ToolResult {
+                        id,
+                        output: "Interrupted before this tool ran.".into(),
+                        is_error: true,
+                    })
+                    .collect(),
+            });
         }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -165,13 +174,17 @@ pub fn list_sessions(dir: &Path) -> Vec<SessionInfo> {
         if p.extension().and_then(|x| x.to_str()) != Some("jsonl") {
             continue;
         }
-        let Ok(records) = read_records(&p) else { continue };
+        let Ok(records) = read_records(&p) else {
+            continue;
+        };
         let mut title = String::new();
         let mut turns = 0;
         let mut model = String::new();
         for r in &records {
             match r {
-                Record::Meta { model: m, .. } | Record::ModelChange { model: m } => model = m.clone(),
+                Record::Meta { model: m, .. } | Record::ModelChange { model: m } => {
+                    model = m.clone()
+                }
                 Record::Message { message } if message.role == Role::User => {
                     let t = message.text();
                     if !t.is_empty() {
@@ -187,7 +200,10 @@ pub fn list_sessions(dir: &Path) -> Vec<SessionInfo> {
         if turns == 0 {
             continue;
         }
-        let modified = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+        let modified = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
         out.push(SessionInfo {
             id: p.file_stem().unwrap().to_string_lossy().into_owned(),
             path: p,
@@ -197,7 +213,7 @@ pub fn list_sessions(dir: &Path) -> Vec<SessionInfo> {
             model,
         });
     }
-    out.sort_by(|a, b| b.modified.cmp(&a.modified));
+    out.sort_by_key(|s| std::cmp::Reverse(s.modified));
     out
 }
 
@@ -208,7 +224,13 @@ pub fn timeline(path: &Path) -> Result<String> {
     let mut turn = 0;
     for r in read_records(path)? {
         match r {
-            Record::Meta { id, created, cwd, model, version } => {
+            Record::Meta {
+                id,
+                created,
+                cwd,
+                model,
+                version,
+            } => {
                 s.push_str(&format!("session {id}\ncreated {created}\ncwd     {cwd}\nmodel   {model}\npigeon  {version}\n"));
             }
             Record::Message { message } => {
@@ -218,20 +240,33 @@ pub fn timeline(path: &Path) -> Result<String> {
                             turn += 1;
                             s.push_str(&format!("\n── turn {turn} ──\n› {}\n", text.trim()));
                         }
-                        Block::Text { text } => s.push_str(&format!("  {}\n", text.trim().replace('\n', "\n  "))),
-                        Block::ToolCall { name, input, .. } => {
-                            s.push_str(&format!("  → {name} {}\n", truncate(&input.to_string(), 160)))
+                        Block::Text { text } => {
+                            s.push_str(&format!("  {}\n", text.trim().replace('\n', "\n  ")))
                         }
-                        Block::ToolResult { output, is_error, .. } => s.push_str(&format!(
+                        Block::ToolCall { name, input, .. } => s.push_str(&format!(
+                            "  → {name} {}\n",
+                            truncate(&input.to_string(), 160)
+                        )),
+                        Block::ToolResult {
+                            output, is_error, ..
+                        } => s.push_str(&format!(
                             "    {} {}\n",
                             if *is_error { "✕" } else { "←" },
                             truncate(&output.replace('\n', " ⏎ "), 160)
                         )),
-                        Block::Opaque { provider, .. } => s.push_str(&format!("  [{provider} opaque block]\n")),
+                        Block::Opaque { provider, .. } => {
+                            s.push_str(&format!("  [{provider} opaque block]\n"))
+                        }
                     }
                 }
             }
-            Record::ToolEvent { name, is_error, duration_ms, decision, .. } => s.push_str(&format!(
+            Record::ToolEvent {
+                name,
+                is_error,
+                duration_ms,
+                decision,
+                ..
+            } => s.push_str(&format!(
                 "    {name}: {} in {duration_ms} ms{}\n",
                 if is_error { "error" } else { "ok" },
                 decision.map(|d| format!(" ({d})")).unwrap_or_default()
@@ -267,7 +302,13 @@ pub fn project_key(cwd: &Path) -> String {
         .unwrap_or_else(|| "root".into());
     let clean: String = name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     format!("{clean}-{:016x}", h.finish())
 }
@@ -281,7 +322,10 @@ mod tests {
     fn write_and_load_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
         let mut w = SessionWriter::create(dir.path(), dir.path(), "mock:m").unwrap();
-        w.append(&Record::Message { message: Message::user_text("hello") }).unwrap();
+        w.append(&Record::Message {
+            message: Message::user_text("hello"),
+        })
+        .unwrap();
         w.append(&Record::Message {
             message: Message::assistant(vec![Block::ToolCall {
                 id: "t1".into(),

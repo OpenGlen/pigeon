@@ -82,19 +82,35 @@ pub async fn run(mut built: Built, task: String, output: Output) -> Result<i32> 
                         last_was_text = false;
                     }
                 }
-                AgentEvent::ToolCallFinished { name, is_error, summary, output: o, .. } => {
-                    let mark = if is_error { format!("{red}✕{reset}") } else { format!("{green}●{reset}") };
+                AgentEvent::ToolCallFinished {
+                    name,
+                    is_error,
+                    summary,
+                    output: o,
+                    ..
+                } => {
+                    let mark = if is_error {
+                        format!("{red}✕{reset}")
+                    } else {
+                        format!("{green}●{reset}")
+                    };
                     let detail = summary.unwrap_or_default();
                     let _ = writeln!(err, "{mark} {name:<10} {dim}{detail}{reset}");
                     if is_error {
                         let first = o.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-                        let _ = writeln!(err, "  {dim}{}{reset}", first.chars().take(160).collect::<String>());
+                        let _ = writeln!(
+                            err,
+                            "  {dim}{}{reset}",
+                            first.chars().take(160).collect::<String>()
+                        );
                     }
                 }
                 AgentEvent::ToolCallStarted { name, summary, .. } => {
                     let _ = writeln!(err, "{dim}→ {name} {summary}{reset}");
                 }
-                AgentEvent::PermissionDecided { decision, .. } if decision.starts_with("denied") => {
+                AgentEvent::PermissionDecided { decision, .. }
+                    if decision.starts_with("denied") =>
+                {
                     let _ = writeln!(err, "  {yellow}{decision}{reset}");
                 }
                 AgentEvent::Warning(w) => {

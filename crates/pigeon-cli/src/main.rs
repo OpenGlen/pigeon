@@ -11,7 +11,10 @@ use args::{Args, Cmd};
 
 fn main() {
     let args = Args::parse();
-    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
     let code = match rt.block_on(real_main(args)) {
         Ok(c) => c,
         Err(e) => {
@@ -34,7 +37,9 @@ async fn real_main(args: Args) -> Result<i32> {
         Some(Cmd::Config) => return commands::config(&dirs, &cwd).map(|_| 0),
         Some(Cmd::Doctor) => return commands::doctor(&dirs, &cwd).await.map(|_| 0),
         Some(Cmd::Sessions) => return commands::sessions(&dirs, &cwd).map(|_| 0),
-        Some(Cmd::Inspect { session }) => return commands::inspect(&dirs, &cwd, session).map(|_| 0),
+        Some(Cmd::Inspect { session }) => {
+            return commands::inspect(&dirs, &cwd, session).map(|_| 0);
+        }
         Some(Cmd::Replay { session }) => {
             let path = setup::find_session(&dirs, &cwd, session)?;
             let mut a = args_for_replay(&args);
@@ -72,7 +77,13 @@ fn args_for_replay(a: &Args) -> Args {
     }
 }
 
-async fn run_tui(built: setup::Built, dirs: pigeon_config::Dirs, cwd: std::path::PathBuf, read_only: bool, args: &Args) -> Result<i32> {
+async fn run_tui(
+    built: setup::Built,
+    dirs: pigeon_config::Dirs,
+    cwd: std::path::PathBuf,
+    read_only: bool,
+    args: &Args,
+) -> Result<i32> {
     let open_resume_picker = matches!(args.resume.as_deref(), Some(""));
     let init = pigeon_tui::TuiInit {
         agent: built.agent,

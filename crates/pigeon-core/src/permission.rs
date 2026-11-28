@@ -40,7 +40,11 @@ impl std::str::FromStr for Mode {
             "accept-edits" | "acceptEdits" | "accept_edits" => Mode::AcceptEdits,
             "plan" => Mode::Plan,
             "bypass" => Mode::Bypass,
-            _ => return Err(format!("unknown mode '{s}' (default, accept-edits, plan, bypass)")),
+            _ => {
+                return Err(format!(
+                    "unknown mode '{s}' (default, accept-edits, plan, bypass)"
+                ));
+            }
         })
     }
 }
@@ -141,7 +145,13 @@ impl PermissionState {
         }
     }
 
-    pub fn check(&self, tool: &str, kind: ToolKind, subject: &str, outside_project: bool) -> Verdict {
+    pub fn check(
+        &self,
+        tool: &str,
+        kind: ToolKind,
+        subject: &str,
+        outside_project: bool,
+    ) -> Verdict {
         if self.mode == Mode::Bypass {
             return Verdict::Allow;
         }
@@ -221,16 +231,46 @@ mod tests {
     fn mode_matrix() {
         let p = |m| PermissionState::new(m, &[], &[]);
         use ToolKind::*;
-        assert_eq!(p(Mode::Default).check("read_file", Read, "a", false), Verdict::Allow);
-        assert_eq!(p(Mode::Default).check("edit_file", Write, "a", false), Verdict::Ask);
-        assert_eq!(p(Mode::Default).check("shell", Execute, "ls", false), Verdict::Ask);
-        assert_eq!(p(Mode::Default).check("web_fetch", Network, "x.com", false), Verdict::Ask);
-        assert_eq!(p(Mode::AcceptEdits).check("edit_file", Write, "a", false), Verdict::Allow);
-        assert_eq!(p(Mode::AcceptEdits).check("shell", Execute, "ls", false), Verdict::Ask);
-        assert!(matches!(p(Mode::Plan).check("edit_file", Write, "a", false), Verdict::Deny(_)));
-        assert!(matches!(p(Mode::Plan).check("shell", Execute, "ls", false), Verdict::Deny(_)));
-        assert_eq!(p(Mode::Plan).check("read_file", Read, "a", false), Verdict::Allow);
-        assert_eq!(p(Mode::Bypass).check("shell", Execute, "rm -rf /", true), Verdict::Allow);
+        assert_eq!(
+            p(Mode::Default).check("read_file", Read, "a", false),
+            Verdict::Allow
+        );
+        assert_eq!(
+            p(Mode::Default).check("edit_file", Write, "a", false),
+            Verdict::Ask
+        );
+        assert_eq!(
+            p(Mode::Default).check("shell", Execute, "ls", false),
+            Verdict::Ask
+        );
+        assert_eq!(
+            p(Mode::Default).check("web_fetch", Network, "x.com", false),
+            Verdict::Ask
+        );
+        assert_eq!(
+            p(Mode::AcceptEdits).check("edit_file", Write, "a", false),
+            Verdict::Allow
+        );
+        assert_eq!(
+            p(Mode::AcceptEdits).check("shell", Execute, "ls", false),
+            Verdict::Ask
+        );
+        assert!(matches!(
+            p(Mode::Plan).check("edit_file", Write, "a", false),
+            Verdict::Deny(_)
+        ));
+        assert!(matches!(
+            p(Mode::Plan).check("shell", Execute, "ls", false),
+            Verdict::Deny(_)
+        ));
+        assert_eq!(
+            p(Mode::Plan).check("read_file", Read, "a", false),
+            Verdict::Allow
+        );
+        assert_eq!(
+            p(Mode::Bypass).check("shell", Execute, "rm -rf /", true),
+            Verdict::Allow
+        );
     }
 
     #[test]
@@ -240,16 +280,33 @@ mod tests {
             &["shell:cargo test*".into()],
             &["shell:rm -rf*".into()],
         );
-        assert_eq!(s.check("shell", ToolKind::Execute, "cargo test -q", false), Verdict::Allow);
-        assert!(matches!(s.check("shell", ToolKind::Execute, "rm -rf target", false), Verdict::Deny(_)));
-        assert_eq!(s.check("read_file", ToolKind::Read, "/etc/passwd", true), Verdict::Ask);
+        assert_eq!(
+            s.check("shell", ToolKind::Execute, "cargo test -q", false),
+            Verdict::Allow
+        );
+        assert!(matches!(
+            s.check("shell", ToolKind::Execute, "rm -rf target", false),
+            Verdict::Deny(_)
+        ));
+        assert_eq!(
+            s.check("read_file", ToolKind::Read, "/etc/passwd", true),
+            Verdict::Ask
+        );
         let ae = PermissionState::new(Mode::AcceptEdits, &[], &[]);
-        assert_eq!(ae.check("write_file", ToolKind::Write, "/tmp/x", true), Verdict::Ask);
+        assert_eq!(
+            ae.check("write_file", ToolKind::Write, "/tmp/x", true),
+            Verdict::Ask
+        );
     }
 
     #[test]
     fn session_rule_prefix() {
-        let r = PermissionState::session_rule_for("shell", ToolKind::Execute, "cargo add clap --features derive").unwrap();
+        let r = PermissionState::session_rule_for(
+            "shell",
+            ToolKind::Execute,
+            "cargo add clap --features derive",
+        )
+        .unwrap();
         assert_eq!(r.to_string(), "shell:cargo add*");
         let r = PermissionState::session_rule_for("shell", ToolKind::Execute, "ls -la").unwrap();
         assert_eq!(r.to_string(), "shell:ls*");

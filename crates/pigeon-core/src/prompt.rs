@@ -73,7 +73,11 @@ pub fn build_system_prompt(env: &EnvInfo, files: &[InstructionFile]) -> String {
     if !files.is_empty() {
         s.push_str("\n# Instructions from the user's files\nThese files were written by the user for this project or for all projects. Follow them.\n");
         for f in files {
-            s.push_str(&format!("\n## {}\n\n{}\n", f.path.display(), f.content.trim()));
+            s.push_str(&format!(
+                "\n## {}\n\n{}\n",
+                f.path.display(),
+                f.content.trim()
+            ));
         }
     }
     s

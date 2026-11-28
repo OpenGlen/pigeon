@@ -25,3 +25,4 @@ pulldown-cmark.workspace = true
 syntect.workspace = true
 unicode-width.workspace = true
 chrono.workspace = true
+ignore.workspace = true

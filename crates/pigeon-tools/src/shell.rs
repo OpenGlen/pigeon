@@ -14,7 +14,11 @@ pub struct Shell;
 #[async_trait]
 impl Tool for Shell {
     fn spec(&self) -> ToolSpec {
-        let shell = if cfg!(windows) { "PowerShell" } else { "bash (or sh)" };
+        let shell = if cfg!(windows) {
+            "PowerShell"
+        } else {
+            "bash (or sh)"
+        };
         ToolSpec {
             name: "shell".into(),
             description: format!(
@@ -40,7 +44,11 @@ impl Tool for Shell {
     fn describe(&self, input: &Value) -> String {
         let c = input["command"].as_str().unwrap_or("");
         let first = c.lines().next().unwrap_or("");
-        if c.lines().count() > 1 { format!("{first} …") } else { first.to_string() }
+        if c.lines().count() > 1 {
+            format!("{first} …")
+        } else {
+            first.to_string()
+        }
     }
     fn rule_subject(&self, input: &Value) -> String {
         input["command"].as_str().unwrap_or("").trim().to_string()
@@ -51,7 +59,10 @@ impl Tool for Shell {
             return Err("command is empty".into());
         }
         let cwd = ctx.cwd.lock().unwrap().clone();
-        Ok(Some(Preview::Command { command: c.to_string(), cwd: cwd.display().to_string() }))
+        Ok(Some(Preview::Command {
+            command: c.to_string(),
+            cwd: cwd.display().to_string(),
+        }))
     }
     async fn call(&self, input: Value, ctx: &ToolCtx) -> ToolOutput {
         let command = match str_arg(&input, "command") {
@@ -59,18 +70,30 @@ impl Tool for Shell {
             Ok(_) => return ToolOutput::error("command is empty"),
             Err(e) => return ToolOutput::error(e),
         };
-        let timeout = opt_u64(&input, "timeout_secs").unwrap_or(DEFAULT_TIMEOUT).clamp(1, MAX_TIMEOUT);
+        let timeout = opt_u64(&input, "timeout_secs")
+            .unwrap_or(DEFAULT_TIMEOUT)
+            .clamp(1, MAX_TIMEOUT);
         let cwd = ctx.cwd.lock().unwrap().clone();
-        let cwd = if cwd.is_dir() { cwd } else { ctx.project_root.clone() };
-        let spec = ExecSpec { command, cwd: cwd.clone(), timeout: Duration::from_secs(timeout), on_output: ctx.output.clone() };
+        let cwd = if cwd.is_dir() {
+            cwd
+        } else {
+            ctx.project_root.clone()
+        };
+        let spec = ExecSpec {
+            command,
+            cwd: cwd.clone(),
+            timeout: Duration::from_secs(timeout),
+            on_output: ctx.output.clone(),
+        };
         let out = match ctx.executor.run(spec, ctx.cancel.clone()).await {
             Ok(o) => o,
             Err(e) => return ToolOutput::error(format!("could not run the command: {e:#}")),
         };
         if let Some(c) = &out.final_cwd
-            && c.is_dir() {
-                *ctx.cwd.lock().unwrap() = c.clone();
-            }
+            && c.is_dir()
+        {
+            *ctx.cwd.lock().unwrap() = c.clone();
+        }
         let mut s = String::new();
         if !out.stdout.trim().is_empty() {
             s.push_str(out.stdout.trim_end());
@@ -98,10 +121,16 @@ impl Tool for Shell {
             (code != 0, format!("exit {code}"))
         };
         if let Some(c) = &out.final_cwd
-            && *c != cwd {
-                s.push_str(&format!("\n[working directory is now {}]", c.display()));
-            }
-        ToolOutput { content: s, is_error, summary: Some(summary), preview: None }
+            && *c != cwd
+        {
+            s.push_str(&format!("\n[working directory is now {}]", c.display()));
+        }
+        ToolOutput {
+            content: s,
+            is_error,
+            summary: Some(summary),
+            preview: None,
+        }
     }
 }
 

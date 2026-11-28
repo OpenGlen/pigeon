@@ -14,8 +14,8 @@ use anyhow::Result;
 use pigeon_core::Provider;
 
 pub use http::Capture;
+pub use presets::{Kind, PRESETS, Preset};
 pub use reqwest;
-pub use presets::{Kind, Preset, PRESETS};
 
 /// Everything needed to construct a provider.
 #[derive(Clone, Debug)]
@@ -50,7 +50,11 @@ impl ProviderSpec {
     }
 }
 
-pub fn build(spec: ProviderSpec, http: reqwest::Client, capture: Option<Arc<Capture>>) -> Result<Arc<dyn Provider>> {
+pub fn build(
+    spec: ProviderSpec,
+    http: reqwest::Client,
+    capture: Option<Arc<Capture>>,
+) -> Result<Arc<dyn Provider>> {
     Ok(match spec.kind {
         Kind::Anthropic => Arc::new(anthropic::Anthropic::new(spec, http, capture)),
         Kind::OpenAiCompat => Arc::new(openai_compat::OpenAiCompat::new(spec, http, capture)),

@@ -46,7 +46,11 @@ impl std::str::FromStr for Effort {
             "high" => Effort::High,
             "xhigh" => Effort::Xhigh,
             "max" => Effort::Max,
-            _ => return Err(format!("unknown effort '{s}' (low, medium, high, xhigh, max)")),
+            _ => {
+                return Err(format!(
+                    "unknown effort '{s}' (low, medium, high, xhigh, max)"
+                ));
+            }
         })
     }
 }

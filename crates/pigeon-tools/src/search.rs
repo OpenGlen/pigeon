@@ -7,7 +7,9 @@ use std::time::SystemTime;
 use async_trait::async_trait;
 use globset::{Glob as GlobPat, GlobBuilder, GlobMatcher};
 use grep_regex::RegexMatcherBuilder;
-use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkContextKind, SinkMatch};
+use grep_searcher::{
+    BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkContextKind, SinkMatch,
+};
 use ignore::WalkBuilder;
 use pigeon_core::{Tool, ToolCtx, ToolKind, ToolOutput, ToolSpec};
 use serde_json::{Value, json};
@@ -18,14 +20,23 @@ const MAX_GLOB: usize = 200;
 
 fn walker(base: &Path) -> WalkBuilder {
     let mut w = WalkBuilder::new(base);
-    w.hidden(true).git_ignore(true).git_global(true).git_exclude(true).parents(true).follow_links(false);
+    w.hidden(true)
+        .git_ignore(true)
+        .git_global(true)
+        .git_exclude(true)
+        .parents(true)
+        .follow_links(false);
     w.filter_entry(|e| e.file_name() != ".git");
     w
 }
 
 fn compile_glob(pattern: &str) -> Result<GlobMatcher, String> {
     // A bare pattern like `*.rs` matches at any depth.
-    let p = if !pattern.contains('/') && !pattern.starts_with("**") { format!("**/{pattern}") } else { pattern.to_string() };
+    let p = if !pattern.contains('/') && !pattern.starts_with("**") {
+        format!("**/{pattern}")
+    } else {
+        pattern.to_string()
+    };
     GlobBuilder::new(&p)
         .literal_separator(true)
         .build()
@@ -83,13 +94,23 @@ impl Tool for Glob {
                 }
                 let rel = e.path().strip_prefix(&base).unwrap_or(e.path());
                 if m.is_match(rel) {
-                    let t = e.metadata().ok().and_then(|m| m.modified().ok()).unwrap_or(SystemTime::UNIX_EPOCH);
+                    let t = e
+                        .metadata()
+                        .ok()
+                        .and_then(|m| m.modified().ok())
+                        .unwrap_or(SystemTime::UNIX_EPOCH);
                     hits.push((t, e.path().to_path_buf()));
                 }
             }
             hits.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
             let total = hits.len();
-            Ok((hits.into_iter().take(MAX_GLOB).map(|(_, p)| ctx2.display_path(&p)).collect(), total))
+            Ok((
+                hits.into_iter()
+                    .take(MAX_GLOB)
+                    .map(|(_, p)| ctx2.display_path(&p))
+                    .collect(),
+                total,
+            ))
         })
         .await;
         match res {
@@ -99,7 +120,10 @@ impl Tool for Glob {
                 }
                 let mut s = files.join("\n");
                 if total > files.len() {
-                    s.push_str(&format!("\n[{} more files not shown; narrow the pattern]", total - files.len()));
+                    s.push_str(&format!(
+                        "\n[{} more files not shown; narrow the pattern]",
+                        total - files.len()
+                    ));
                 }
                 ToolOutput::ok(s).with_summary(format!("{total} files"))
             }
@@ -125,7 +149,8 @@ impl Sink for Collect<'_> {
         let n = m.line_number().unwrap_or(0);
         let text = String::from_utf8_lossy(m.bytes());
         for (i, l) in text.lines().enumerate() {
-            self.lines.push(format!("{}:{}:{}", self.path, n as usize + i, clip(l)));
+            self.lines
+                .push(format!("{}:{}:{}", self.path, n as usize + i, clip(l)));
         }
         Ok(self.matches < self.limit)
     }
@@ -135,7 +160,12 @@ impl Sink for Collect<'_> {
         }
         let n = c.line_number().unwrap_or(0);
         let text = String::from_utf8_lossy(c.bytes());
-        self.lines.push(format!("{}-{}-{}", self.path, n, clip(text.trim_end_matches(['\n', '\r']))));
+        self.lines.push(format!(
+            "{}-{}-{}",
+            self.path,
+            n,
+            clip(text.trim_end_matches(['\n', '\r']))
+        ));
         Ok(true)
     }
     fn context_break(&mut self, _s: &Searcher) -> Result<bool, Self::Error> {
@@ -145,7 +175,11 @@ impl Sink for Collect<'_> {
 }
 
 fn clip(l: &str) -> String {
-    if l.chars().count() > 300 { format!("{}…", l.chars().take(300).collect::<String>()) } else { l.to_string() }
+    if l.chars().count() > 300 {
+        format!("{}…", l.chars().take(300).collect::<String>())
+    } else {
+        l.to_string()
+    }
 }
 
 #[async_trait]
@@ -209,7 +243,11 @@ impl Tool for Grep {
                 .build(&pattern)
                 .map_err(|e| format!("invalid regex: {e}"))?;
             let gm = match &glob {
-                Some(g) => Some(GlobPat::new(g).map_err(|e| format!("invalid glob: {e}"))?.compile_matcher()),
+                Some(g) => Some(
+                    GlobPat::new(g)
+                        .map_err(|e| format!("invalid glob: {e}"))?
+                        .compile_matcher(),
+                ),
                 None => None,
             };
             let mut searcher = SearcherBuilder::new()
@@ -234,13 +272,23 @@ impl Tool for Grep {
                     }
                 }
                 let shown = ctx2.display_path(e.path());
-                let remaining = if mode == "content" { limit.saturating_sub(total) } else { usize::MAX };
+                let remaining = if mode == "content" {
+                    limit.saturating_sub(total)
+                } else {
+                    usize::MAX
+                };
                 if remaining == 0 {
                     truncated = true;
                     break;
                 }
-                let mut sink = Collect { path: &shown, lines: Vec::new(), matches: 0, limit: remaining };
-                if searcher.search_path(&matcher, e.path(), &mut sink).is_err() || sink.matches == 0 {
+                let mut sink = Collect {
+                    path: &shown,
+                    lines: Vec::new(),
+                    matches: 0,
+                    limit: remaining,
+                };
+                if searcher.search_path(&matcher, e.path(), &mut sink).is_err() || sink.matches == 0
+                {
                     continue;
                 }
                 files += 1;
@@ -264,7 +312,9 @@ impl Tool for Grep {
             }
             let mut s = out.join("\n");
             if truncated {
-                s.push_str(&format!("\n[results stopped at {limit}; narrow the search]"));
+                s.push_str(&format!(
+                    "\n[results stopped at {limit}; narrow the search]"
+                ));
             }
             Ok((s, files, total))
         })
@@ -295,7 +345,11 @@ mod tests {
         std::fs::create_dir_all(p.join("src/inner")).unwrap();
         std::fs::create_dir_all(p.join("target")).unwrap();
         std::fs::write(p.join(".gitignore"), "target/\n").unwrap();
-        std::fs::write(p.join("src/main.rs"), "fn main() {\n    println!(\"hello\");\n}\n").unwrap();
+        std::fs::write(
+            p.join("src/main.rs"),
+            "fn main() {\n    println!(\"hello\");\n}\n",
+        )
+        .unwrap();
         std::fs::write(p.join("src/inner/lib.rs"), "pub fn hello() {}\n").unwrap();
         std::fs::write(p.join("target/gen.rs"), "fn hello() {}\n").unwrap();
         std::fs::write(p.join("README.md"), "Hello world\n").unwrap();
@@ -319,12 +373,21 @@ mod tests {
     #[tokio::test]
     async fn grep_modes() {
         let (_d, c) = tree();
-        let out = Grep.call(json!({"pattern":"hello","glob":"*.rs"}), &c).await;
+        let out = Grep
+            .call(json!({"pattern":"hello","glob":"*.rs"}), &c)
+            .await;
         assert!(out.content.contains("src/main.rs") && out.content.contains("src/inner/lib.rs"));
         assert!(!out.content.contains("target"));
-        let out = Grep.call(json!({"pattern":"println","mode":"content"}), &c).await;
+        let out = Grep
+            .call(json!({"pattern":"println","mode":"content"}), &c)
+            .await;
         assert!(out.content.contains("src/main.rs:2:"), "{}", out.content);
-        let out = Grep.call(json!({"pattern":"HELLO","case_insensitive":true,"mode":"count"}), &c).await;
+        let out = Grep
+            .call(
+                json!({"pattern":"HELLO","case_insensitive":true,"mode":"count"}),
+                &c,
+            )
+            .await;
         assert!(out.content.contains("README.md:1"));
         let out = Grep.call(json!({"pattern":"("}), &c).await;
         assert!(out.is_error);

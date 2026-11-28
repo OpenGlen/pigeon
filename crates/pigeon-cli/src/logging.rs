@@ -12,13 +12,16 @@ pub fn init(dir: &Path, level: Option<&str>) -> Option<WorkerGuard> {
     let appender = tracing_appender::rolling::daily(dir, "pigeon.log");
     let (writer, guard) = tracing_appender::non_blocking(appender);
     let filter = match level {
-        Some(l) if !l.contains('=') && !l.contains(',') => {
-            EnvFilter::new(format!("warn,pigeon_core={l},pigeon_providers={l},pigeon_tools={l},pigeon_config={l},pigeon_tui={l},pigeon={l}"))
-        }
+        Some(l) if !l.contains('=') && !l.contains(',') => EnvFilter::new(format!(
+            "warn,pigeon_core={l},pigeon_providers={l},pigeon_tools={l},pigeon_config={l},pigeon_tui={l},pigeon={l}"
+        )),
         Some(l) => EnvFilter::try_new(l).unwrap_or_else(|_| EnvFilter::new(DEFAULT)),
         None => EnvFilter::new(DEFAULT),
     };
-    let file_layer = tracing_subscriber::fmt::layer().with_writer(writer).with_ansi(false).with_target(true);
+    let file_layer = tracing_subscriber::fmt::layer()
+        .with_writer(writer)
+        .with_ansi(false)
+        .with_target(true);
     let registry = tracing_subscriber::registry().with(filter).with(file_layer);
     #[cfg(feature = "tokio-console")]
     let registry = registry.with(console_subscriber::spawn());

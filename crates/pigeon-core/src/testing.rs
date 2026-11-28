@@ -34,17 +34,29 @@ impl MockProvider {
     pub fn text(t: &str) -> Vec<Event> {
         vec![
             Event::TextDelta { text: t.into() },
-            Event::Stop { reason: StopReason::EndTurn },
+            Event::Stop {
+                reason: StopReason::EndTurn,
+            },
         ]
     }
 
     /// A response calling one tool.
     pub fn tool_call(id: &str, name: &str, input: Value) -> Vec<Event> {
         vec![
-            Event::ToolCallStart { index: 0, id: id.into(), name: name.into(), extra: None },
-            Event::ToolCallArgsDelta { index: 0, json: input.to_string() },
+            Event::ToolCallStart {
+                index: 0,
+                id: id.into(),
+                name: name.into(),
+                extra: None,
+            },
+            Event::ToolCallArgsDelta {
+                index: 0,
+                json: input.to_string(),
+            },
             Event::ToolCallEnd { index: 0 },
-            Event::Stop { reason: StopReason::ToolUse },
+            Event::Stop {
+                reason: StopReason::ToolUse,
+            },
         ]
     }
 
@@ -52,11 +64,21 @@ impl MockProvider {
     pub fn tool_calls(calls: &[(&str, &str, Value)]) -> Vec<Event> {
         let mut ev = Vec::new();
         for (i, (id, name, input)) in calls.iter().enumerate() {
-            ev.push(Event::ToolCallStart { index: i, id: (*id).into(), name: (*name).into(), extra: None });
-            ev.push(Event::ToolCallArgsDelta { index: i, json: input.to_string() });
+            ev.push(Event::ToolCallStart {
+                index: i,
+                id: (*id).into(),
+                name: (*name).into(),
+                extra: None,
+            });
+            ev.push(Event::ToolCallArgsDelta {
+                index: i,
+                json: input.to_string(),
+            });
             ev.push(Event::ToolCallEnd { index: i });
         }
-        ev.push(Event::Stop { reason: StopReason::ToolUse });
+        ev.push(Event::Stop {
+            reason: StopReason::ToolUse,
+        });
         ev
     }
 }
@@ -86,7 +108,10 @@ pub struct RecordingProvider {
 
 impl RecordingProvider {
     pub fn new(inner: Arc<dyn Provider>, path: impl Into<PathBuf>) -> Self {
-        Self { inner, path: path.into() }
+        Self {
+            inner,
+            path: path.into(),
+        }
     }
 }
 
@@ -130,7 +155,10 @@ impl ReplayProvider {
         for line in text.lines().filter(|l| !l.trim().is_empty()) {
             responses.push(serde_json::from_str::<Vec<Event>>(line)?);
         }
-        Ok(Self { inner: MockProvider::new(responses), name: name.into() })
+        Ok(Self {
+            inner: MockProvider::new(responses),
+            name: name.into(),
+        })
     }
 }
 
@@ -141,5 +169,66 @@ impl Provider for ReplayProvider {
     }
     async fn stream(&self, req: ProviderRequest) -> Result<EventStream> {
         self.inner.stream(req).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message::Message;
+    use futures::StreamExt;
+
+    fn req() -> ProviderRequest {
+        ProviderRequest {
+            model: "m".into(),
+            system: String::new(),
+            messages: vec![Message::user_text("x")],
+            tools: vec![],
+            max_tokens: 10,
+            effort: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn record_then_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rec.jsonl");
+        let inner: Arc<dyn Provider> = Arc::new(MockProvider::new(vec![
+            MockProvider::text("one"),
+            MockProvider::text("two"),
+        ]));
+        let rec = RecordingProvider::new(inner, &path);
+        for _ in 0..2 {
+            let evs: Vec<_> = rec.stream(req()).await.unwrap().collect().await;
+            assert_eq!(evs.len(), 2);
+        }
+        // the recorder writes after the stream ends; give its task a moment
+        for _ in 0..50 {
+            if std::fs::read_to_string(&path)
+                .map(|s| s.lines().count() == 2)
+                .unwrap_or(false)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let rp = ReplayProvider::load(&path, "mock").unwrap();
+        let first: Vec<Event> = rp
+            .stream(req())
+            .await
+            .unwrap()
+            .map(|e| e.unwrap())
+            .collect()
+            .await;
+        assert_eq!(first[0], Event::TextDelta { text: "one".into() });
+        let second: Vec<Event> = rp
+            .stream(req())
+            .await
+            .unwrap()
+            .map(|e| e.unwrap())
+            .collect()
+            .await;
+        assert_eq!(second[0], Event::TextDelta { text: "two".into() });
+        assert!(rp.stream(req()).await.is_err());
     }
 }

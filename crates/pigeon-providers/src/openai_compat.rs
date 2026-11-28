@@ -7,7 +7,9 @@ use std::sync::Arc;
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use futures::StreamExt;
-use pigeon_core::{Block, Event, EventStream, Message, Provider, ProviderRequest, Role, StopReason, Usage};
+use pigeon_core::{
+    Block, Event, EventStream, Message, Provider, ProviderRequest, Role, StopReason, Usage,
+};
 use serde_json::{Value, json};
 
 use crate::ProviderSpec;
@@ -21,7 +23,11 @@ pub struct OpenAiCompat {
 
 impl OpenAiCompat {
     pub fn new(spec: ProviderSpec, http: reqwest::Client, capture: Option<Arc<Capture>>) -> Self {
-        Self { spec, http, capture }
+        Self {
+            spec,
+            http,
+            capture,
+        }
     }
 
     fn streaming(&self, req: &ProviderRequest) -> bool {
@@ -32,7 +38,11 @@ impl OpenAiCompat {
         let mut messages = vec![json!({"role": "system", "content": req.system})];
         messages.extend(to_messages(&req.messages));
         let mut body = json!({"model": req.model, "messages": messages});
-        let tok_key = if self.spec.max_completion_tokens { "max_completion_tokens" } else { "max_tokens" };
+        let tok_key = if self.spec.max_completion_tokens {
+            "max_completion_tokens"
+        } else {
+            "max_tokens"
+        };
         body[tok_key] = json!(req.max_tokens);
         if !req.tools.is_empty() {
             body["tools"] = Value::Array(
@@ -46,16 +56,16 @@ impl OpenAiCompat {
             body["stream"] = json!(true);
             body["stream_options"] = json!({"include_usage": true});
         }
-        if self.spec.name == "openai" {
-            if let Some(e) = req.effort {
-                // OpenAI reasoning models take low/medium/high.
-                let v = match e {
-                    pigeon_core::Effort::Low => "low",
-                    pigeon_core::Effort::Medium => "medium",
-                    _ => "high",
-                };
-                body["reasoning_effort"] = json!(v);
-            }
+        if self.spec.name == "openai"
+            && let Some(e) = req.effort
+        {
+            // OpenAI reasoning models take low/medium/high.
+            let v = match e {
+                pigeon_core::Effort::Low => "low",
+                pigeon_core::Effort::Medium => "medium",
+                _ => "high",
+            };
+            body["reasoning_effort"] = json!(v);
         }
         body
     }
@@ -70,9 +80,19 @@ pub fn to_messages(msgs: &[Message]) -> Vec<Value> {
                 let mut text = Vec::new();
                 for b in &m.content {
                     match b {
-                        Block::ToolResult { id, output, is_error } => {
-                            let content = if *is_error { format!("Error: {output}") } else { output.clone() };
-                            out.push(json!({"role": "tool", "tool_call_id": id, "content": content}));
+                        Block::ToolResult {
+                            id,
+                            output,
+                            is_error,
+                        } => {
+                            let content = if *is_error {
+                                format!("Error: {output}")
+                            } else {
+                                output.clone()
+                            };
+                            out.push(
+                                json!({"role": "tool", "tool_call_id": id, "content": content}),
+                            );
                         }
                         Block::Text { text: t } => text.push(t.clone()),
                         _ => {}
@@ -86,20 +106,32 @@ pub fn to_messages(msgs: &[Message]) -> Vec<Value> {
                 let text: Vec<&str> = m
                     .content
                     .iter()
-                    .filter_map(|b| if let Block::Text { text } = b { Some(text.as_str()) } else { None })
+                    .filter_map(|b| {
+                        if let Block::Text { text } = b {
+                            Some(text.as_str())
+                        } else {
+                            None
+                        }
+                    })
                     .collect();
                 let calls: Vec<Value> = m
                     .content
                     .iter()
                     .filter_map(|b| match b {
-                        Block::ToolCall { id, name, input, .. } => Some(json!({
+                        Block::ToolCall {
+                            id, name, input, ..
+                        } => Some(json!({
                             "id": id, "type": "function",
                             "function": {"name": name, "arguments": input.to_string()}})),
                         _ => None,
                     })
                     .collect();
                 let mut msg = json!({"role": "assistant"});
-                msg["content"] = if text.is_empty() { Value::Null } else { json!(text.join("\n\n")) };
+                msg["content"] = if text.is_empty() {
+                    Value::Null
+                } else {
+                    json!(text.join("\n\n"))
+                };
                 if !calls.is_empty() {
                     msg["tool_calls"] = Value::Array(calls);
                 }
@@ -124,14 +156,19 @@ fn usage(u: &Value) -> Option<Event> {
     if !u.is_object() {
         return None;
     }
-    let cached = u.pointer("/prompt_tokens_details/cached_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+    let cached = u
+        .pointer("/prompt_tokens_details/cached_tokens")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
     let input = u["prompt_tokens"].as_u64().unwrap_or(0);
-    Some(Event::Usage { usage: Usage {
-        input: input.saturating_sub(cached),
-        output: u["completion_tokens"].as_u64().unwrap_or(0),
-        cache_read: cached,
-        cache_write: 0,
-    } })
+    Some(Event::Usage {
+        usage: Usage {
+            input: input.saturating_sub(cached),
+            output: u["completion_tokens"].as_u64().unwrap_or(0),
+            cache_read: cached,
+            cache_write: 0,
+        },
+    })
 }
 
 #[derive(Default)]
@@ -145,32 +182,50 @@ impl State {
     fn chunk(&mut self, v: &Value) -> Vec<Result<Event>> {
         let mut out = Vec::new();
         if let Some(e) = v.get("error") {
-            let msg = e["message"].as_str().map(String::from).unwrap_or_else(|| e.to_string());
+            let msg = e["message"]
+                .as_str()
+                .map(String::from)
+                .unwrap_or_else(|| e.to_string());
             return vec![Err(anyhow!("provider error: {msg}"))];
         }
         if let Some(choice) = v["choices"].get(0) {
             let d = &choice["delta"];
-            if let Some(t) = d["content"].as_str() {
-                if !t.is_empty() {
-                    out.push(Ok(Event::TextDelta { text: t.into() }));
-                }
+            if let Some(t) = d["content"].as_str()
+                && !t.is_empty()
+            {
+                out.push(Ok(Event::TextDelta { text: t.into() }));
             }
             if let Some(calls) = d["tool_calls"].as_array() {
                 for (pos, c) in calls.iter().enumerate() {
                     let idx = c["index"].as_u64().map(|i| i as usize).unwrap_or(pos);
                     let name = c["function"]["name"].as_str().unwrap_or("");
                     let id = c["id"].as_str().unwrap_or("");
-                    if !self.started.contains(&idx) || (!name.is_empty() && !self.named.contains(&idx)) {
+                    if !self.started.contains(&idx)
+                        || (!name.is_empty() && !self.named.contains(&idx))
+                    {
                         self.started.insert(idx);
                         if !name.is_empty() {
                             self.named.insert(idx);
                         }
-                        out.push(Ok(Event::ToolCallStart { index: idx, id: id.into(), name: name.into(), extra: None }));
+                        out.push(Ok(Event::ToolCallStart {
+                            index: idx,
+                            id: id.into(),
+                            name: name.into(),
+                            extra: None,
+                        }));
                     }
                     // Arguments usually arrive as string fragments; some servers send an object.
                     match &c["function"]["arguments"] {
-                        Value::String(s) if !s.is_empty() => out.push(Ok(Event::ToolCallArgsDelta { index: idx, json: s.clone() })),
-                        Value::Object(_) => out.push(Ok(Event::ToolCallArgsDelta { index: idx, json: c["function"]["arguments"].to_string() })),
+                        Value::String(s) if !s.is_empty() => {
+                            out.push(Ok(Event::ToolCallArgsDelta {
+                                index: idx,
+                                json: s.clone(),
+                            }))
+                        }
+                        Value::Object(_) => out.push(Ok(Event::ToolCallArgsDelta {
+                            index: idx,
+                            json: c["function"]["arguments"].to_string(),
+                        })),
                         _ => {}
                     }
                 }
@@ -186,7 +241,11 @@ impl State {
     }
 
     fn end(&mut self) -> Vec<Result<Event>> {
-        let mut out: Vec<Result<Event>> = self.started.iter().map(|&i| Ok(Event::ToolCallEnd { index: i })).collect();
+        let mut out: Vec<Result<Event>> = self
+            .started
+            .iter()
+            .map(|&i| Ok(Event::ToolCallEnd { index: i }))
+            .collect();
         let stop = match self.stop.take() {
             // Some servers say "stop" even when they called tools.
             Some(StopReason::EndTurn) | None if !self.started.is_empty() => StopReason::ToolUse,
@@ -203,13 +262,16 @@ fn full_response(v: &Value) -> Vec<Result<Event>> {
     let mut st = State::default();
     let mut out = Vec::new();
     if let Some(e) = v.get("error") {
-        return vec![Err(anyhow!("provider error: {}", e["message"].as_str().unwrap_or(&e.to_string())))];
+        return vec![Err(anyhow!(
+            "provider error: {}",
+            e["message"].as_str().unwrap_or(&e.to_string())
+        ))];
     }
     let msg = &v["choices"][0]["message"];
-    if let Some(t) = msg["content"].as_str() {
-        if !t.is_empty() {
-            out.push(Ok(Event::TextDelta { text: t.into() }));
-        }
+    if let Some(t) = msg["content"].as_str()
+        && !t.is_empty()
+    {
+        out.push(Ok(Event::TextDelta { text: t.into() }));
     }
     if let Some(calls) = msg["tool_calls"].as_array() {
         for (i, c) in calls.iter().enumerate() {
@@ -224,7 +286,10 @@ fn full_response(v: &Value) -> Vec<Result<Event>> {
                 Value::String(s) => s.clone(),
                 other => other.to_string(),
             };
-            out.push(Ok(Event::ToolCallArgsDelta { index: i, json: args }));
+            out.push(Ok(Event::ToolCallArgsDelta {
+                index: i,
+                json: args,
+            }));
         }
     }
     if let Some(r) = v["choices"][0]["finish_reason"].as_str() {
@@ -246,8 +311,14 @@ impl Provider for OpenAiCompat {
     async fn stream(&self, req: ProviderRequest) -> Result<EventStream> {
         let body = self.body(&req);
         let streaming = body.get("stream").is_some();
-        let url = format!("{}/chat/completions", self.spec.base_url.trim_end_matches('/'));
-        let cap = self.capture.as_ref().map(|c| (c.clone(), c.request(&url, &body)));
+        let url = format!(
+            "{}/chat/completions",
+            self.spec.base_url.trim_end_matches('/')
+        );
+        let cap = self
+            .capture
+            .as_ref()
+            .map(|c| (c.clone(), c.request(&url, &body)));
         let what = format!("{} API", self.spec.name);
         let resp = send_with_retry(
             || {
@@ -272,7 +343,8 @@ impl Provider for OpenAiCompat {
             if let Some((c, n)) = &cap {
                 c.append(*n, &text);
             }
-            let v: Value = serde_json::from_str(&text).map_err(|e| anyhow!("unexpected response from {what}: {e}"))?;
+            let v: Value = serde_json::from_str(&text)
+                .map_err(|e| anyhow!("unexpected response from {what}: {e}"))?;
             return Ok(Box::pin(futures::stream::iter(full_response(&v))));
         }
 
@@ -322,12 +394,34 @@ mod tests {
             messages: vec![
                 Message::user_text("hi"),
                 Message::assistant(vec![
-                    Block::Text { text: "checking".into() },
-                    Block::ToolCall { id: "c1".into(), name: "glob".into(), input: json!({"pattern":"*"}), extra: None },
+                    Block::Text {
+                        text: "checking".into(),
+                    },
+                    Block::ToolCall {
+                        id: "c1".into(),
+                        name: "glob".into(),
+                        input: json!({"pattern":"*"}),
+                        extra: None,
+                    },
                 ]),
-                Message { role: Role::User, content: vec![Block::ToolResult { id: "c1".into(), output: "a.rs".into(), is_error: false }] },
+                Message {
+                    role: Role::User,
+                    content: vec![Block::ToolResult {
+                        id: "c1".into(),
+                        output: "a.rs".into(),
+                        is_error: false,
+                    }],
+                },
             ],
-            tools: if tools { vec![ToolSpec { name: "glob".into(), description: "d".into(), schema: json!({"type":"object"}) }] } else { vec![] },
+            tools: if tools {
+                vec![ToolSpec {
+                    name: "glob".into(),
+                    description: "d".into(),
+                    schema: json!({"type":"object"}),
+                }]
+            } else {
+                vec![]
+            },
             max_tokens: 100,
             effort: None,
         }
@@ -337,7 +431,10 @@ mod tests {
     fn message_conversion() {
         let m = to_messages(&req(true).messages);
         assert_eq!(m[1]["role"], "assistant");
-        assert_eq!(m[1]["tool_calls"][0]["function"]["arguments"], "{\"pattern\":\"*\"}");
+        assert_eq!(
+            m[1]["tool_calls"][0]["function"]["arguments"],
+            "{\"pattern\":\"*\"}"
+        );
         assert_eq!(m[2]["role"], "tool");
         assert_eq!(m[2]["tool_call_id"], "c1");
     }
@@ -352,19 +449,51 @@ data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]
 data: {\"choices\":[],\"usage\":{\"prompt_tokens\":50,\"completion_tokens\":9,\"prompt_tokens_details\":{\"cached_tokens\":20}}}\n\n\
 data: [DONE]\n\n";
         let server = MockServer::start().await;
-        Mock::given(method("POST")).and(path("/v1/chat/completions")).and(header("authorization", "Bearer k"))
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .and(header("authorization", "Bearer k"))
             .respond_with(ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream"))
-            .mount(&server).await;
+            .mount(&server)
+            .await;
         let mut spec = ProviderSpec::from_preset(preset("openrouter").unwrap(), Some("k".into()));
         spec.base_url = format!("{}/v1", server.uri());
         let p = OpenAiCompat::new(spec, crate::http_client(), None);
-        let ev: Vec<Event> = p.stream(req(true)).await.unwrap().map(|e| e.unwrap()).collect().await;
-        assert_eq!(ev[0], Event::TextDelta { text: "Let me look.".into() });
-        assert!(matches!(&ev[1], Event::ToolCallStart { id, name, .. } if id == "call_1" && name == "glob"));
-        let args: String = ev.iter().filter_map(|e| if let Event::ToolCallArgsDelta { json, .. } = e { Some(json.clone()) } else { None }).collect();
+        let ev: Vec<Event> = p
+            .stream(req(true))
+            .await
+            .unwrap()
+            .map(|e| e.unwrap())
+            .collect()
+            .await;
+        assert_eq!(
+            ev[0],
+            Event::TextDelta {
+                text: "Let me look.".into()
+            }
+        );
+        assert!(
+            matches!(&ev[1], Event::ToolCallStart { id, name, .. } if id == "call_1" && name == "glob")
+        );
+        let args: String = ev
+            .iter()
+            .filter_map(|e| {
+                if let Event::ToolCallArgsDelta { json, .. } = e {
+                    Some(json.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
         assert_eq!(args, "{\"pattern\":\"*.rs\"}");
-        assert!(ev.iter().any(|e| matches!(e, Event::Usage { usage } if usage.input == 30 && usage.cache_read == 20)));
-        assert_eq!(ev.last().unwrap(), &Event::Stop { reason: StopReason::ToolUse });
+        assert!(ev.iter().any(
+            |e| matches!(e, Event::Usage { usage } if usage.input == 30 && usage.cache_read == 20)
+        ));
+        assert_eq!(
+            ev.last().unwrap(),
+            &Event::Stop {
+                reason: StopReason::ToolUse
+            }
+        );
     }
 
     #[tokio::test]
@@ -379,14 +508,29 @@ data: [DONE]\n\n";
         spec.base_url = server.uri();
         let p = OpenAiCompat::new(spec, crate::http_client(), None);
         assert!(p.body(&req(true)).get("stream").is_none());
-        let ev: Vec<Event> = p.stream(req(true)).await.unwrap().map(|e| e.unwrap()).collect().await;
+        let ev: Vec<Event> = p
+            .stream(req(true))
+            .await
+            .unwrap()
+            .map(|e| e.unwrap())
+            .collect()
+            .await;
         assert!(matches!(&ev[0], Event::ToolCallStart { name, .. } if name == "glob"));
-        assert_eq!(ev.last().unwrap(), &Event::Stop { reason: StopReason::ToolUse });
+        assert_eq!(
+            ev.last().unwrap(),
+            &Event::Stop {
+                reason: StopReason::ToolUse
+            }
+        );
     }
 
     #[test]
     fn openai_uses_max_completion_tokens() {
-        let p = OpenAiCompat::new(ProviderSpec::from_preset(preset("openai").unwrap(), None), crate::http_client(), None);
+        let p = OpenAiCompat::new(
+            ProviderSpec::from_preset(preset("openai").unwrap(), None),
+            crate::http_client(),
+            None,
+        );
         let b = p.body(&req(false));
         assert!(b.get("max_completion_tokens").is_some() && b.get("max_tokens").is_none());
         assert_eq!(b["messages"][0]["role"], "system");

@@ -1,0 +1,1915 @@
+//! TUI state and input handling. Drawing lives in `ui.rs`.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use pigeon_config::{Dirs, ProviderEntry, Runtime};
+use pigeon_core::agent::ContextBreakdown;
+use pigeon_core::session::{self, SessionInfo, SessionWriter};
+use pigeon_core::{
+    Agent, AgentEvent, Block, Message, Mode, PermissionAsk, PermissionReply, PermissionState,
+    Preview, Role, StepAsk, StepReply, StopReason, ToolKind, Usage,
+};
+use ratatui::text::Line;
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
+
+use crate::editor::{Editor, EditorAction};
+use crate::theme::{self, ColorDepth, Theme};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Focus {
+    Chat,
+    Viewer,
+    Editor,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    File,
+    Diff,
+    Output,
+    Context,
+    Events,
+}
+
+pub const TABS: [Tab; 5] = [Tab::File, Tab::Diff, Tab::Output, Tab::Context, Tab::Events];
+
+impl Tab {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Tab::File => "File",
+            Tab::Diff => "Diff",
+            Tab::Output => "Output",
+            Tab::Context => "Context",
+            Tab::Events => "Events",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolState {
+    Waiting,
+    Running,
+    Done,
+    Error,
+    Denied,
+}
+
+pub struct ToolItem {
+    pub id: String,
+    pub name: String,
+    pub summary: String,
+    pub state: ToolState,
+    pub meta: Option<String>,
+    pub output: String,
+    pub preview: Option<Preview>,
+    pub started: Instant,
+    pub ms: Option<u128>,
+}
+
+pub enum Level {
+    Info,
+    Warn,
+    Error,
+}
+
+pub enum Item {
+    User(String),
+    Assistant {
+        text: String,
+        cache: RefCell<Option<(usize, usize, Vec<Line<'static>>)>>,
+    },
+    Tool(ToolItem),
+    Notice(Level, String),
+}
+
+pub struct AskState {
+    pub ask: PermissionAsk,
+    pub sel: usize,
+    pub noting: bool,
+}
+
+pub struct ModelPicker {
+    pub entries: Option<Vec<ProviderEntry>>,
+    pub filter: String,
+    pub sel: usize,
+    pub rx: Option<oneshot::Receiver<Vec<ProviderEntry>>>,
+}
+
+/// A selectable row of the model picker.
+pub struct ModelRow {
+    pub label: String,
+    pub detail: String,
+    pub pick: Option<String>,
+    pub header: bool,
+}
+
+pub enum Overlay {
+    Models(ModelPicker),
+    Resume { list: Vec<SessionInfo>, sel: usize },
+    Themes { sel: usize, before: String },
+    Modes { sel: usize },
+    BypassConfirm { sel: usize },
+    Help,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PopupKind {
+    Slash,
+    Files,
+}
+
+pub struct Popup {
+    pub kind: PopupKind,
+    pub items: Vec<(String, String)>,
+    pub sel: usize,
+}
+
+pub const COMMANDS: &[(&str, &str)] = &[
+    ("/model", "switch model or provider"),
+    ("/mode", "change permission mode"),
+    ("/theme", "change theme"),
+    ("/resume", "open a previous session"),
+    (
+        "/clear",
+        "start a fresh conversation (the current one stays saved)",
+    ),
+    ("/context", "show what the next request will contain"),
+    ("/cost", "tokens and estimated cost for this session"),
+    ("/debug", "open the Events tab"),
+    ("/help", "keys and commands"),
+    ("/exit", "quit"),
+];
+
+pub struct Viewer {
+    pub tab: Tab,
+    pub follow: bool,
+    pub file: Option<(String, usize, String)>,
+    pub diff: Option<(String, String, usize, usize, bool)>,
+    /// (tool id, title, text, running)
+    pub output: Option<(String, String, String, bool)>,
+    pub context: Option<ContextBreakdown>,
+    pub scroll: usize,
+    pub side_by_side: bool,
+}
+
+pub struct App {
+    pub agent: Arc<tokio::sync::Mutex<Agent>>,
+    pub perms: Arc<std::sync::Mutex<PermissionState>>,
+    pub runtime: Arc<Runtime>,
+    pub dirs: Dirs,
+    pub cwd: PathBuf,
+    pub project: String,
+    pub branch: Option<String>,
+    pub themes: Vec<Theme>,
+    pub theme_id: String,
+    pub theme: Theme,
+    pub depth: ColorDepth,
+    pub plain_borders: bool,
+    pub editor: Editor,
+    pub items: Vec<Item>,
+    pub streaming: bool,
+    pub busy: bool,
+    pub cancel: Option<CancellationToken>,
+    pub queue: VecDeque<String>,
+    pub turn_started: Option<Instant>,
+    pub model_label: String,
+    pub model_id: String,
+    pub session_id: String,
+    pub usage: Usage,
+    pub ctx_tokens: u64,
+    pub focus: Focus,
+    pub chat_scroll: usize,
+    pub selected_tool: Option<usize>,
+    pub viewer: Viewer,
+    pub events_log: VecDeque<String>,
+    pub ask: Option<AskState>,
+    pub step: Option<StepAsk>,
+    pub overlay: Option<Overlay>,
+    pub popup: Option<Popup>,
+    pub toast: Option<(String, Instant)>,
+    pub quit_armed: Option<Instant>,
+    pub should_quit: bool,
+    pub show_viewer: bool,
+    /// Narrow terminals: the viewer is shown over the chat.
+    pub narrow_viewer: bool,
+    pub last_wide: bool,
+    pub split: u16,
+    pub spinner: usize,
+    pub read_only: bool,
+    pub files: Vec<String>,
+    pub needs_model: bool,
+}
+
+fn ago(t: std::time::SystemTime) -> String {
+    let s = std::time::SystemTime::now()
+        .duration_since(t)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    match s {
+        0..60 => "just now".into(),
+        60..3600 => format!("{} min ago", s / 60),
+        3600..86400 => format!("{} h ago", s / 3600),
+        _ => format!("{} days ago", s / 86400),
+    }
+}
+
+/// Prices in USD per million tokens: (input, output, cache read).
+pub fn price(label: &str) -> Option<(f64, f64, f64)> {
+    let (prov, model) = label.split_once(':')?;
+    if prov == "ollama" {
+        return Some((0.0, 0.0, 0.0));
+    }
+    if prov != "anthropic" {
+        return None;
+    }
+    Some(match model {
+        "claude-opus-5-5" => (4.0, 20.0, 0.2),
+        "claude-sonnet-5-5" => (2.0, 10.0, 0.1),
+        "claude-haiku-5-5" => (0.1, 0.5, 0.01),
+        "claude-fable-5-2" => (8.0, 40.0, 0.2),
+        "claude-opus-5" | "claude-opus-4-8" | "claude-opus-4-7" | "claude-opus-4-6" => {
+            (5.0, 25.0, 0.5)
+        }
+        "claude-sonnet-5" => (2.0, 10.0, 0.2),
+        "claude-sonnet-4-6" => (3.0, 15.0, 0.3),
+        _ => return None,
+    })
+}
+
+pub fn context_window(label: &str) -> Option<u64> {
+    let (prov, model) = label.split_once(':')?;
+    (prov == "anthropic" && model.starts_with("claude-") && model != "claude-haiku-4-5")
+        .then_some(1_000_000)
+}
+
+pub fn human_tokens(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1e6)
+    } else if n >= 1000 {
+        format!("{:.1}k", n as f64 / 1e3)
+    } else {
+        n.to_string()
+    }
+}
+
+pub fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for c2 in chars.by_ref() {
+                    if c2.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            } else if chars.peek() == Some(&']') {
+                for c2 in chars.by_ref() {
+                    if c2 == '\x07' {
+                        break;
+                    }
+                }
+            }
+        } else if c == '\r' {
+            continue;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+impl App {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        agent: Agent,
+        runtime: Arc<Runtime>,
+        dirs: Dirs,
+        cwd: PathBuf,
+        read_only: bool,
+        needs_model: bool,
+    ) -> Self {
+        let depth = theme::detect_depth();
+        let themes = theme::all(&dirs.themes());
+        let theme_id = runtime
+            .cfg
+            .theme
+            .clone()
+            .unwrap_or_else(|| "pigeon-dark".into());
+        let base = themes
+            .iter()
+            .find(|t| t.id == theme_id)
+            .cloned()
+            .unwrap_or_else(|| themes[0].clone());
+        let theme = base.for_depth(depth);
+        let key = session::project_key(&cwd);
+        let editor = Editor::new(
+            Some(dirs.data.join("history").join(format!("{key}.jsonl"))),
+            Some(dirs.data.join("drafts").join(format!("{key}.txt"))),
+            &theme,
+        );
+        let perms = agent.permissions.clone();
+        let model_label = agent.config.model_label.clone();
+        let model_id = agent.config.model.clone();
+        let session_id = agent.session_id().unwrap_or("").to_string();
+        let items = items_from_history(&agent.messages);
+        let project = cwd
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| cwd.display().to_string());
+        let branch = std::fs::read_to_string(cwd.join(".git/HEAD"))
+            .ok()
+            .and_then(|h| h.trim().strip_prefix("ref: refs/heads/").map(String::from));
+        let plain_borders = runtime.cfg.borders.as_deref() == Some("plain");
+        let mut app = Self {
+            agent: Arc::new(tokio::sync::Mutex::new(agent)),
+            perms,
+            runtime,
+            dirs,
+            cwd: cwd.clone(),
+            project,
+            branch,
+            themes,
+            theme_id,
+            theme,
+            depth,
+            plain_borders,
+            editor,
+            items,
+            streaming: false,
+            busy: false,
+            cancel: None,
+            queue: VecDeque::new(),
+            turn_started: None,
+            model_label,
+            model_id,
+            session_id,
+            usage: Usage::default(),
+            ctx_tokens: 0,
+            focus: Focus::Editor,
+            chat_scroll: 0,
+            selected_tool: None,
+            viewer: Viewer {
+                tab: Tab::Diff,
+                follow: true,
+                file: None,
+                diff: None,
+                output: None,
+                context: None,
+                scroll: 0,
+                side_by_side: false,
+            },
+            events_log: VecDeque::new(),
+            ask: None,
+            step: None,
+            overlay: None,
+            popup: None,
+            toast: None,
+            quit_armed: None,
+            should_quit: false,
+            show_viewer: true,
+            narrow_viewer: false,
+            last_wide: true,
+            split: 55,
+            spinner: 0,
+            read_only,
+            files: list_files(&cwd),
+            needs_model,
+        };
+        if read_only {
+            app.notice(Level::Info, "Replay: this session is read-only.".into());
+            app.editor
+                .set_placeholder("Read-only replay. Ctrl+C twice to quit.");
+        }
+        if needs_model {
+            app.notice(
+                Level::Warn,
+                "No model is selected yet. Pick one in the list (Ctrl+P opens it again).".into(),
+            );
+            app.open_models();
+        }
+        app
+    }
+
+    pub fn notice(&mut self, level: Level, text: String) {
+        self.items.push(Item::Notice(level, text));
+        self.chat_scroll = 0;
+    }
+
+    pub fn toast(&mut self, s: impl Into<String>) {
+        self.toast = Some((s.into(), Instant::now()));
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.perms.lock().unwrap().mode
+    }
+
+    pub fn set_mode(&mut self, m: Mode) {
+        self.perms.lock().unwrap().mode = m;
+        if let Ok(mut a) = self.agent.try_lock() {
+            a.record_mode(m);
+        }
+        self.toast(format!("Mode: {}", m.label()));
+    }
+
+    pub fn tick(&mut self) {
+        self.spinner = self.spinner.wrapping_add(1);
+        if self
+            .toast
+            .as_ref()
+            .is_some_and(|(_, t)| t.elapsed().as_secs() >= 3)
+        {
+            self.toast = None;
+        }
+        if let Some(Overlay::Models(mp)) = &mut self.overlay
+            && let Some(rx) = &mut mp.rx
+            && let Ok(entries) = rx.try_recv()
+        {
+            mp.entries = Some(entries);
+            mp.rx = None;
+            // Start on the current model, or the first selectable row.
+            let tmp = ModelPicker {
+                entries: mp.entries.take(),
+                filter: mp.filter.clone(),
+                sel: 0,
+                rx: None,
+            };
+            let rows = self.model_rows(&tmp);
+            if let Some(Overlay::Models(mp)) = &mut self.overlay {
+                mp.entries = tmp.entries;
+                mp.sel = rows
+                    .iter()
+                    .position(|r| r.pick.as_deref() == Some(self.model_label.as_str()))
+                    .or_else(|| rows.iter().position(|r| r.pick.is_some()))
+                    .unwrap_or(0);
+            }
+        }
+        if self.viewer.tab == Tab::Context
+            && !self.busy
+            && let Ok(a) = self.agent.try_lock()
+        {
+            self.viewer.context = Some(a.context_breakdown());
+        }
+    }
+
+    // ---------------------------------------------------------------- agent
+
+    pub fn start(&mut self, display: String, prompt: String) {
+        if self.read_only {
+            return;
+        }
+        if self.needs_model {
+            self.queue.push_back(prompt);
+            self.items.push(Item::User(display));
+            self.notice(
+                Level::Warn,
+                "Pick a model first (Ctrl+P). Your message will be sent after that.".into(),
+            );
+            self.open_models();
+            return;
+        }
+        self.items.push(Item::User(display));
+        self.chat_scroll = 0;
+        self.selected_tool = None;
+        self.viewer.follow = true;
+        self.launch(prompt);
+    }
+
+    fn launch(&mut self, prompt: String) {
+        let agent = self.agent.clone();
+        let cancel = CancellationToken::new();
+        self.cancel = Some(cancel.clone());
+        self.busy = true;
+        self.streaming = false;
+        self.turn_started = Some(Instant::now());
+        tokio::spawn(async move {
+            let mut a = agent.lock().await;
+            a.run(prompt, cancel).await;
+        });
+    }
+
+    pub fn interrupt(&mut self) {
+        if let Some(c) = &self.cancel {
+            c.cancel();
+        }
+        if let Some(a) = self.ask.take() {
+            a.ask.reply(PermissionReply::Deny {
+                note: Some("interrupted".into()),
+            });
+        }
+        if let Some(s) = self.step.take() {
+            s.reply(StepReply::Abort);
+        }
+        self.queue.clear();
+    }
+
+    fn tool_mut(&mut self, id: &str) -> Option<&mut ToolItem> {
+        self.items.iter_mut().rev().find_map(|i| match i {
+            Item::Tool(t) if t.id == id => Some(t),
+            _ => None,
+        })
+    }
+
+    pub fn on_agent_event(&mut self, ev: AgentEvent) {
+        self.log_event(&ev);
+        match ev {
+            AgentEvent::TextDelta(t) => {
+                if self.streaming
+                    && let Some(Item::Assistant { text, .. }) = self.items.last_mut()
+                {
+                    text.push_str(&t);
+                    return;
+                }
+                self.streaming = true;
+                self.items.push(Item::Assistant {
+                    text: t,
+                    cache: RefCell::new(None),
+                });
+            }
+            AgentEvent::AssistantMessage(_) => self.streaming = false,
+            AgentEvent::ToolCallStarted {
+                id,
+                name,
+                summary,
+                input,
+            } => {
+                self.streaming = false;
+                if name == "shell" && self.viewer.follow {
+                    let cmd = input["command"].as_str().unwrap_or("").to_string();
+                    self.viewer.output =
+                        Some((id.clone(), format!("$ {cmd}"), String::new(), true));
+                    self.viewer.tab = Tab::Output;
+                    self.viewer.scroll = 0;
+                }
+                self.items.push(Item::Tool(ToolItem {
+                    id,
+                    name,
+                    summary,
+                    state: ToolState::Running,
+                    meta: None,
+                    output: String::new(),
+                    preview: None,
+                    started: Instant::now(),
+                    ms: None,
+                }));
+            }
+            AgentEvent::ToolOutput { id, chunk } => {
+                let chunk = strip_ansi(&chunk);
+                if let Some(t) = self.tool_mut(&id) {
+                    t.output.push_str(&chunk);
+                }
+                if let Some((oid, _, text, _)) = &mut self.viewer.output
+                    && *oid == id
+                {
+                    text.push_str(&chunk);
+                }
+            }
+            AgentEvent::PermissionRequest(ask) => {
+                if let Some(t) = self.tool_mut(&ask.call_id) {
+                    t.state = ToolState::Waiting;
+                }
+                match &ask.preview {
+                    Some(Preview::Diff {
+                        path,
+                        unified,
+                        added,
+                        removed,
+                    }) => {
+                        self.viewer.diff =
+                            Some((path.clone(), unified.clone(), *added, *removed, true));
+                        self.viewer.tab = Tab::Diff;
+                        self.viewer.scroll = 0;
+                    }
+                    Some(Preview::Command { command, cwd }) => {
+                        let rule = self.matching_rules(&ask.tool, command);
+                        let text = format!("cwd   {cwd}\n\n{rule}");
+                        self.viewer.output =
+                            Some((ask.call_id.clone(), format!("$ {command}"), text, false));
+                        self.viewer.tab = Tab::Output;
+                        self.viewer.scroll = 0;
+                    }
+                    _ => {}
+                }
+                self.ask = Some(AskState {
+                    ask,
+                    sel: 0,
+                    noting: false,
+                });
+                self.chat_scroll = 0;
+            }
+            AgentEvent::PermissionDecided { id, decision } => {
+                if let Some(t) = self.tool_mut(&id) {
+                    if decision.starts_with("denied") {
+                        t.state = ToolState::Denied;
+                        t.meta = Some(decision);
+                    } else {
+                        t.state = ToolState::Running;
+                    }
+                }
+            }
+            AgentEvent::ToolCallFinished {
+                id,
+                name,
+                is_error,
+                duration_ms,
+                summary,
+                output,
+                preview,
+            } => {
+                let follow = self.viewer.follow;
+                if let Some(t) = self.tool_mut(&id) {
+                    if t.state != ToolState::Denied {
+                        t.state = if is_error {
+                            ToolState::Error
+                        } else {
+                            ToolState::Done
+                        };
+                        t.meta = summary;
+                    }
+                    t.ms = Some(duration_ms);
+                    if t.output.is_empty() || name != "shell" {
+                        t.output = output.clone();
+                    }
+                    t.preview = preview.clone();
+                }
+                if follow {
+                    self.show_preview(&id, &name, &output, preview.as_ref(), false);
+                }
+            }
+            AgentEvent::Usage(u) => {
+                self.usage.add(&u);
+                if u.input > 0 || u.cache_read > 0 {
+                    self.ctx_tokens = u.input + u.cache_read + u.cache_write;
+                }
+            }
+            AgentEvent::Warning(w) => self.notice(Level::Warn, w),
+            AgentEvent::Error(e) => self.notice(Level::Error, e),
+            AgentEvent::Step(s) => self.step = Some(s),
+            AgentEvent::TurnFinished { stop, .. } => {
+                self.busy = false;
+                self.streaming = false;
+                self.cancel = None;
+                self.ask = None;
+                self.step = None;
+                match stop {
+                    StopReason::Cancelled => self.notice(Level::Info, "Interrupted.".into()),
+                    StopReason::Refusal => {
+                        self.notice(Level::Warn, "The model declined this request.".into())
+                    }
+                    StopReason::MaxTokens => self.notice(
+                        Level::Warn,
+                        "The response hit the output token limit.".into(),
+                    ),
+                    _ => {}
+                }
+                if let Some(next) = self.queue.pop_front() {
+                    self.launch(next);
+                }
+            }
+            AgentEvent::TurnStarted { .. } | AgentEvent::RequestSent { .. } => {}
+        }
+    }
+
+    fn matching_rules(&self, tool: &str, subject: &str) -> String {
+        let p = self.perms.lock().unwrap();
+        let mut lines = vec!["rules".to_string()];
+        for r in &p.allow {
+            lines.push(format!(
+                "  allow  {r}{}",
+                if r.matches(tool, subject) {
+                    "   ← matches"
+                } else {
+                    ""
+                }
+            ));
+        }
+        for r in &p.session_allow {
+            lines.push(format!(
+                "  allow  {r}   (this session){}",
+                if r.matches(tool, subject) {
+                    "   ← matches"
+                } else {
+                    ""
+                }
+            ));
+        }
+        for r in &p.deny {
+            lines.push(format!(
+                "  deny   {r}{}",
+                if r.matches(tool, subject) {
+                    "   ← matches"
+                } else {
+                    ""
+                }
+            ));
+        }
+        if lines.len() == 1 {
+            lines.push("  none configured".into());
+        }
+        lines.push(format!(
+            "\nmode {} asks before running commands",
+            p.mode.label()
+        ));
+        lines.join("\n")
+    }
+
+    fn show_preview(
+        &mut self,
+        id: &str,
+        name: &str,
+        output: &str,
+        preview: Option<&Preview>,
+        force: bool,
+    ) {
+        match preview {
+            Some(Preview::File {
+                path,
+                start_line,
+                text,
+            }) => {
+                self.viewer.file = Some((path.clone(), *start_line, text.clone()));
+                self.viewer.tab = Tab::File;
+                self.viewer.scroll = 0;
+            }
+            Some(Preview::Diff {
+                path,
+                unified,
+                added,
+                removed,
+            }) => {
+                self.viewer.diff = Some((path.clone(), unified.clone(), *added, *removed, false));
+                self.viewer.tab = Tab::Diff;
+                self.viewer.scroll = 0;
+            }
+            _ if name == "shell" => {
+                let title = self
+                    .viewer
+                    .output
+                    .as_ref()
+                    .filter(|(oid, ..)| oid == id)
+                    .map(|(_, t, ..)| t.clone())
+                    .unwrap_or_else(|| "$ shell".into());
+                self.viewer.output = Some((id.to_string(), title, strip_ansi(output), false));
+                self.viewer.tab = Tab::Output;
+            }
+            _ if force => {
+                self.viewer.output =
+                    Some((id.to_string(), name.to_string(), strip_ansi(output), false));
+                self.viewer.tab = Tab::Output;
+                self.viewer.scroll = 0;
+            }
+            _ => {}
+        }
+    }
+
+    fn log_event(&mut self, ev: &AgentEvent) {
+        if matches!(ev, AgentEvent::TextDelta(_) | AgentEvent::ToolOutput { .. }) {
+            // Count, don't log every chunk.
+            let name = ev.name();
+            if let Some(last) = self.events_log.back_mut()
+                && let Some(rest) = last.split_once(name).map(|(_, r)| r.trim().to_string())
+                && let Some(n) = rest.strip_prefix('×').and_then(|n| n.parse::<u64>().ok())
+            {
+                let ts = &last[..12];
+                *last = format!("{ts} {name:<17} ×{}", n + 1);
+                return;
+            }
+            let ts = chrono::Local::now().format("%H:%M:%S%.3f");
+            self.events_log.push_back(format!("{ts} {name:<17} ×1"));
+            return;
+        }
+        let mut v = ev.to_json();
+        if let Some(o) = v.as_object_mut() {
+            o.remove("type");
+            o.remove("message");
+        }
+        let detail: String = v
+            .as_object()
+            .map(|o| {
+                o.iter()
+                    .map(|(k, val)| {
+                        format!(
+                            "{k}={}",
+                            val.as_str()
+                                .map(String::from)
+                                .unwrap_or_else(|| val.to_string())
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default();
+        let extra = match ev {
+            AgentEvent::Warning(w) | AgentEvent::Error(w) => w.clone(),
+            _ => String::new(),
+        };
+        let ts = chrono::Local::now().format("%H:%M:%S%.3f");
+        self.events_log
+            .push_back(format!("{ts} {:<17} {detail}{extra}", ev.name()));
+        while self.events_log.len() > 1000 {
+            self.events_log.pop_front();
+        }
+    }
+
+    // ---------------------------------------------------------------- overlays & commands
+
+    pub fn open_models(&mut self) {
+        let (tx, rx) = oneshot::channel();
+        let rt = self.runtime.clone();
+        tokio::spawn(async move {
+            let _ = tx.send(rt.catalog().await);
+        });
+        self.overlay = Some(Overlay::Models(ModelPicker {
+            entries: None,
+            filter: String::new(),
+            sel: 0,
+            rx: Some(rx),
+        }));
+    }
+
+    pub fn model_rows(&self, mp: &ModelPicker) -> Vec<ModelRow> {
+        let mut rows = Vec::new();
+        let f = mp.filter.to_lowercase();
+        if f.contains(':') {
+            rows.push(ModelRow {
+                label: format!("Use {}", mp.filter),
+                detail: "model id typed above".into(),
+                pick: Some(mp.filter.clone()),
+                header: false,
+            });
+        }
+        let Some(entries) = &mp.entries else {
+            return rows;
+        };
+        for e in entries {
+            let status = match (&e.models, &e.key) {
+                (Ok(_), Some(src)) => format!("✓ key: {src}"),
+                (Ok(_), None) => format!("● {}", e.base_url),
+                (Err(err), _) => format!("✗ {err}"),
+            };
+            let models: Vec<&pigeon_providers::models::ModelInfo> = match &e.models {
+                Ok(m) => m
+                    .iter()
+                    .filter(|m| {
+                        f.is_empty() || format!("{}:{}", e.name, m.id).to_lowercase().contains(&f)
+                    })
+                    .collect(),
+                Err(_) => vec![],
+            };
+            if !f.is_empty() && models.is_empty() && !e.name.contains(&f) {
+                continue;
+            }
+            rows.push(ModelRow {
+                label: e.label.clone(),
+                detail: status,
+                pick: None,
+                header: true,
+            });
+            for m in models.iter().take(if f.is_empty() { 12 } else { 50 }) {
+                let label = format!("{}:{}", e.name, m.id);
+                let current = label == self.model_label;
+                rows.push(ModelRow {
+                    detail: format!(
+                        "{}{}",
+                        m.detail.clone().unwrap_or_default(),
+                        if current { "  current" } else { "" }
+                    ),
+                    label: m.id.clone(),
+                    pick: Some(label),
+                    header: false,
+                });
+            }
+            if let Ok(m) = &e.models
+                && f.is_empty()
+                && m.len() > 12
+            {
+                rows.push(ModelRow {
+                    label: format!("… {} more, type to filter", m.len() - 12),
+                    detail: String::new(),
+                    pick: None,
+                    header: false,
+                });
+            }
+        }
+        rows
+    }
+
+    pub fn switch_model(&mut self, name: &str) {
+        let Ok(mut a) = self.agent.try_lock() else {
+            self.toast("Wait for the current request to finish (or Esc) before switching models.");
+            return;
+        };
+        match self.runtime.provider(name) {
+            Ok((p, choice)) => {
+                a.set_provider(p, choice.model.clone(), choice.label.clone());
+                if let Some(e) = choice.effort.and_then(|e| e.parse().ok()) {
+                    a.config.effort = Some(e);
+                }
+                drop(a);
+                self.model_label = choice.label.clone();
+                self.model_id = choice.model;
+                self.needs_model = false;
+                self.overlay = None;
+                self.toast(format!("Model: {}", choice.label));
+                if let Some(next) = self.queue.pop_front() {
+                    self.chat_scroll = 0;
+                    self.launch(next);
+                }
+            }
+            Err(e) => {
+                drop(a);
+                self.overlay = None;
+                self.notice(Level::Error, format!("{e:#}"));
+            }
+        }
+    }
+
+    pub fn run_command(&mut self, cmd: &str) {
+        let (name, arg) = cmd
+            .split_once(' ')
+            .map(|(a, b)| (a, b.trim()))
+            .unwrap_or((cmd, ""));
+        match name {
+            "/model" if !arg.is_empty() => self.switch_model(arg),
+            "/model" => self.open_models(),
+            "/mode" => match arg.parse::<Mode>() {
+                Ok(Mode::Bypass) => self.overlay = Some(Overlay::BypassConfirm { sel: 0 }),
+                Ok(m) => self.set_mode(m),
+                Err(_) => {
+                    let sel = match self.mode() {
+                        Mode::Default => 0,
+                        Mode::AcceptEdits => 1,
+                        Mode::Plan => 2,
+                        Mode::Bypass => 3,
+                    };
+                    self.overlay = Some(Overlay::Modes { sel });
+                }
+            },
+            "/theme" => {
+                let sel = self
+                    .themes
+                    .iter()
+                    .position(|t| t.id == self.theme_id)
+                    .unwrap_or(0);
+                self.overlay = Some(Overlay::Themes {
+                    sel,
+                    before: self.theme_id.clone(),
+                });
+            }
+            "/resume" => {
+                let list = session::list_sessions(&self.dirs.sessions_for(&self.cwd));
+                if list.is_empty() {
+                    self.toast("No saved sessions in this directory yet.");
+                } else {
+                    self.overlay = Some(Overlay::Resume { list, sel: 0 });
+                }
+            }
+            "/clear" => self.clear(),
+            "/context" => {
+                self.viewer.tab = Tab::Context;
+                self.show_viewer = true;
+                if let Ok(a) = self.agent.try_lock() {
+                    self.viewer.context = Some(a.context_breakdown());
+                }
+            }
+            "/cost" => {
+                let u = &self.usage;
+                let cost = price(&self.model_label)
+                    .map(|(i, o, c)| {
+                        format!(
+                            "${:.4}",
+                            (u.input as f64 * i
+                                + u.output as f64 * o
+                                + u.cache_read as f64 * c
+                                + u.cache_write as f64 * i * 1.25)
+                                / 1e6
+                        )
+                    })
+                    .unwrap_or_else(|| "unknown for this provider".into());
+                self.notice(
+                    Level::Info,
+                    format!(
+                        "This session: {} input, {} output, {} cache read, {} cache write tokens. Estimated cost: {cost} (based on the current model's list price).",
+                        u.input, u.output, u.cache_read, u.cache_write
+                    ),
+                );
+            }
+            "/debug" => {
+                self.viewer.tab = Tab::Events;
+                self.show_viewer = true;
+            }
+            "/help" => self.overlay = Some(Overlay::Help),
+            "/exit" | "/quit" => self.should_quit = true,
+            _ => self.toast(format!("Unknown command {name}. Type / to see the list.")),
+        }
+    }
+
+    fn clear(&mut self) {
+        let Ok(mut a) = self.agent.try_lock() else {
+            self.toast("Wait for the current request to finish (or Esc) first.");
+            return;
+        };
+        match SessionWriter::create(
+            &self.dirs.sessions_for(&self.cwd),
+            &self.cwd,
+            &self.model_label,
+        ) {
+            Ok(w) => {
+                a.messages.clear();
+                a.usage = Usage::default();
+                a.last_input_tokens = 0;
+                self.session_id = w.id.clone();
+                a.set_session(w);
+            }
+            Err(e) => {
+                drop(a);
+                self.notice(
+                    Level::Error,
+                    format!("could not start a new session: {e:#}"),
+                );
+                return;
+            }
+        }
+        drop(a);
+        self.items.clear();
+        self.usage = Usage::default();
+        self.ctx_tokens = 0;
+        self.viewer = Viewer {
+            tab: Tab::Diff,
+            follow: true,
+            file: None,
+            diff: None,
+            output: None,
+            context: None,
+            scroll: 0,
+            side_by_side: false,
+        };
+        self.toast("Started a fresh conversation. The previous one is saved (/resume).");
+    }
+
+    fn resume(&mut self, info: &SessionInfo) {
+        let Ok(mut a) = self.agent.try_lock() else {
+            self.toast("Wait for the current request to finish first.");
+            return;
+        };
+        match (
+            session::load_messages(&info.path),
+            SessionWriter::open(&info.path),
+        ) {
+            (Ok((msgs, model)), Ok(w)) => {
+                self.items = items_from_history(&msgs);
+                a.messages = msgs;
+                self.session_id = w.id.clone();
+                a.set_session(w);
+                drop(a);
+                self.toast(format!("Resumed: {}", info.title));
+                if let Some(m) = model.filter(|m| *m != self.model_label && m != "none") {
+                    self.switch_model(&m);
+                }
+            }
+            (Err(e), _) | (_, Err(e)) => {
+                drop(a);
+                self.notice(Level::Error, format!("could not open the session: {e:#}"));
+            }
+        }
+    }
+
+    pub fn apply_theme(&mut self, id: &str) {
+        if let Some(t) = self.themes.iter().find(|t| t.id == id) {
+            self.theme = t.for_depth(self.depth);
+            self.theme_id = id.to_string();
+            self.editor.restyle(&self.theme);
+            for i in &self.items {
+                if let Item::Assistant { cache, .. } = i {
+                    *cache.borrow_mut() = None;
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- keys
+
+    pub fn on_paste(&mut self, text: String) {
+        if self.overlay.is_none() && !self.read_only {
+            self.focus = Focus::Editor;
+            self.editor.paste(&text);
+            self.update_popup();
+        }
+    }
+
+    pub fn on_key(&mut self, k: KeyEvent) {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
+
+        if ctrl && k.code == KeyCode::Char('c') {
+            if self.focus == Focus::Editor && self.editor.copy_selection() {
+                self.toast("Copied.");
+                return;
+            }
+            if self.quit_armed.is_some_and(|t| t.elapsed().as_secs() < 2) {
+                self.should_quit = true;
+            } else {
+                self.quit_armed = Some(Instant::now());
+                self.toast("Press Ctrl+C again to quit.");
+            }
+            return;
+        }
+
+        if self.overlay.is_some() {
+            self.overlay_key(k);
+            return;
+        }
+        if self.ask.is_some() && self.ask_key(k) {
+            return;
+        }
+        if let Some(s) = &self.step {
+            let r = match k.code {
+                KeyCode::Char('c') | KeyCode::Enter => Some(StepReply::Continue),
+                KeyCode::Char('s') => Some(StepReply::Skip),
+                KeyCode::Char('a') | KeyCode::Esc => Some(StepReply::Abort),
+                _ => None,
+            };
+            if let Some(r) = r {
+                s.reply(r);
+                self.step = None;
+            }
+            return;
+        }
+
+        match k.code {
+            KeyCode::Esc => {
+                if self.popup.take().is_some() {
+                    return;
+                }
+                if self.busy {
+                    self.interrupt();
+                } else if self.narrow_viewer && !self.last_wide {
+                    self.narrow_viewer = false;
+                    self.focus = Focus::Editor;
+                } else if self.focus != Focus::Editor {
+                    self.focus = Focus::Editor;
+                    self.selected_tool = None;
+                }
+                return;
+            }
+            KeyCode::BackTab => {
+                let m = self.mode().next();
+                self.set_mode(m);
+                return;
+            }
+            KeyCode::Char('p') if ctrl => {
+                self.open_models();
+                return;
+            }
+            KeyCode::Char('\\') | KeyCode::Char('4') if ctrl => {
+                // Some terminals send Ctrl+\ as Ctrl+4.
+                self.toggle_viewer();
+                return;
+            }
+            KeyCode::F(12) => {
+                self.viewer.tab = Tab::Events;
+                self.show_viewer = true;
+                return;
+            }
+            KeyCode::Char('o') if ctrl => {
+                let last = self.items.iter().rposition(|i| matches!(i, Item::Tool(_)));
+                if let Some(i) = last {
+                    self.open_tool(i);
+                }
+                return;
+            }
+            KeyCode::Char('1') if alt => {
+                self.focus = Focus::Chat;
+                return;
+            }
+            KeyCode::Char('2') if alt => {
+                self.focus = Focus::Viewer;
+                self.show_viewer = true;
+                self.narrow_viewer = true;
+                return;
+            }
+            KeyCode::Char('3') if alt => {
+                self.focus = Focus::Editor;
+                return;
+            }
+            KeyCode::PageUp => {
+                if self.focus == Focus::Viewer {
+                    self.viewer.scroll = self.viewer.scroll.saturating_sub(15);
+                } else {
+                    self.chat_scroll += 15;
+                }
+                return;
+            }
+            KeyCode::PageDown => {
+                if self.focus == Focus::Viewer {
+                    self.viewer.scroll += 15;
+                } else {
+                    self.chat_scroll = self.chat_scroll.saturating_sub(15);
+                }
+                return;
+            }
+            _ => {}
+        }
+
+        match self.focus {
+            Focus::Editor => self.editor_key(k),
+            Focus::Chat => self.chat_key(k),
+            Focus::Viewer => self.viewer_key(k),
+        }
+    }
+
+    fn toggle_viewer(&mut self) {
+        if self.last_wide {
+            self.show_viewer = !self.show_viewer;
+        } else {
+            self.narrow_viewer = !self.narrow_viewer;
+        }
+    }
+
+    fn open_tool(&mut self, idx: usize) {
+        if let Some(Item::Tool(t)) = self.items.get(idx) {
+            let (id, name, out, prev) = (
+                t.id.clone(),
+                t.name.clone(),
+                t.output.clone(),
+                t.preview.clone(),
+            );
+            self.selected_tool = Some(idx);
+            self.viewer.follow = false;
+            self.show_viewer = true;
+            self.show_preview(&id, &name, &out, prev.as_ref(), true);
+        }
+    }
+
+    fn chat_key(&mut self, k: KeyEvent) {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let tools: Vec<usize> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| matches!(i, Item::Tool(_)))
+            .map(|(i, _)| i)
+            .collect();
+        match k.code {
+            KeyCode::Left if ctrl => self.split = self.split.saturating_sub(5).max(30),
+            KeyCode::Right if ctrl => self.split = (self.split + 5).min(75),
+            KeyCode::Up => {
+                let next = match self.selected_tool {
+                    None => tools.last().copied(),
+                    Some(s) => tools.iter().rev().find(|&&i| i < s).copied().or(Some(s)),
+                };
+                if let Some(n) = next {
+                    self.open_tool(n);
+                }
+            }
+            KeyCode::Down => {
+                if let Some(s) = self.selected_tool
+                    && let Some(n) = tools.iter().find(|&&i| i > s).copied()
+                {
+                    self.open_tool(n);
+                }
+            }
+            KeyCode::Home => self.chat_scroll = usize::MAX / 2,
+            KeyCode::End => self.chat_scroll = 0,
+            KeyCode::Enter => {
+                if let Some(s) = self.selected_tool {
+                    self.open_tool(s);
+                    self.focus = Focus::Viewer;
+                }
+            }
+            KeyCode::Char(c) if !ctrl => {
+                self.focus = Focus::Editor;
+                self.editor
+                    .handle_key(KeyEvent::new(KeyCode::Char(c), k.modifiers));
+                self.update_popup();
+            }
+            _ => {}
+        }
+    }
+
+    fn viewer_key(&mut self, k: KeyEvent) {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let idx = TABS.iter().position(|t| *t == self.viewer.tab).unwrap_or(0);
+        match k.code {
+            KeyCode::Left if ctrl => self.split = self.split.saturating_sub(5).max(30),
+            KeyCode::Right if ctrl => self.split = (self.split + 5).min(75),
+            KeyCode::Left => {
+                self.viewer.tab = TABS[(idx + TABS.len() - 1) % TABS.len()];
+                self.viewer.scroll = 0;
+            }
+            KeyCode::Right | KeyCode::Tab => {
+                self.viewer.tab = TABS[(idx + 1) % TABS.len()];
+                self.viewer.scroll = 0;
+            }
+            KeyCode::Up => self.viewer.scroll = self.viewer.scroll.saturating_sub(1),
+            KeyCode::Down => self.viewer.scroll += 1,
+            KeyCode::Home => self.viewer.scroll = 0,
+            KeyCode::Char('f') => {
+                self.viewer.follow = !self.viewer.follow;
+                self.toast(if self.viewer.follow {
+                    "Viewer follows the agent."
+                } else {
+                    "Viewer pinned."
+                });
+            }
+            KeyCode::Char('d') => self.viewer.side_by_side = !self.viewer.side_by_side,
+            KeyCode::Char(c @ '1'..='5') => {
+                self.viewer.tab = TABS[(c as u8 - b'1') as usize];
+                self.viewer.scroll = 0;
+            }
+            KeyCode::Char(c) if !ctrl => {
+                self.focus = Focus::Editor;
+                self.editor
+                    .handle_key(KeyEvent::new(KeyCode::Char(c), k.modifiers));
+                self.update_popup();
+            }
+            _ => {}
+        }
+    }
+
+    fn editor_key(&mut self, k: KeyEvent) {
+        if self.read_only {
+            return;
+        }
+        let shift = k.modifiers.contains(KeyModifiers::SHIFT);
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
+        // Popup navigation.
+        if let Some(p) = &mut self.popup {
+            match k.code {
+                KeyCode::Up => {
+                    p.sel = p.sel.saturating_sub(1);
+                    self.preview_popup_file();
+                    return;
+                }
+                KeyCode::Down => {
+                    if p.sel + 1 < p.items.len() {
+                        p.sel += 1;
+                    }
+                    self.preview_popup_file();
+                    return;
+                }
+                KeyCode::Tab | KeyCode::Enter if !shift && !alt => {
+                    let kind = p.kind;
+                    let choice = p.items.get(p.sel).map(|i| i.0.clone());
+                    self.popup = None;
+                    if let Some(c) = choice {
+                        match kind {
+                            PopupKind::Files => self.editor.replace_token(&format!("@{c} ")),
+                            PopupKind::Slash => {
+                                self.editor.set_text("");
+                                self.run_command(&c);
+                            }
+                        }
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        match k.code {
+            KeyCode::Enter if shift || alt => self.editor.insert_newline(),
+            KeyCode::Enter => self.submit(),
+            _ => {
+                if let EditorAction::Unhandled = self.editor.handle_key(k) {
+                    match k.code {
+                        KeyCode::Up => self.chat_scroll += 1,
+                        KeyCode::Down => self.chat_scroll = self.chat_scroll.saturating_sub(1),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        self.update_popup();
+    }
+
+    fn preview_popup_file(&mut self) {
+        let Some(p) = &self.popup else { return };
+        if p.kind != PopupKind::Files {
+            return;
+        }
+        if let Some((f, _)) = p.items.get(p.sel) {
+            let path = self.cwd.join(f);
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                let text: String = text.lines().take(300).map(|l| format!("{l}\n")).collect();
+                self.viewer.file = Some((f.clone(), 1, text));
+                self.viewer.tab = Tab::File;
+                self.viewer.scroll = 0;
+            }
+        }
+    }
+
+    pub fn update_popup(&mut self) {
+        let Some((_, tok)) = self.editor.token_at_cursor() else {
+            self.popup = None;
+            return;
+        };
+        if let Some(q) = tok.strip_prefix('@') {
+            let q = q.to_lowercase();
+            let mut items: Vec<(String, String)> = self
+                .files
+                .iter()
+                .filter(|f| fuzzy(&q, &f.to_lowercase()))
+                .take(8)
+                .map(|f| (f.clone(), String::new()))
+                .collect();
+            items.sort_by_key(|(f, _)| (!f.to_lowercase().contains(&q), f.len()));
+            if items.is_empty() {
+                self.popup = None;
+            } else {
+                let sel = self
+                    .popup
+                    .as_ref()
+                    .filter(|p| p.kind == PopupKind::Files)
+                    .map(|p| p.sel.min(items.len() - 1))
+                    .unwrap_or(0);
+                self.popup = Some(Popup {
+                    kind: PopupKind::Files,
+                    items,
+                    sel,
+                });
+                self.preview_popup_file();
+            }
+        } else {
+            let items: Vec<(String, String)> = COMMANDS
+                .iter()
+                .filter(|(c, _)| c.starts_with(tok.as_str()))
+                .map(|(c, d)| (c.to_string(), d.to_string()))
+                .collect();
+            if items.is_empty() {
+                self.popup = None;
+            } else {
+                let sel = self
+                    .popup
+                    .as_ref()
+                    .filter(|p| p.kind == PopupKind::Slash)
+                    .map(|p| p.sel.min(items.len() - 1))
+                    .unwrap_or(0);
+                self.popup = Some(Popup {
+                    kind: PopupKind::Slash,
+                    items,
+                    sel,
+                });
+            }
+        }
+    }
+
+    fn submit(&mut self) {
+        let raw = self.editor.text();
+        if raw.trim().is_empty() {
+            return;
+        }
+        if raw.trim_start().starts_with('/') && !raw.contains('\n') {
+            let cmd = raw.trim().to_string();
+            self.editor.take();
+            self.popup = None;
+            self.run_command(&cmd);
+            return;
+        }
+        let full = self.editor.take();
+        self.popup = None;
+        let prompt = self.attach_files(&full);
+        if self.busy {
+            self.queue.push_back(prompt);
+            self.items.push(Item::User(full));
+            self.toast("Queued. It will be sent when the current request finishes.");
+            return;
+        }
+        self.start(full, prompt);
+    }
+
+    /// Append the contents of small `@path` files to the prompt.
+    fn attach_files(&mut self, text: &str) -> String {
+        let mut out = text.to_string();
+        let mut attached = Vec::new();
+        for word in text.split_whitespace() {
+            let Some(p) = word.strip_prefix('@') else {
+                continue;
+            };
+            let p = p.trim_end_matches([',', '.', ')', ';', ':']);
+            if p.is_empty() || attached.contains(&p.to_string()) {
+                continue;
+            }
+            let path = self.cwd.join(p);
+            if let Ok(meta) = std::fs::metadata(&path)
+                && meta.is_file()
+                && meta.len() <= 100_000
+                && let Ok(content) = std::fs::read_to_string(&path)
+            {
+                out.push_str(&format!("\n\n<file path=\"{p}\">\n{content}\n</file>"));
+                attached.push(p.to_string());
+                if let Ok(a) = self.agent.try_lock() {
+                    a.ctx
+                        .read_files
+                        .lock()
+                        .unwrap()
+                        .insert(pigeon_core::tool::normalize(&path));
+                }
+            }
+        }
+        out
+    }
+
+    /// Returns true when the key was used by the permission prompt.
+    fn ask_key(&mut self, k: KeyEvent) -> bool {
+        let Some(st) = &mut self.ask else {
+            return false;
+        };
+        if st.noting {
+            match k.code {
+                KeyCode::Enter
+                    if !k
+                        .modifiers
+                        .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
+                {
+                    let note = self.editor.take();
+                    let st = self.ask.take().unwrap();
+                    st.ask.reply(PermissionReply::Deny { note: Some(note) });
+                    self.editor
+                        .set_placeholder("Ask Pigeon… (@ files, / commands)");
+                    return true;
+                }
+                KeyCode::Esc => {
+                    let st = self.ask.take().unwrap();
+                    st.ask.reply(PermissionReply::Deny { note: None });
+                    self.editor
+                        .set_placeholder("Ask Pigeon… (@ files, / commands)");
+                    return true;
+                }
+                _ => {
+                    self.editor_key(k);
+                    return true;
+                }
+            }
+        }
+        let choice = match k.code {
+            KeyCode::Up => {
+                st.sel = st.sel.saturating_sub(1);
+                None
+            }
+            KeyCode::Down => {
+                st.sel = (st.sel + 1).min(2);
+                None
+            }
+            KeyCode::Enter => Some(st.sel),
+            KeyCode::Char('1') | KeyCode::Char('y') => Some(0),
+            KeyCode::Char('2') | KeyCode::Char('a') => Some(1),
+            KeyCode::Char('3') | KeyCode::Char('n') => Some(2),
+            KeyCode::Esc => {
+                let st = self.ask.take().unwrap();
+                st.ask.reply(PermissionReply::Deny { note: None });
+                return true;
+            }
+            KeyCode::Char('d') => {
+                self.viewer.side_by_side = !self.viewer.side_by_side;
+                None
+            }
+            KeyCode::PageUp | KeyCode::PageDown => return false,
+            _ => None,
+        };
+        if let Some(c) = choice {
+            match c {
+                0 => self
+                    .ask
+                    .take()
+                    .unwrap()
+                    .ask
+                    .reply(PermissionReply::AllowOnce),
+                1 => self
+                    .ask
+                    .take()
+                    .unwrap()
+                    .ask
+                    .reply(PermissionReply::AllowSession),
+                _ => {
+                    st.noting = true;
+                    self.focus = Focus::Editor;
+                    self.editor.set_placeholder(
+                        "Tell Pigeon what to do instead (Enter sends, Esc just denies)",
+                    );
+                }
+            }
+        }
+        true
+    }
+
+    pub fn ask_options(&self) -> [String; 3] {
+        let Some(st) = &self.ask else {
+            return Default::default();
+        };
+        let second = match st.ask.kind {
+            ToolKind::Write => "Yes, and accept all edits this session".to_string(),
+            ToolKind::Execute => {
+                let sub = st.ask.summary.clone();
+                match PermissionState::session_rule_for(&st.ask.tool, st.ask.kind, &sub)
+                    .and_then(|r| r.pattern)
+                {
+                    Some(p) => format!(
+                        "Yes, and always allow `{}` this session",
+                        p.trim_end_matches('*')
+                    ),
+                    None => "Yes, and allow it for this session".into(),
+                }
+            }
+            _ => format!("Yes, and allow {} this session", st.ask.tool),
+        };
+        [
+            "Yes".into(),
+            second,
+            "No, and tell Pigeon what to do instead".into(),
+        ]
+    }
+
+    fn overlay_key(&mut self, k: KeyEvent) {
+        let Some(ov) = self.overlay.as_mut() else {
+            return;
+        };
+        match ov {
+            Overlay::Help => {
+                self.overlay = None;
+            }
+            Overlay::Modes { sel } => match k.code {
+                KeyCode::Up => *sel = sel.saturating_sub(1),
+                KeyCode::Down => *sel = (*sel + 1).min(3),
+                KeyCode::Enter => {
+                    let m = [Mode::Default, Mode::AcceptEdits, Mode::Plan, Mode::Bypass][*sel];
+                    if m == Mode::Bypass {
+                        self.overlay = Some(Overlay::BypassConfirm { sel: 0 });
+                    } else {
+                        self.overlay = None;
+                        self.set_mode(m);
+                    }
+                }
+                KeyCode::Esc => self.overlay = None,
+                _ => {}
+            },
+            Overlay::BypassConfirm { sel } => match k.code {
+                KeyCode::Up | KeyCode::Down => *sel = 1 - *sel,
+                KeyCode::Enter => {
+                    let yes = *sel == 1;
+                    self.overlay = None;
+                    if yes {
+                        self.set_mode(Mode::Bypass);
+                    }
+                }
+                KeyCode::Esc => self.overlay = None,
+                _ => {}
+            },
+            Overlay::Resume { list, sel } => match k.code {
+                KeyCode::Up => *sel = sel.saturating_sub(1),
+                KeyCode::Down => *sel = (*sel + 1).min(list.len().saturating_sub(1)),
+                KeyCode::Enter => {
+                    let info = list[*sel].clone();
+                    self.overlay = None;
+                    self.resume(&info);
+                }
+                KeyCode::Char('i') => {
+                    let info = list[*sel].clone();
+                    self.overlay = None;
+                    match session::timeline(&info.path) {
+                        Ok(t) => {
+                            self.viewer.output = Some((
+                                String::new(),
+                                format!("timeline {}", &info.id[..13.min(info.id.len())]),
+                                t,
+                                false,
+                            ));
+                            self.viewer.tab = Tab::Output;
+                            self.viewer.follow = false;
+                            self.show_viewer = true;
+                        }
+                        Err(e) => self.notice(Level::Error, format!("{e:#}")),
+                    }
+                }
+                KeyCode::Esc => self.overlay = None,
+                _ => {}
+            },
+            Overlay::Themes { sel, before } => {
+                let n = self.themes.len();
+                match k.code {
+                    KeyCode::Up => {
+                        *sel = sel.saturating_sub(1);
+                        let id = self.themes[*sel].id.clone();
+                        self.apply_theme(&id);
+                    }
+                    KeyCode::Down => {
+                        *sel = (*sel + 1).min(n - 1);
+                        let id = self.themes[*sel].id.clone();
+                        self.apply_theme(&id);
+                    }
+                    KeyCode::Enter => {
+                        let id = self.themes[*sel].id.clone();
+                        self.overlay = None;
+                        self.apply_theme(&id);
+                        match theme::save_choice(&self.dirs.config_file(), &id) {
+                            Ok(()) => self.toast(format!("Theme {id} saved in config.toml.")),
+                            Err(e) => {
+                                self.notice(Level::Error, format!("could not save the theme: {e}"))
+                            }
+                        }
+                    }
+                    KeyCode::Esc => {
+                        let b = before.clone();
+                        self.overlay = None;
+                        self.apply_theme(&b);
+                    }
+                    _ => {}
+                }
+            }
+            Overlay::Models(mp) => {
+                let rows = {
+                    // borrow juggling: compute rows from a temporary view
+                    let entries = mp.entries.take();
+                    let tmp = ModelPicker {
+                        entries,
+                        filter: mp.filter.clone(),
+                        sel: mp.sel,
+                        rx: None,
+                    };
+                    let rows = self.model_rows(&tmp);
+                    if let Some(Overlay::Models(mp)) = self.overlay.as_mut() {
+                        mp.entries = tmp.entries;
+                    }
+                    rows
+                };
+                let Some(Overlay::Models(mp)) = self.overlay.as_mut() else {
+                    return;
+                };
+                let selectable: Vec<usize> = rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| r.pick.is_some())
+                    .map(|(i, _)| i)
+                    .collect();
+                match k.code {
+                    KeyCode::Up => {
+                        if let Some(p) = selectable.iter().rev().find(|&&i| i < mp.sel) {
+                            mp.sel = *p;
+                        }
+                    }
+                    KeyCode::Down => {
+                        if let Some(p) = selectable.iter().find(|&&i| i > mp.sel) {
+                            mp.sel = *p;
+                        }
+                    }
+                    KeyCode::Enter => {
+                        let pick = rows
+                            .get(mp.sel)
+                            .and_then(|r| r.pick.clone())
+                            .or_else(|| selectable.first().and_then(|&i| rows[i].pick.clone()));
+                        if let Some(p) = pick {
+                            self.switch_model(&p);
+                        }
+                    }
+                    KeyCode::Esc => {
+                        self.overlay = None;
+                    }
+                    KeyCode::Backspace => {
+                        mp.filter.pop();
+                        mp.sel = 0;
+                    }
+                    KeyCode::Char(c) => {
+                        mp.filter.push(c);
+                        mp.sel = 0;
+                    }
+                    _ => {}
+                }
+                // Keep the selection on a selectable row.
+                if let Some(Overlay::Models(mp)) = self.overlay.as_mut() {
+                    let entries = mp.entries.take();
+                    let tmp = ModelPicker {
+                        entries,
+                        filter: mp.filter.clone(),
+                        sel: mp.sel,
+                        rx: None,
+                    };
+                    let rows = self.model_rows(&tmp);
+                    if let Some(Overlay::Models(mp)) = self.overlay.as_mut() {
+                        mp.entries = tmp.entries;
+                        if rows.get(mp.sel).is_none_or(|r| r.pick.is_none())
+                            && let Some(i) = rows.iter().position(|r| r.pick.is_some())
+                        {
+                            mp.sel = i;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn session_short(&self) -> String {
+        self.session_id.chars().take(8).collect()
+    }
+
+    pub fn resume_label(info: &SessionInfo) -> String {
+        ago(info.modified)
+    }
+}
+
+fn fuzzy(q: &str, s: &str) -> bool {
+    let mut it = s.chars();
+    q.chars().all(|c| it.any(|x| x == c))
+}
+
+fn list_files(root: &std::path::Path) -> Vec<String> {
+    let mut v = Vec::new();
+    let mut w = ignore::WalkBuilder::new(root);
+    w.hidden(true).max_depth(Some(12));
+    for e in w.build().flatten().take(20_000) {
+        if e.file_type().is_some_and(|t| t.is_file())
+            && let Ok(rel) = e.path().strip_prefix(root)
+        {
+            v.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    v.sort();
+    v
+}
+
+/// Rebuild chat items from a saved conversation.
+pub fn items_from_history(msgs: &[Message]) -> Vec<Item> {
+    let mut items = Vec::new();
+    for m in msgs {
+        for b in &m.content {
+            match (m.role, b) {
+                (Role::User, Block::Text { text }) => {
+                    let shown = text
+                        .split("\n\n<file path=")
+                        .next()
+                        .unwrap_or(text)
+                        .to_string();
+                    items.push(Item::User(shown));
+                }
+                (Role::Assistant, Block::Text { text }) => items.push(Item::Assistant {
+                    text: text.clone(),
+                    cache: RefCell::new(None),
+                }),
+                (
+                    Role::Assistant,
+                    Block::ToolCall {
+                        id, name, input, ..
+                    },
+                ) => {
+                    let summary = match name.as_str() {
+                        "shell" => input["command"]
+                            .as_str()
+                            .unwrap_or("")
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .to_string(),
+                        "web_fetch" => input["url"].as_str().unwrap_or("").to_string(),
+                        "web_search" => input["query"].as_str().unwrap_or("").to_string(),
+                        "glob" | "grep" => input["pattern"].as_str().unwrap_or("").to_string(),
+                        _ => input["path"].as_str().unwrap_or("").to_string(),
+                    };
+                    items.push(Item::Tool(ToolItem {
+                        id: id.clone(),
+                        name: name.clone(),
+                        summary,
+                        state: ToolState::Done,
+                        meta: None,
+                        output: String::new(),
+                        preview: None,
+                        started: Instant::now(),
+                        ms: None,
+                    }));
+                }
+                (
+                    Role::User,
+                    Block::ToolResult {
+                        id,
+                        output,
+                        is_error,
+                    },
+                ) => {
+                    for it in items.iter_mut().rev() {
+                        if let Item::Tool(t) = it
+                            && t.id == *id
+                        {
+                            t.output = output.clone();
+                            if *is_error {
+                                t.state = if output.starts_with("Permission denied")
+                                    || output.starts_with("The user denied")
+                                {
+                                    ToolState::Denied
+                                } else {
+                                    ToolState::Error
+                                };
+                            }
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    items
+}

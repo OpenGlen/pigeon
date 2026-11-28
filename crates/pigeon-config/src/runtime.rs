@@ -41,7 +41,10 @@ impl Runtime {
             let p: Arc<dyn Provider> = Arc::new(ReplayProvider::load(path, &choice.spec.name)?);
             return Ok((p, choice));
         }
-        if keys::needs_key(&choice.spec.name) && choice.spec.api_key.is_none() && pigeon_providers::presets::preset(&choice.spec.name).is_some() {
+        if keys::needs_key(&choice.spec.name)
+            && choice.spec.api_key.is_none()
+            && pigeon_providers::presets::preset(&choice.spec.name).is_some()
+        {
             bail!(
                 "no API key for {}. Run `pigeon login {}` or set {}.",
                 choice.spec.name,
@@ -61,25 +64,53 @@ impl Runtime {
     pub async fn catalog(&self) -> Vec<ProviderEntry> {
         let names = provider_names(&self.cfg);
         let futs = names.into_iter().map(|name| async move {
-            let label = pigeon_providers::presets::preset(&name).map(|p| p.label.to_string()).unwrap_or_else(|| name.clone());
-            let custom_env = self.cfg.providers.get(&name).and_then(|p| p.key_env.clone());
+            let label = pigeon_providers::presets::preset(&name)
+                .map(|p| p.label.to_string())
+                .unwrap_or_else(|| name.clone());
+            let custom_env = self
+                .cfg
+                .providers
+                .get(&name)
+                .and_then(|p| p.key_env.clone());
             let key = keys::find(&name, custom_env.as_deref()).map(|(_, s)| s.to_string());
-            let needs_key = keys::needs_key(&name) && pigeon_providers::presets::preset(&name).is_some();
+            let needs_key =
+                keys::needs_key(&name) && pigeon_providers::presets::preset(&name).is_some();
             let spec = match provider_spec(&self.cfg, &name) {
                 Ok(s) => s,
-                Err(e) => return ProviderEntry { name, label, key, needs_key, base_url: String::new(), models: Err(e.to_string()) },
+                Err(e) => {
+                    return ProviderEntry {
+                        name,
+                        label,
+                        key,
+                        needs_key,
+                        base_url: String::new(),
+                        models: Err(e.to_string()),
+                    };
+                }
             };
             let base_url = spec.base_url.clone();
             let models = if needs_key && key.is_none() {
                 Err(format!("no key · pigeon login {name}"))
             } else {
-                match tokio::time::timeout(std::time::Duration::from_secs(8), pigeon_providers::models::list_models(&spec, &self.http)).await {
+                match tokio::time::timeout(
+                    std::time::Duration::from_secs(8),
+                    pigeon_providers::models::list_models(&spec, &self.http),
+                )
+                .await
+                {
                     Ok(Ok(m)) => Ok(m),
                     Ok(Err(e)) => Err(short(&e.to_string())),
                     Err(_) => Err("timed out".into()),
                 }
             };
-            ProviderEntry { name, label, key, needs_key, base_url, models }
+            ProviderEntry {
+                name,
+                label,
+                key,
+                needs_key,
+                base_url,
+                models,
+            }
         });
         futures::future::join_all(futs).await
     }
@@ -87,7 +118,11 @@ impl Runtime {
 
 fn short(s: &str) -> String {
     let s = s.lines().next().unwrap_or(s);
-    if s.chars().count() > 80 { format!("{}…", s.chars().take(80).collect::<String>()) } else { s.to_string() }
+    if s.chars().count() > 80 {
+        format!("{}…", s.chars().take(80).collect::<String>())
+    } else {
+        s.to_string()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -110,6 +145,8 @@ impl Provider for NoProvider {
         "none"
     }
     async fn stream(&self, _req: ProviderRequest) -> Result<EventStream> {
-        bail!("No model is selected. Press Ctrl+P (or type /model) to pick one, or start with --model provider:model.")
+        bail!(
+            "No model is selected. Press Ctrl+P (or type /model) to pick one, or start with --model provider:model."
+        )
     }
 }

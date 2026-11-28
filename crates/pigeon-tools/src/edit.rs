@@ -30,12 +30,18 @@ impl EditFile {
             return Err("old_string and new_string are identical; nothing would change.".into());
         }
         if !ctx.executor.exists(&path).await {
-            return Err(format!("{shown} does not exist. Use write_file to create it."));
+            return Err(format!(
+                "{shown} does not exist. Use write_file to create it."
+            ));
         }
         if !ctx.read_files.lock().unwrap().contains(&path) {
             return Err(format!("Read {shown} with read_file before editing it."));
         }
-        let bytes = ctx.executor.read(&path).await.map_err(|e| format!("cannot read {shown}: {e}"))?;
+        let bytes = ctx
+            .executor
+            .read(&path)
+            .await
+            .map_err(|e| format!("cannot read {shown}: {e}"))?;
         let content = String::from_utf8_lossy(&bytes).into_owned();
 
         // Files with CRLF line endings: match the model's LF text against them.
@@ -60,8 +66,17 @@ impl EditFile {
                 "old_string appears {count} times in {shown}. Include more surrounding lines to make it unique, or set replace_all to true."
             ));
         }
-        let new = if replace_all { content.replace(&old_s, &new_s) } else { content.replacen(&old_s, &new_s, 1) };
-        Ok(Planned { path, old: content, new, count })
+        let new = if replace_all {
+            content.replace(&old_s, &new_s)
+        } else {
+            content.replacen(&old_s, &new_s, 1)
+        };
+        Ok(Planned {
+            path,
+            old: content,
+            new,
+            count,
+        })
     }
 }
 
@@ -94,13 +109,21 @@ impl Tool for EditFile {
         input["path"].as_str().unwrap_or("").to_string()
     }
     fn paths(&self, input: &Value, ctx: &ToolCtx) -> Vec<PathBuf> {
-        input["path"].as_str().map(|p| vec![ctx.resolve(p)]).unwrap_or_default()
+        input["path"]
+            .as_str()
+            .map(|p| vec![ctx.resolve(p)])
+            .unwrap_or_default()
     }
     async fn preview(&self, input: &Value, ctx: &ToolCtx) -> Result<Option<Preview>, String> {
         let p = self.plan(input, ctx).await?;
         let shown = ctx.display_path(&p.path);
         let (unified, added, removed) = diff(&shown, &p.old, &p.new);
-        Ok(Some(Preview::Diff { path: shown, unified, added, removed }))
+        Ok(Some(Preview::Diff {
+            path: shown,
+            unified,
+            added,
+            removed,
+        }))
     }
     async fn call(&self, input: Value, ctx: &ToolCtx) -> ToolOutput {
         let p = match self.plan(&input, ctx).await {
@@ -112,10 +135,19 @@ impl Tool for EditFile {
             return ToolOutput::error(format!("cannot write {shown}: {e}"));
         }
         let (unified, added, removed) = diff(&shown, &p.old, &p.new);
-        let times = if p.count > 1 { format!(" ({} replacements)", p.count) } else { String::new() };
+        let times = if p.count > 1 {
+            format!(" ({} replacements)", p.count)
+        } else {
+            String::new()
+        };
         ToolOutput::ok(format!("Edited {shown}{times}: +{added} −{removed} lines."))
             .with_summary(format!("+{added} −{removed}"))
-            .with_preview(Preview::Diff { path: shown, unified, added, removed })
+            .with_preview(Preview::Diff {
+                path: shown,
+                unified,
+                added,
+                removed,
+            })
     }
 }
 
@@ -136,20 +168,40 @@ mod tests {
     #[tokio::test]
     async fn unique_edit_and_diff() {
         let (d, c) = setup("fn a() {}\nfn b() {}\n").await;
-        let out = EditFile.call(json!({"path":"f.rs","old_string":"fn b() {}","new_string":"fn b() { 1 }"}), &c).await;
+        let out = EditFile
+            .call(
+                json!({"path":"f.rs","old_string":"fn b() {}","new_string":"fn b() { 1 }"}),
+                &c,
+            )
+            .await;
         assert!(!out.is_error, "{}", out.content);
         assert_eq!(out.summary.as_deref(), Some("+1 −1"));
-        assert_eq!(std::fs::read_to_string(d.path().join("f.rs")).unwrap(), "fn a() {}\nfn b() { 1 }\n");
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("f.rs")).unwrap(),
+            "fn a() {}\nfn b() { 1 }\n"
+        );
     }
 
     #[tokio::test]
     async fn ambiguous_and_missing() {
         let (_d, c) = setup("x\nx\n").await;
-        let out = EditFile.call(json!({"path":"f.rs","old_string":"x","new_string":"y"}), &c).await;
+        let out = EditFile
+            .call(json!({"path":"f.rs","old_string":"x","new_string":"y"}), &c)
+            .await;
         assert!(out.is_error && out.content.contains("2 times"));
-        let out = EditFile.call(json!({"path":"f.rs","old_string":"x","new_string":"y","replace_all":true}), &c).await;
+        let out = EditFile
+            .call(
+                json!({"path":"f.rs","old_string":"x","new_string":"y","replace_all":true}),
+                &c,
+            )
+            .await;
         assert!(!out.is_error);
-        let out = EditFile.call(json!({"path":"f.rs","old_string":"zzz","new_string":"y"}), &c).await;
+        let out = EditFile
+            .call(
+                json!({"path":"f.rs","old_string":"zzz","new_string":"y"}),
+                &c,
+            )
+            .await;
         assert!(out.is_error && out.content.contains("not found"));
     }
 
@@ -158,11 +210,24 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("w.txt"), "a\r\nb\r\n").unwrap();
         let c = ToolCtx::new(d.path().to_path_buf(), Arc::new(HostExecutor::new()));
-        let out = EditFile.call(json!({"path":"w.txt","old_string":"a\nb","new_string":"c\nd"}), &c).await;
+        let out = EditFile
+            .call(
+                json!({"path":"w.txt","old_string":"a\nb","new_string":"c\nd"}),
+                &c,
+            )
+            .await;
         assert!(out.is_error && out.content.contains("before editing"));
         ReadFile.call(json!({"path":"w.txt"}), &c).await;
-        let out = EditFile.call(json!({"path":"w.txt","old_string":"a\nb","new_string":"c\nd"}), &c).await;
+        let out = EditFile
+            .call(
+                json!({"path":"w.txt","old_string":"a\nb","new_string":"c\nd"}),
+                &c,
+            )
+            .await;
         assert!(!out.is_error, "{}", out.content);
-        assert_eq!(std::fs::read_to_string(d.path().join("w.txt")).unwrap(), "c\r\nd\r\n");
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("w.txt")).unwrap(),
+            "c\r\nd\r\n"
+        );
     }
 }

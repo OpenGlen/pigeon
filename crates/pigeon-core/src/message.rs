@@ -30,7 +30,10 @@ pub enum Block {
     },
     /// Provider-specific block replayed unchanged to the provider that produced it
     /// (e.g. Anthropic thinking blocks). Other providers skip it.
-    Opaque { provider: String, data: Value },
+    Opaque {
+        provider: String,
+        data: Value,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -73,9 +76,9 @@ impl Message {
         self.content
             .iter()
             .filter_map(|b| match b {
-                Block::ToolCall { id, name, input, .. } => {
-                    Some((id.as_str(), name.as_str(), input))
-                }
+                Block::ToolCall {
+                    id, name, input, ..
+                } => Some((id.as_str(), name.as_str(), input)),
                 _ => None,
             })
             .collect()

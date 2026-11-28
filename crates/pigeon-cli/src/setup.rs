@@ -36,7 +36,10 @@ pub fn find_session(dirs: &Dirs, cwd: &Path, id: &str) -> Result<PathBuf> {
     let root = dirs.data.join("sessions");
     if let Ok(rd) = std::fs::read_dir(&root) {
         for d in rd.flatten() {
-            if let Some(s) = session::list_sessions(&d.path()).into_iter().find(|s| s.id.starts_with(id)) {
+            if let Some(s) = session::list_sessions(&d.path())
+                .into_iter()
+                .find(|s| s.id.starts_with(id))
+            {
                 return Ok(s.path);
             }
         }
@@ -82,7 +85,9 @@ pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> 
 
     let session = match &resume_path {
         Some(p) => SessionWriter::open(p)?,
-        None => SessionWriter::create(&sessions_dir, &cwd, model_name.as_deref().unwrap_or("none"))?,
+        None => {
+            SessionWriter::create(&sessions_dir, &cwd, model_name.as_deref().unwrap_or("none"))?
+        }
     };
     if args.debug_http {
         let dir = session.path.with_extension("http");
@@ -90,23 +95,40 @@ pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> 
     }
     let runtime = Arc::new(runtime);
 
-    let (provider, model, label, effort_cfg, needs_model): (Arc<dyn pigeon_core::Provider>, String, String, Option<String>, bool) =
-        match &model_name {
-            Some(m) => match runtime.provider(m) {
-                Ok((p, c)) => (p, c.model, c.label, c.effort, false),
-                Err(e) if interactive => {
-                    tracing::warn!("model {m}: {e:#}");
-                    (Arc::new(NoProvider), String::new(), format!("{m} (unavailable)"), None, true)
-                }
-                Err(e) => return Err(e),
-            },
-            None if interactive => (Arc::new(NoProvider), String::new(), "no model".into(), None, true),
-            None => bail!(
-                "No model is configured. Use --model provider:model (e.g. anthropic:claude-opus-5-5 or ollama:<model>), \
+    let (provider, model, label, effort_cfg, needs_model): (
+        Arc<dyn pigeon_core::Provider>,
+        String,
+        String,
+        Option<String>,
+        bool,
+    ) = match &model_name {
+        Some(m) => match runtime.provider(m) {
+            Ok((p, c)) => (p, c.model, c.label, c.effort, false),
+            Err(e) if interactive => {
+                tracing::warn!("model {m}: {e:#}");
+                (
+                    Arc::new(NoProvider),
+                    String::new(),
+                    format!("{m} (unavailable)"),
+                    None,
+                    true,
+                )
+            }
+            Err(e) => return Err(e),
+        },
+        None if interactive => (
+            Arc::new(NoProvider),
+            String::new(),
+            "no model".into(),
+            None,
+            true,
+        ),
+        None => bail!(
+            "No model is configured. Use --model provider:model (e.g. anthropic:claude-opus-5-5 or ollama:<model>), \
                  or set `model` in {}. `pigeon doctor` shows what is available.",
-                dirs.config_file().display()
-            ),
-        };
+            dirs.config_file().display()
+        ),
+    };
 
     let effort = args
         .effort
@@ -138,7 +160,11 @@ pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> 
     let system_prompt = build_system_prompt(&env, &files);
 
     let tools = pigeon_tools::default_tools(pigeon_tools::http_client());
-    let perms = Arc::new(Mutex::new(PermissionState::new(mode, &cfg.permissions.allow, &cfg.permissions.deny)));
+    let perms = Arc::new(Mutex::new(PermissionState::new(
+        mode,
+        &cfg.permissions.allow,
+        &cfg.permissions.deny,
+    )));
     let (tx, rx) = mpsc::unbounded_channel();
     let config = AgentConfig {
         model,
@@ -162,5 +188,11 @@ pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> 
         "pigeon started in {}",
         cwd.display()
     );
-    Ok(Built { agent, events: rx, runtime, needs_model, resumed: resume_path.is_some() })
+    Ok(Built {
+        agent,
+        events: rx,
+        runtime,
+        needs_model,
+        resumed: resume_path.is_some(),
+    })
 }

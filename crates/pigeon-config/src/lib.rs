@@ -75,17 +75,31 @@ impl Dirs {
     pub fn detect() -> Result<Self> {
         if let Ok(home) = std::env::var("PIGEON_HOME") {
             let h = PathBuf::from(home);
-            return Ok(Self { config: h.join("config"), data: h.join("data"), state: h.join("state") });
+            return Ok(Self {
+                config: h.join("config"),
+                data: h.join("data"),
+                state: h.join("state"),
+            });
         }
-        let pd = directories::ProjectDirs::from("", "", "pigeon").ok_or_else(|| anyhow!("cannot find a home directory"))?;
-        let state = pd.state_dir().map(Path::to_path_buf).unwrap_or_else(|| pd.data_local_dir().join("state"));
-        Ok(Self { config: pd.config_dir().to_path_buf(), data: pd.data_dir().to_path_buf(), state })
+        let pd = directories::ProjectDirs::from("", "", "pigeon")
+            .ok_or_else(|| anyhow!("cannot find a home directory"))?;
+        let state = pd
+            .state_dir()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| pd.data_local_dir().join("state"));
+        Ok(Self {
+            config: pd.config_dir().to_path_buf(),
+            data: pd.data_dir().to_path_buf(),
+            state,
+        })
     }
     pub fn config_file(&self) -> PathBuf {
         self.config.join("config.toml")
     }
     pub fn sessions_for(&self, cwd: &Path) -> PathBuf {
-        self.data.join("sessions").join(pigeon_core::session::project_key(cwd))
+        self.data
+            .join("sessions")
+            .join(pigeon_core::session::project_key(cwd))
     }
     pub fn logs(&self) -> PathBuf {
         self.state.join("logs")
@@ -103,7 +117,8 @@ pub struct Loaded {
 }
 
 pub fn read_file(path: &Path) -> Result<Config> {
-    let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     toml::from_str(&text).with_context(|| format!("in {}", path.display()))
 }
 
@@ -128,7 +143,16 @@ fn merge(base: &mut Config, o: Config) {
     macro_rules! take {
         ($($f:ident),*) => { $( if o.$f.is_some() { base.$f = o.$f; } )* };
     }
-    take!(model, mode, effort, max_turns, max_tokens, output_limit, theme, borders);
+    take!(
+        model,
+        mode,
+        effort,
+        max_turns,
+        max_tokens,
+        output_limit,
+        theme,
+        borders
+    );
     for (k, v) in o.providers {
         base.providers.insert(k, v);
     }
@@ -144,10 +168,13 @@ fn merge(base: &mut Config, o: Config) {
 pub fn instruction_files(dirs: &Dirs, cwd: &Path) -> Vec<InstructionFile> {
     let mut out = Vec::new();
     let mut push = |p: PathBuf| {
-        if let Ok(c) = std::fs::read_to_string(&p) {
-            if !c.trim().is_empty() {
-                out.push(InstructionFile { path: p, content: c });
-            }
+        if let Ok(c) = std::fs::read_to_string(&p)
+            && !c.trim().is_empty()
+        {
+            out.push(InstructionFile {
+                path: p,
+                content: c,
+            });
         }
     };
     push(dirs.config.join("PIGEON.md"));
@@ -172,7 +199,10 @@ pub struct ModelChoice {
 
 /// Names of every provider: presets plus custom ones from config.
 pub fn provider_names(cfg: &Config) -> Vec<String> {
-    let mut v: Vec<String> = presets::PRESETS.iter().map(|p| p.name.to_string()).collect();
+    let mut v: Vec<String> = presets::PRESETS
+        .iter()
+        .map(|p| p.name.to_string())
+        .collect();
     for k in cfg.providers.keys() {
         if !v.contains(k) {
             v.push(k.clone());
@@ -193,7 +223,10 @@ pub fn provider_spec(cfg: &Config, name: &str) -> Result<ProviderSpec> {
                 .ok_or_else(|| anyhow!("unknown provider '{name}'. Known: {}. Custom providers need `kind` and `base_url` in [providers.{name}].", provider_names(cfg).join(", ")))?
                 .parse()
                 .map_err(|e: String| anyhow!(e))?;
-            let base = pc.base_url.clone().ok_or_else(|| anyhow!("[providers.{name}] needs base_url"))?;
+            let base = pc
+                .base_url
+                .clone()
+                .ok_or_else(|| anyhow!("[providers.{name}] needs base_url"))?;
             ProviderSpec {
                 name: name.into(),
                 kind,
@@ -218,7 +251,11 @@ pub fn provider_spec(cfg: &Config, name: &str) -> Result<ProviderSpec> {
     if pc.models_url.is_some() {
         spec.models_url = pc.models_url.clone();
     }
-    spec.headers = pc.headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    spec.headers = pc
+        .headers
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     spec.api_key = keys::find(name, pc.key_env.as_deref()).map(|(k, _)| k);
     Ok(spec)
 }
@@ -227,18 +264,25 @@ pub fn provider_spec(cfg: &Config, name: &str) -> Result<ProviderSpec> {
 /// (model ids may contain more colons, e.g. `ollama:gemma4:e4b`).
 pub fn resolve_model(cfg: &Config, name: &str) -> Result<ModelChoice> {
     let (prov, model) = match name.split_once(':') {
-        Some((p, m)) if provider_names(cfg).iter().any(|n| n == p) => (p.to_string(), m.to_string()),
+        Some((p, m)) if provider_names(cfg).iter().any(|n| n == p) => {
+            (p.to_string(), m.to_string())
+        }
         _ => {
             if provider_names(cfg).iter().any(|n| n == name) {
                 let m = cfg
                     .providers
                     .get(name)
                     .and_then(|p| p.default_model.clone())
-                    .or_else(|| presets::preset(name).and_then(|p| p.default_model.map(String::from)))
+                    .or_else(|| {
+                        presets::preset(name).and_then(|p| p.default_model.map(String::from))
+                    })
                     .ok_or_else(|| anyhow!("pick a model for {name}, e.g. {name}:<model-id>"))?;
                 (name.to_string(), m)
             } else {
-                bail!("'{name}' is not a known provider:model. Use e.g. anthropic:claude-opus-5-5 or ollama:<model>. Providers: {}", provider_names(cfg).join(", "));
+                bail!(
+                    "'{name}' is not a known provider:model. Use e.g. anthropic:claude-opus-5-5 or ollama:<model>. Providers: {}",
+                    provider_names(cfg).join(", ")
+                );
             }
         }
     };
@@ -246,13 +290,25 @@ pub fn resolve_model(cfg: &Config, name: &str) -> Result<ModelChoice> {
         bail!("no model given after '{prov}:'");
     }
     let spec = provider_spec(cfg, &prov)?;
-    let effort = cfg.providers.get(&prov).and_then(|p| p.effort.clone()).or_else(|| cfg.effort.clone());
-    Ok(ModelChoice { label: format!("{prov}:{model}"), spec, model, effort })
+    let effort = cfg
+        .providers
+        .get(&prov)
+        .and_then(|p| p.effort.clone())
+        .or_else(|| cfg.effort.clone());
+    Ok(ModelChoice {
+        label: format!("{prov}:{model}"),
+        spec,
+        model,
+        effort,
+    })
 }
 
 /// Model to use when none is configured: Anthropic if a key exists, otherwise
 /// the first model of a running local Ollama. `None` means ask the user.
-pub async fn default_model(cfg: &Config, http: &pigeon_providers::reqwest::Client) -> Option<String> {
+pub async fn default_model(
+    cfg: &Config,
+    http: &pigeon_providers::reqwest::Client,
+) -> Option<String> {
     if let Some(m) = &cfg.model {
         return Some(m.clone());
     }
@@ -260,7 +316,9 @@ pub async fn default_model(cfg: &Config, http: &pigeon_providers::reqwest::Clien
         return Some("anthropic:claude-opus-5-5".into());
     }
     let spec = provider_spec(cfg, "ollama").ok()?;
-    let models = pigeon_providers::models::list_models(&spec, http).await.ok()?;
+    let models = pigeon_providers::models::list_models(&spec, http)
+        .await
+        .ok()?;
     models.first().map(|m| format!("ollama:{}", m.id))
 }
 
@@ -270,15 +328,21 @@ mod tests {
 
     #[test]
     fn parse_and_merge() {
-        let a: Config = toml::from_str(r#"
+        let a: Config = toml::from_str(
+            r#"
 model = "anthropic:claude-opus-5-5"
 [permissions]
 allow = ["shell:cargo test*"]
 [providers.my-vllm]
 kind = "openai_compat"
 base_url = "http://gpu:8000/v1"
-"#).unwrap();
-        let b: Config = toml::from_str("model = \"ollama:gemma4:e4b\"\n[permissions]\ndeny = [\"shell:rm*\"]\n").unwrap();
+"#,
+        )
+        .unwrap();
+        let b: Config = toml::from_str(
+            "model = \"ollama:gemma4:e4b\"\n[permissions]\ndeny = [\"shell:rm*\"]\n",
+        )
+        .unwrap();
         let mut m = a.clone();
         merge(&mut m, b);
         assert_eq!(m.model.as_deref(), Some("ollama:gemma4:e4b"));
@@ -289,7 +353,10 @@ base_url = "http://gpu:8000/v1"
 
     #[test]
     fn resolves_models() {
-        let cfg: Config = toml::from_str("[providers.my-vllm]\nkind = \"openai_compat\"\nbase_url = \"http://gpu:8000/v1\"\n").unwrap();
+        let cfg: Config = toml::from_str(
+            "[providers.my-vllm]\nkind = \"openai_compat\"\nbase_url = \"http://gpu:8000/v1\"\n",
+        )
+        .unwrap();
         let c = resolve_model(&cfg, "ollama:gemma4:e4b").unwrap();
         assert_eq!(c.model, "gemma4:e4b");
         assert_eq!(c.spec.base_url, "http://localhost:11434/v1");
@@ -308,7 +375,11 @@ base_url = "http://gpu:8000/v1"
         std::fs::create_dir_all(&sub).unwrap();
         std::fs::write(d.path().join("a/AGENTS.md"), "outer").unwrap();
         std::fs::write(sub.join("PIGEON.md"), "inner").unwrap();
-        let dirs = Dirs { config: d.path().join("cfg"), data: d.path().join("data"), state: d.path().join("st") };
+        let dirs = Dirs {
+            config: d.path().join("cfg"),
+            data: d.path().join("data"),
+            state: d.path().join("st"),
+        };
         let f = instruction_files(&dirs, &sub);
         assert_eq!(f.len(), 2);
         assert_eq!(f[0].content, "outer");

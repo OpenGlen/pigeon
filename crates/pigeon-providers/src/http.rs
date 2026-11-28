@@ -24,7 +24,10 @@ pub struct Capture {
 impl Capture {
     pub fn new(dir: PathBuf) -> std::io::Result<Self> {
         std::fs::create_dir_all(&dir)?;
-        Ok(Self { dir, counter: AtomicU32::new(0) })
+        Ok(Self {
+            dir,
+            counter: AtomicU32::new(0),
+        })
     }
 
     pub fn dir(&self) -> &std::path::Path {
@@ -43,7 +46,11 @@ impl Capture {
     }
 
     pub fn append(&self, n: u32, line: &str) {
-        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(self.dir.join(format!("turn-{n:03}.sse"))) {
+        if let Ok(mut f) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join(format!("turn-{n:03}.sse")))
+        {
             let _ = writeln!(f, "{line}");
         }
     }
@@ -54,7 +61,11 @@ fn redact_url(url: &str) -> String {
     match url.split_once('?') {
         Some((base, q)) => {
             let kept: Vec<&str> = q.split('&').filter(|kv| !kv.starts_with("key=")).collect();
-            if kept.is_empty() { base.to_string() } else { format!("{base}?{}", kept.join("&")) }
+            if kept.is_empty() {
+                base.to_string()
+            } else {
+                format!("{base}?{}", kept.join("&"))
+            }
         }
         None => url.to_string(),
     }
@@ -84,13 +95,18 @@ pub async fn send_with_retry(build: impl Fn() -> RequestBuilder, what: &str) -> 
                     .unwrap_or(true);
                 let body = r.text().await.unwrap_or_default();
                 if retryable && should && attempt < 3 {
-                    let wait = retry_after.map(Duration::from_secs_f64).unwrap_or_else(|| backoff(attempt));
+                    let wait = retry_after
+                        .map(Duration::from_secs_f64)
+                        .unwrap_or_else(|| backoff(attempt));
                     warn!(%status, attempt, wait_ms = wait.as_millis() as u64, "{what}: retrying");
                     tokio::time::sleep(wait.min(Duration::from_secs(60))).await;
                     attempt += 1;
                     continue;
                 }
-                bail!("{what} returned HTTP {status}: {}", error_message(status, &body));
+                bail!(
+                    "{what} returned HTTP {status}: {}",
+                    error_message(status, &body)
+                );
             }
             Err(e) => {
                 if (e.is_connect() || e.is_timeout()) && attempt < 3 {
@@ -107,7 +123,11 @@ pub async fn send_with_retry(build: impl Fn() -> RequestBuilder, what: &str) -> 
 
 fn backoff(attempt: u32) -> Duration {
     let base = 500u64 * 2u64.pow(attempt);
-    let jitter = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_millis() as u64) % 250;
+    let jitter = (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .subsec_millis() as u64)
+        % 250;
     Duration::from_millis(base + jitter)
 }
 
@@ -142,19 +162,27 @@ pub struct Sse {
 }
 
 /// Turn a response body into SSE events, teeing raw lines into the capture.
-pub fn sse_stream(resp: Response, capture: Option<(std::sync::Arc<Capture>, u32)>) -> impl Stream<Item = Result<Sse>> + Send {
+pub fn sse_stream(
+    resp: Response,
+    capture: Option<(std::sync::Arc<Capture>, u32)>,
+) -> impl Stream<Item = Result<Sse>> + Send {
     let cap = Mutex::new(capture);
-    resp.bytes_stream().eventsource().map(move |item| match item {
-        Ok(ev) => {
-            if let Some((c, n)) = cap.lock().unwrap().as_ref() {
-                if !ev.event.is_empty() && ev.event != "message" {
-                    c.append(*n, &format!("event: {}", ev.event));
+    resp.bytes_stream()
+        .eventsource()
+        .map(move |item| match item {
+            Ok(ev) => {
+                if let Some((c, n)) = cap.lock().unwrap().as_ref() {
+                    if !ev.event.is_empty() && ev.event != "message" {
+                        c.append(*n, &format!("event: {}", ev.event));
+                    }
+                    c.append(*n, &format!("data: {}", ev.data));
                 }
-                c.append(*n, &format!("data: {}", ev.data));
+                debug!(event = %ev.event, len = ev.data.len(), "sse");
+                Ok(Sse {
+                    event: ev.event,
+                    data: ev.data,
+                })
             }
-            debug!(event = %ev.event, len = ev.data.len(), "sse");
-            Ok(Sse { event: ev.event, data: ev.data })
-        }
-        Err(e) => Err(anyhow!("stream error: {e}")),
-    })
+            Err(e) => Err(anyhow!("stream error: {e}")),
+        })
 }

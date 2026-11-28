@@ -68,3 +68,24 @@ pub fn conflict_note(ctx: &pigeon_core::ToolCtx, path: &std::path::Path) -> Stri
         None => String::new(),
     }
 }
+
+/// Problems the language server found after a write (empty when there are none
+/// new, or no server for this file type). Also tells the UIs.
+pub async fn diagnostics_note(
+    ctx: &pigeon_core::ToolCtx,
+    path: &std::path::Path,
+    text: &str,
+) -> String {
+    let Some(ci) = &ctx.code_intel else {
+        return String::new();
+    };
+    match ci.after_write(path, text).await {
+        Some((note, items)) => {
+            if let Some(s) = &ctx.services {
+                s.emit(pigeon_core::AgentEvent::Diagnostics(items));
+            }
+            note
+        }
+        None => String::new(),
+    }
+}

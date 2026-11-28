@@ -253,6 +253,8 @@ pub enum AgentEvent {
     },
     /// A background process started or ended.
     Process(crate::process::ProcessInfo),
+    /// Language-server problems after an edit (all current errors and warnings).
+    Diagnostics(Vec<crate::tool::DiagItem>),
     /// Something a sub-agent did, for the `task` call `call_id`.
     /// (Its permission prompts and questions are sent unwrapped.)
     SubAgent {
@@ -332,6 +334,7 @@ impl AgentEvent {
             AgentEvent::Error(e) => json!({"type":"error","message":e}),
             AgentEvent::Todos(t) => json!({"type":"todos","todos":t}),
             AgentEvent::Process(p) => json!({"type":"process","process":p}),
+            AgentEvent::Diagnostics(d) => json!({"type":"diagnostics","items":d}),
             AgentEvent::Question(q) => json!({"type":"question","question":q.question}),
             AgentEvent::QuestionAnswered { id, answer } => {
                 json!({"type":"question_answered","id":id,"answer":answer})
@@ -402,6 +405,9 @@ impl AgentEvent {
             "process" => {
                 AgentEvent::Process(serde_json::from_value(v.get("process")?.clone()).ok()?)
             }
+            "diagnostics" => {
+                AgentEvent::Diagnostics(serde_json::from_value(v.get("items")?.clone()).ok()?)
+            }
             "question_answered" => AgentEvent::QuestionAnswered {
                 id: s("id"),
                 answer: s("answer"),
@@ -438,6 +444,7 @@ impl AgentEvent {
             AgentEvent::Error(_) => "Error",
             AgentEvent::Todos(_) => "Todos",
             AgentEvent::Process(_) => "Process",
+            AgentEvent::Diagnostics(_) => "Diagnostics",
             AgentEvent::Question(_) => "Question",
             AgentEvent::QuestionAnswered { .. } => "QuestionAnswered",
             AgentEvent::SubAgent { .. } => "SubAgent",
@@ -518,6 +525,14 @@ mod json_tests {
                 log: "/tmp/bg_1.log".into(),
                 seconds: 3,
             }),
+            AgentEvent::Diagnostics(vec![crate::tool::DiagItem {
+                file: "src/main.rs".into(),
+                line: 3,
+                column: 9,
+                severity: "error".into(),
+                message: "mismatched types".into(),
+                source: Some("rustc".into()),
+            }]),
             AgentEvent::Todos(vec![crate::services::Todo {
                 content: "a".into(),
                 status: crate::services::TodoStatus::InProgress,

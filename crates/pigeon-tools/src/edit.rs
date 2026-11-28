@@ -145,7 +145,8 @@ impl Tool for EditFile {
             return ToolOutput::error(format!("cannot write {shown}: {e}"));
         }
         ctx.mark_read(&p.path, p.new.as_bytes());
-        let note = crate::util::conflict_note(ctx, &p.path);
+        let note = crate::util::conflict_note(ctx, &p.path)
+            + &crate::util::diagnostics_note(ctx, &p.path, &p.new).await;
         let (unified, added, removed) = diff(&shown, &p.old, &p.new);
         let times = if p.count > 1 {
             format!(" ({} replacements)", p.count)

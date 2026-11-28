@@ -235,7 +235,8 @@ impl Tool for WriteFile {
             return ToolOutput::error(format!("cannot write {shown}: {e}"));
         }
         ctx.mark_read(&path, content.as_bytes());
-        let note = crate::util::conflict_note(ctx, &path);
+        let note = crate::util::conflict_note(ctx, &path)
+            + &crate::util::diagnostics_note(ctx, &path, &content).await;
         let (unified, added, removed) = diff(&shown, old.as_deref().unwrap_or(""), &content);
         let (msg, summary) = match old {
             None => (

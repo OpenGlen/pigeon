@@ -330,6 +330,14 @@ impl BoardView {
                 .text_color(t.dim)
                 .child(format!("{} steps", a.steps))
                 .child({
+                    let errs = a.problems.iter().filter(|d| d.severity == "error").count();
+                    div().text_color(t.red).child(if errs > 0 {
+                        format!("{errs} errors")
+                    } else {
+                        String::new()
+                    })
+                })
+                .child({
                     let (done, total, _) = pigeon_core::todo_progress(&a.todos);
                     if total > 0 {
                         format!("{done}/{total} tasks")

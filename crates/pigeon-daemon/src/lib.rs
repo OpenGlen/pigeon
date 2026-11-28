@@ -980,6 +980,9 @@ impl Daemon {
         let system_prompt = build_system_prompt(&env, &files, &skills);
         let mut tools = pigeon_tools::default_tools(pigeon_tools::http_client());
         pigeon_tools::add_skills(&mut tools, &mut ctx, skills);
+        if let Some(hub) = pigeon_lsp::LspHub::from_config(&cfg, &project) {
+            pigeon_lsp::attach(&mut tools, &mut ctx, hub);
+        }
         pigeon_tools::add_subagents(
             &mut tools,
             pigeon_config::subagents::discover(&self.0.opts.dirs, &project, &cfg.subagents.models),
@@ -1095,6 +1098,7 @@ impl Daemon {
                 .map(|h| h.statuses().iter().map(mcp_state).collect())
                 .unwrap_or_default(),
             processes: Vec::new(),
+            problems: Vec::new(),
         };
         let mut info = info;
         info.cost = pigeon_config::pricing::cost(&info.model, &info.usage);
@@ -1325,6 +1329,10 @@ impl Daemon {
                 }
                 AgentEvent::Todos(t) => {
                     slot.info.todos = t.clone();
+                    changed = true;
+                }
+                AgentEvent::Diagnostics(d) => {
+                    slot.info.problems = d.clone();
                     changed = true;
                 }
                 AgentEvent::Process(p) => {

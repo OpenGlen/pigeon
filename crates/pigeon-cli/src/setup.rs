@@ -169,6 +169,9 @@ pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> 
 
     let mut tools = pigeon_tools::default_tools(pigeon_tools::http_client());
     pigeon_tools::add_skills(&mut tools, &mut ctx, skills);
+    if let Some(hub) = pigeon_lsp::LspHub::from_config(&cfg, &cwd) {
+        pigeon_lsp::attach(&mut tools, &mut ctx, hub);
+    }
     pigeon_tools::add_subagents(
         &mut tools,
         pigeon_config::subagents::discover(&dirs, &cwd, &cfg.subagents.models),

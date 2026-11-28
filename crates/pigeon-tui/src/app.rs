@@ -66,16 +66,18 @@ pub enum Tab {
     Output,
     Plan,
     Processes,
+    Problems,
     Context,
     Events,
 }
 
-pub const TABS: [Tab; 7] = [
+pub const TABS: [Tab; 8] = [
     Tab::File,
     Tab::Diff,
     Tab::Output,
     Tab::Plan,
     Tab::Processes,
+    Tab::Problems,
     Tab::Context,
     Tab::Events,
 ];
@@ -88,6 +90,7 @@ impl Tab {
             Tab::Output => "Output",
             Tab::Plan => "Plan",
             Tab::Processes => "Processes",
+            Tab::Problems => "Problems",
             Tab::Context => "Context",
             Tab::Events => "Events",
         }
@@ -291,6 +294,8 @@ pub struct App {
     pub processes: Vec<pigeon_core::process::ProcessInfo>,
     /// The agent's process table (local mode), for live output.
     pub process_table: Option<Arc<pigeon_core::process::ProcessTable>>,
+    /// Current errors and warnings from language servers.
+    pub problems: Vec<pigeon_core::DiagItem>,
 }
 
 pub fn plan_text(todos: &[pigeon_core::Todo]) -> String {
@@ -479,6 +484,7 @@ impl App {
             mcp: None,
             processes: Vec::new(),
             process_table,
+            problems: Vec::new(),
         };
         app.skills =
             pigeon_config::skills::discover(&app.dirs, &app.cwd, &app.runtime.cfg.skills.disabled);
@@ -938,6 +944,7 @@ impl App {
                 event,
                 ..
             } => self.on_sub_agent(&call_id, &agent, *event),
+            AgentEvent::Diagnostics(items) => self.problems = items,
             AgentEvent::Process(p) => match self.processes.iter_mut().find(|x| x.id == p.id) {
                 Some(x) => *x = p,
                 None => self.processes.push(p),
@@ -1591,6 +1598,7 @@ impl App {
             ),
             Tab::Plan => Some(plan_text(&self.todos)),
             Tab::Processes => Some(self.processes_text()),
+            Tab::Problems => Some(self.problems_text()),
             Tab::Context => None,
         }
     }
@@ -2140,6 +2148,30 @@ impl App {
             ));
         }
         out
+    }
+
+    pub fn problems_text(&self) -> String {
+        if self.problems.is_empty() {
+            return "Errors and warnings from language servers show up here after the agent edits a file.".into();
+        }
+        self.problems
+            .iter()
+            .map(|d| {
+                format!(
+                    "{}:{}:{} {}: {}{}",
+                    d.file,
+                    d.line,
+                    d.column,
+                    d.severity,
+                    d.message,
+                    d.source
+                        .as_ref()
+                        .map(|s| format!(" ({s})"))
+                        .unwrap_or_default()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     fn tasks_command(&mut self, arg: &str) {

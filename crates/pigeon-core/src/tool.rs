@@ -149,6 +149,28 @@ pub struct ToolCtx {
     pub read_roots: Arc<Vec<PathBuf>>,
     /// Commands this agent started (shared with its sub-agents).
     pub processes: Arc<crate::process::ProcessTable>,
+    /// Language servers: problems reported after edits.
+    pub code_intel: Option<Arc<dyn CodeIntel>>,
+}
+
+/// One problem a language server reported.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DiagItem {
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+    /// `error`, `warning`, `info` or `hint`
+    pub severity: String,
+    pub message: String,
+    pub source: Option<String>,
+}
+
+/// Language-server knowledge the file tools use after writing.
+#[async_trait]
+pub trait CodeIntel: Send + Sync {
+    /// After `path` was written with `text`: a note for the model about new
+    /// problems (`None` when there is nothing to say) and the current problems.
+    async fn after_write(&self, path: &Path, text: &str) -> Option<(String, Vec<DiagItem>)>;
 }
 
 impl ToolCtx {
@@ -165,6 +187,7 @@ impl ToolCtx {
             settings: Arc::new(BTreeMap::new()),
             services: None,
             read_roots: Arc::new(Vec::new()),
+            code_intel: None,
             processes: Arc::new(crate::process::ProcessTable::new(
                 std::env::temp_dir().join(format!("pigeon-processes-{}", std::process::id())),
             )),

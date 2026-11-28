@@ -43,6 +43,38 @@ pub struct Config {
     pub skills: SkillsConfig,
     pub subagents: SubagentsConfig,
     pub mcp: McpConfig,
+    pub lsp: LspConfig,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LspConfig {
+    /// Turn language servers off entirely.
+    pub enabled: Option<bool>,
+    /// Server names that are switched off (built-in or configured).
+    pub disabled: Vec<String>,
+    /// How long to wait for problems after an edit, in milliseconds (default 1500).
+    pub diagnostics_wait_ms: Option<u64>,
+    pub servers: BTreeMap<String, LspServerEntry>,
+}
+
+/// A language server (like Claude Code's `.lsp.json` entries).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LspServerEntry {
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    /// File extension to language id, e.g. `{ ".go" = "go" }`.
+    pub extensions: BTreeMap<String, String>,
+    pub env: BTreeMap<String, String>,
+    pub initialization_options: Option<toml::Value>,
+    pub settings: Option<toml::Value>,
+    /// Seconds (default 30).
+    pub startup_timeout: Option<u64>,
+    /// Seconds (default 60).
+    pub request_timeout: Option<u64>,
+    /// Report problems after edits (default true).
+    pub diagnostics: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -242,6 +274,20 @@ fn merge(base: &mut Config, o: Config) {
     }
     if o.mcp.startup_timeout.is_some() {
         base.mcp.startup_timeout = o.mcp.startup_timeout;
+    }
+    if o.lsp.enabled.is_some() {
+        base.lsp.enabled = o.lsp.enabled;
+    }
+    if o.lsp.diagnostics_wait_ms.is_some() {
+        base.lsp.diagnostics_wait_ms = o.lsp.diagnostics_wait_ms;
+    }
+    for name in o.lsp.disabled {
+        if !base.lsp.disabled.contains(&name) {
+            base.lsp.disabled.push(name);
+        }
+    }
+    for (k, v) in o.lsp.servers {
+        base.lsp.servers.insert(k, v);
     }
     for (k, v) in o.mcp.servers {
         base.mcp.servers.insert(k, v);

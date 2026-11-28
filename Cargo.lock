@@ -6182,6 +6182,7 @@ dependencies = [
  "pigeon-config",
  "pigeon-core",
  "pigeon-daemon",
+ "pigeon-lsp",
  "pigeon-mcp",
  "pigeon-protocol",
  "pigeon-providers",
@@ -6260,6 +6261,7 @@ dependencies = [
  "pigeon-client",
  "pigeon-config",
  "pigeon-core",
+ "pigeon-lsp",
  "pigeon-mcp",
  "pigeon-protocol",
  "pigeon-providers",
@@ -6293,6 +6295,25 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "pigeon-lsp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "pigeon-config",
+ "pigeon-core",
+ "pigeon-tools",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+ "url",
 ]
 
 [[package]]

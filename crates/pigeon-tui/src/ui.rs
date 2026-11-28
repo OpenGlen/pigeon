@@ -209,6 +209,18 @@ fn status(f: &mut Frame, app: &App, r: Rect) {
         None => format!(" ctx {} ", human_tokens(app.ctx_tokens)),
     };
     spans.push(seg(ctx));
+    let errs = app
+        .problems
+        .iter()
+        .filter(|d| d.severity == "error")
+        .count();
+    if errs > 0 {
+        spans.push(sep.clone());
+        spans.push(Span::styled(
+            format!(" {errs} errors "),
+            Style::default().fg(t.error).bg(bar_bg),
+        ));
+    }
     let bg = app.processes.iter().filter(|p| p.running).count();
     if bg > 0 {
         spans.push(sep.clone());
@@ -1020,6 +1032,37 @@ fn viewer(f: &mut Frame, app: &mut App, r: Rect) {
                     false,
                 ),
             },
+            Tab::Problems => {
+                let errors = app
+                    .problems
+                    .iter()
+                    .filter(|d| d.severity == "error")
+                    .count();
+                let warnings = app.problems.len() - errors;
+                let lines: Vec<Line> = app
+                    .problems_text()
+                    .lines()
+                    .map(|l| {
+                        let color = if l.contains(" error: ") {
+                            t.error
+                        } else if l.contains(" warning: ") {
+                            t.warn
+                        } else {
+                            t.dim
+                        };
+                        Line::from(Span::styled(
+                            clip(l, w.saturating_sub(2)),
+                            Style::default().fg(color),
+                        ))
+                    })
+                    .collect();
+                (
+                    format!("{errors} errors · {warnings} warnings"),
+                    Style::default().fg(t.accent),
+                    lines,
+                    true,
+                )
+            }
             Tab::Processes => {
                 let text = app.processes_text();
                 let running = app.processes.iter().filter(|p| p.running).count();

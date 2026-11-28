@@ -27,6 +27,7 @@ enum Tab {
     File,
     Plan,
     Processes,
+    Problems,
 }
 
 pub struct AgentView {
@@ -284,6 +285,7 @@ impl AgentView {
             (Tab::File, "File"),
             (Tab::Plan, "Plan"),
             (Tab::Processes, "Processes"),
+            (Tab::Problems, "Problems"),
         ];
         let tab_bar = h_flex()
             .gap(px(2.))
@@ -314,6 +316,69 @@ impl AgentView {
             .unwrap_or_default();
         // What to show: a pending approval's preview first, then the selected or latest step.
         let (head, body): (String, AnyElement) = match self.tab {
+            Tab::Problems => {
+                let probs = store
+                    .agent(&self.id)
+                    .map(|a| a.problems.clone())
+                    .unwrap_or_default();
+                if probs.is_empty() {
+                    (
+                        "no problems".into(),
+                        muted(
+                            "Errors and warnings from language servers show up here after the agent edits a file.",
+                        ),
+                    )
+                } else {
+                    let errors = probs.iter().filter(|d| d.severity == "error").count();
+                    let rows = probs.iter().take(200).map(|d| {
+                        let color = if d.severity == "error" {
+                            t.red
+                        } else {
+                            t.yellow
+                        };
+                        h_flex()
+                            .gap(px(8.))
+                            .items_start()
+                            .child(
+                                div()
+                                    .w(px(56.))
+                                    .flex_none()
+                                    .text_size(px(11.5))
+                                    .text_color(color)
+                                    .child(d.severity.clone()),
+                            )
+                            .child(
+                                v_flex()
+                                    .min_w_0()
+                                    .child(div().text_size(px(12.5)).child(d.message.clone()))
+                                    .child(
+                                        div()
+                                            .font_family(MONO_FONT)
+                                            .text_size(px(11.))
+                                            .text_color(t.dim)
+                                            .child(format!(
+                                                "{}:{}:{}{}",
+                                                d.file,
+                                                d.line,
+                                                d.column,
+                                                d.source
+                                                    .as_ref()
+                                                    .map(|s| format!(" · {s}"))
+                                                    .unwrap_or_default()
+                                            )),
+                                    ),
+                            )
+                    });
+                    (
+                        format!("{errors} errors · {} warnings", probs.len() - errors),
+                        v_flex()
+                            .gap(px(8.))
+                            .p(px(12.))
+                            .children(rows)
+                            .into_any_element(),
+                    )
+                }
+            }
             Tab::Processes => {
                 let procs = store
                     .agent(&self.id)

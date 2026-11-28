@@ -11,6 +11,7 @@ pub const READ_ONLY: &[&str] = &[
     "read_file",
     "grep",
     "glob",
+    "lsp",
     "web_fetch",
     "web_search",
     "todo_write",
@@ -36,6 +37,7 @@ pub fn map_tool(name: &str) -> Option<String> {
             "TodoWrite" | "todo_write" => "todo_write",
             "AskUserQuestion" | "ask_user" => "ask_user",
             "Skill" | "skill" => "skill",
+            "LSP" | "lsp" => "lsp",
             _ => return None,
         }
         .to_string(),

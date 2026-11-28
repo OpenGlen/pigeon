@@ -1,0 +1,31 @@
+[package]
+name = "pigeon-lsp"
+description = "Pigeon's language-server client: diagnostics after edits and code navigation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pigeon-core.workspace = true
+pigeon-config.workspace = true
+tokio = { workspace = true, features = ["io-std"] }
+tokio-util.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+toml.workspace = true
+url = "2"
+
+[dev-dependencies]
+tempfile.workspace = true
+pigeon-tools.workspace = true
+
+# A fake language server for the tests (not shipped in packages).
+[[bin]]
+name = "pigeon-lsp-test-server"
+path = "src/bin/test_server.rs"
+test = false
+doc = false

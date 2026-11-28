@@ -249,6 +249,9 @@ pub struct AgentInfo {
     /// Background commands it started.
     #[serde(default)]
     pub processes: Vec<pigeon_core::process::ProcessInfo>,
+    /// Current errors and warnings from language servers.
+    #[serde(default)]
+    pub problems: Vec<pigeon_core::DiagItem>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

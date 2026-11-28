@@ -1,0 +1,135 @@
+<title>Pigeon logo options</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@400&display=swap">
+<style>
+/* Layout: four candidate marks as equal cards; each shows the app icon, the in-app sizes and a one-colour version. */
+:root {
+  --bg: #f4f3f8; --card: #ffffff; --line: #e1dfea; --fg: #1c1a28; --muted: #5d5875;
+  --tile: #1c1a28; --tile-line: #332f48; --bar: #191724; --bar-fg: #e8e5f2;
+  --neck-a: #3fc8b4; --neck-b: #8f7bff; --body: #e8e5f2; --shade: #b9b3d1; --deep: #8c87a3;
+  --display: "Space Grotesk", "Inter", system-ui, sans-serif;
+  --text: "Inter", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #12101c; --card: #1c1a28; --line: #2d2940; --fg: #e8e5f2; --muted: #a39fb8; color-scheme: dark } }
+:root[data-theme="dark"] { --bg: #12101c; --card: #1c1a28; --line: #2d2940; --fg: #e8e5f2; --muted: #a39fb8; color-scheme: dark }
+body { background: var(--bg); color: var(--fg); font-family: var(--text); font-size: 14px; line-height: 1.5 }
+.wrap { max-width: 1120px; margin: 0 auto; padding-block: 40px 56px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)) }
+h1 { font-family: var(--display); font-size: 30px; font-weight: 600; margin: 0 0 6px; text-wrap: balance }
+.lede { color: var(--muted); margin: 0 0 28px; max-width: 62ch }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px; display: flex; flex-direction: column; gap: 14px; min-width: 0 }
+.head { display: flex; align-items: baseline; gap: 10px }
+.letter { font-family: var(--mono); font-size: 12px; color: var(--muted); letter-spacing: .06em }
+.name { font-family: var(--display); font-size: 18px; font-weight: 600 }
+.icon { aspect-ratio: 1; max-width: 100%; border-radius: 22%; background: var(--tile); border: 1px solid var(--tile-line); display: grid; place-items: center }
+.icon svg { width: 66%; height: 66% }
+.sizes { display: flex; align-items: center; gap: 14px; flex-wrap: wrap }
+.chip { width: 32px; height: 32px; border-radius: 8px; background: var(--tile); border: 1px solid var(--tile-line); display: grid; place-items: center }
+.chip svg { width: 22px; height: 22px }
+.tiny svg { width: 16px; height: 16px }
+.bar { display: flex; align-items: center; gap: 8px; background: var(--bar); color: var(--bar-fg); border-radius: 8px; padding: 6px 10px; font-size: 12.5px; flex: 1; min-width: 150px }
+.bar .chip { width: 22px; height: 22px; border-radius: 6px } .bar .chip svg { width: 15px; height: 15px }
+.bar span:last-child { color: #8c87a3 }
+.mono { display: flex; gap: 12px; align-items: center; color: var(--fg) }
+.mono svg { width: 30px; height: 30px; --neck-a: currentColor; --neck-b: currentColor; --body: currentColor; --shade: currentColor; --deep: currentColor }
+.mono .cap { font-size: 12px; color: var(--muted) }
+.why { color: var(--muted); margin: 0; font-size: 13px }
+.note { margin-top: 28px; color: var(--muted); font-size: 13px; max-width: 70ch }
+</style>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="neck" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="var(--neck-a)"/><stop offset="1" stop-color="var(--neck-b)"/>
+    </linearGradient>
+  </defs>
+  <!-- A: folded paper pigeon. Five facets; the neck carries the iridescent colour. -->
+  <symbol id="m-fold" viewBox="3 6 56 50">
+    <polygon points="44,12 56,22 46,26 38,18" fill="var(--body)"/>
+    <polygon points="38,18 46,26 46,42 26,28" fill="url(#neck)"/>
+    <polygon points="26,28 46,42 16,42" fill="var(--shade)"/>
+    <polygon points="16,42 46,42 36,50" fill="var(--deep)"/>
+    <polygon points="26,28 16,42 6,40" fill="var(--body)"/>
+    <circle cx="45" cy="19" r="1.8" fill="var(--tile)"/>
+  </symbol>
+  <!-- B: talking bird. A speech bubble that is the pigeon: beak, eye and a wing stroke. -->
+  <symbol id="m-bubble" viewBox="0 0 64 64">
+    <path d="M22 14 H40 A14 14 0 0 1 54 28 V32 A14 14 0 0 1 40 46 H24 L12 54 L15 43 A14 14 0 0 1 8 31 V28 A14 14 0 0 1 22 14 Z" fill="var(--body)"/>
+    <polygon points="53,25 61,29 53,33" fill="url(#neck)"/>
+    <circle cx="42" cy="26" r="3" fill="var(--tile)"/>
+    <path d="M15 27 Q29 25 36 37 Q22 38 15 27 Z" fill="url(#neck)"/>
+  </symbol>
+  <!-- C: monogram. A rounded P whose bowl is the pigeon's head, with beak and eye. -->
+  <symbol id="m-p" viewBox="0 0 64 64">
+    <path d="M20 54 V12 H32 A14 14 0 0 1 32 40 H20" fill="none" stroke="var(--body)" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+    <polygon points="48,21 57,26 48,31" fill="url(#neck)"/>
+    <circle cx="33" cy="25" r="3.2" fill="url(#neck)"/>
+  </symbol>
+  <!-- D: in flight. Body, head and two swept wings, heading up and right. -->
+  <symbol id="m-flight" viewBox="0 0 64 64">
+    <polygon points="30,30 14,6 40,24" fill="var(--shade)"/>
+    <ellipse cx="31" cy="36" rx="20" ry="7.5" transform="rotate(-38 31 36)" fill="var(--body)"/>
+    <circle cx="47" cy="22" r="6.5" fill="url(#neck)"/>
+    <polygon points="52,17 60,13 55,22" fill="var(--body)"/>
+    <polygon points="34,38 58,46 36,46" fill="var(--deep)"/>
+    <polygon points="16,46 4,58 13,56 20,50" fill="var(--body)"/>
+    <circle cx="48" cy="21" r="1.6" fill="var(--tile)"/>
+  </symbol>
+</svg>
+
+<div class="wrap">
+  <h1>Pigeon logo</h1>
+  <p class="lede">Four directions for the app mark. Each card shows the app icon, the 22 px mark in the title bar, the 16 px size and a one-colour version. The teal-to-violet gradient is a pigeon's neck sheen. Pick one, or mix: say which shape and which details.</p>
+
+  <div class="grid">
+    <section class="card" aria-labelledby="n-a">
+      <div class="head"><span class="letter">A</span><span class="name" id="n-a">Folded note</span></div>
+      <div class="icon"><svg role="img" aria-label="Folded paper pigeon"><use href="#m-fold"/></svg></div>
+      <div class="sizes">
+        <div class="bar"><span class="chip"><svg aria-hidden="true"><use href="#m-fold"/></svg></span><span>Pigeon</span><span>/ Sessions</span></div>
+        <span class="chip tiny"><svg aria-hidden="true"><use href="#m-fold"/></svg></span>
+      </div>
+      <div class="mono"><svg aria-hidden="true"><use href="#m-fold"/></svg><span class="cap">one colour</span></div>
+      <p class="why">An origami pigeon: carrier pigeons carried notes, and Pigeon carries your tasks. Crisp facets stay sharp at small sizes.</p>
+    </section>
+
+    <section class="card" aria-labelledby="n-b">
+      <div class="head"><span class="letter">B</span><span class="name" id="n-b">Talking bird</span></div>
+      <div class="icon"><svg role="img" aria-label="Speech bubble shaped as a pigeon"><use href="#m-bubble"/></svg></div>
+      <div class="sizes">
+        <div class="bar"><span class="chip"><svg aria-hidden="true"><use href="#m-bubble"/></svg></span><span>Pigeon</span><span>/ Sessions</span></div>
+        <span class="chip tiny"><svg aria-hidden="true"><use href="#m-bubble"/></svg></span>
+      </div>
+      <div class="mono"><svg aria-hidden="true"><use href="#m-bubble"/></svg><span class="cap">one colour</span></div>
+      <p class="why">A chat bubble that is also the bird. Says "conversation with an agent" at a glance; the simplest shape of the four.</p>
+    </section>
+
+    <section class="card" aria-labelledby="n-c">
+      <div class="head"><span class="letter">C</span><span class="name" id="n-c">P monogram</span></div>
+      <div class="icon"><svg role="img" aria-label="Letter P with a pigeon head"><use href="#m-p"/></svg></div>
+      <div class="sizes">
+        <div class="bar"><span class="chip"><svg aria-hidden="true"><use href="#m-p"/></svg></span><span>Pigeon</span><span>/ Sessions</span></div>
+        <span class="chip tiny"><svg aria-hidden="true"><use href="#m-p"/></svg></span>
+      </div>
+      <div class="mono"><svg aria-hidden="true"><use href="#m-p"/></svg><span class="cap">one colour</span></div>
+      <p class="why">The letter P with a beak and an eye. Reads as a letter first, a bird second; good for a terminal-style, quieter brand.</p>
+    </section>
+
+    <section class="card" aria-labelledby="n-d">
+      <div class="head"><span class="letter">D</span><span class="name" id="n-d">In flight</span></div>
+      <div class="icon"><svg role="img" aria-label="Pigeon in flight"><use href="#m-flight"/></svg></div>
+      <div class="sizes">
+        <div class="bar"><span class="chip"><svg aria-hidden="true"><use href="#m-flight"/></svg></span><span>Pigeon</span><span>/ Sessions</span></div>
+        <span class="chip tiny"><svg aria-hidden="true"><use href="#m-flight"/></svg></span>
+      </div>
+      <div class="mono"><svg aria-hidden="true"><use href="#m-flight"/></svg><span class="cap">one colour</span></div>
+      <p class="why">A bird mid-flight, heading up and right: work moving. The most literal and lively option; busier at 16 px.</p>
+    </section>
+  </div>
+
+  <p class="note">The chosen mark replaces the ◆ in the title bar and becomes the app icon (Linux .desktop file, macOS and Windows packages). The TUI keeps a text mark.</p>
+</div>

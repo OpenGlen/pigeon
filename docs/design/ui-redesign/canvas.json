@@ -1,0 +1,20 @@
+{
+  "v": 3,
+  "createdOnFiles": {"v": 1, "at": "2026-11-28T20:30:00Z"},
+  "title": "Pigeon desktop: UI redesign",
+  "launch": {"view": "canvas"},
+  "pages": [],
+  "boards": {
+    "Main.dc.html": {"x": 0, "y": 0, "w": 1280, "h": 800, "title": "1 · Session (Plan panel open)"},
+    "SubAgent.dc.html": {"x": 1360, "y": 0, "w": 1280, "h": 800, "title": "2 · Sub-agent panel"},
+    "OpenFolder.dc.html": {"x": 0, "y": 1040, "w": 1280, "h": 800, "title": "3 · Start: pick a folder"},
+    "Settings.dc.html": {"x": 1360, "y": 1040, "w": 1280, "h": 800, "title": "4 · Settings › Usage"}
+  },
+  "order": ["Main.dc.html", "SubAgent.dc.html", "OpenFolder.dc.html", "Settings.dc.html"],
+  "notes": {
+    "title": {"x": 0, "y": -330, "text": "Pigeon desktop — simpler layout (proposal)", "kind": "title1", "maxW": 2640},
+    "changes": {"x": 2720, "y": 0, "w": 520, "size": "m", "fill": "blue", "text": "What changes\n\n1. No more \"agents\": everything is a session. A session belongs to a project folder; with no folder it uses your home folder.\n\n2. Left sidebar = this project's sessions. The project switcher at the top opens a folder (like OpenCode). \"New session\" starts one in the current project.\n\n3. Board, Projects and the separate Sessions page go away: the sidebar lists sessions, the project switcher lists recent projects.\n\n4. Settings holds everything that isn't a session: models, permissions, Skills, Sub-agents, Memory, MCP servers, Hooks, Usage. The TODAY stats (model calls, tool calls, tokens, denied) move to Settings › Usage.\n\n5. Right side: a thin icon rail (Diff, Output, File, Plan, Processes, Problems, Debug, then one icon per sub-agent). Clicking an icon opens its panel; clicking again closes it, so the chat gets the full width.\n\n6. Sub-agents are collapsed one-line cards in the chat; expand one inline, or open it in the side panel from the rail."},
+    "keeps": {"x": 2720, "y": 760, "w": 520, "size": "m", "fill": "green", "text": "What stays\n\n• The chat, approvals inline in the chat, the composer (attach image, # notes, / commands).\n• Approvals waiting in other sessions: a badge on the session in the sidebar, and the Approvals inbox (bell at the bottom of the sidebar).\n• The computer-use banner, Stop, Compact.\n• Keyboard: Ctrl K palette, Ctrl M model, Ctrl N new session, Ctrl O open folder (new)."},
+    "questions": {"x": 2720, "y": 1260, "w": 520, "size": "m", "fill": "orange", "text": "Open questions for you\n\nA. Sessions from all projects: should the sidebar show only the current project (this mock), or all projects grouped?\n\nB. Running sessions in other projects: show them in the project switcher with a count (this mock), or also on top of the sidebar?\n\nC. Keep the Approvals inbox, or only the badges in the sidebar?\n\nD. TUI: rename \"agents\" to \"sessions\" there too (pigeon agents → pigeon sessions)?"}
+  }
+}

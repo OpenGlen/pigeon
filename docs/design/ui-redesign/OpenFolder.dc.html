@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Start: pick a project folder</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#8fb8ff}a:hover{color:#b8d2ff}
+</style>
+</helmet>
+<div style="width: 1280px; height: 800px; display: flex; align-items: center; justify-content: center; background: #1c1a28; color: #e8e5f2; font-family: Inter, sans-serif; font-size: 13px">
+  <div style="width: 560px; display: flex; flex-direction: column; gap: 22px">
+    <div style="display: flex; flex-direction: column; gap: 6px">
+      <span style="font-size: 26px; font-weight: 600">Where do you want to work?</span>
+      <span style="color: #a39fb8; line-height: 1.5">Pick a project folder. Sessions you start belong to it, and the agent works inside it. No folder? Start in your home folder.</span>
+    </div>
+
+    <div style="display: flex; gap: 10px">
+      <button type="button" style="flex: 1; padding: 12px 14px; display: flex; align-items: center; gap: 10px; background: #e8e5f2; color: #1c1a28; border: 0; border-radius: 10px; font: inherit; font-weight: 600">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+        Open folder…
+        <span style="margin-left: auto; font-weight: 500; color: #5d5875">Ctrl O</span>
+      </button>
+      <button type="button" style="flex: 1; padding: 12px 14px; display: flex; align-items: center; gap: 10px; background: transparent; color: #e8e5f2; border: 1px solid #3a3552; border-radius: 10px; font: inherit">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></svg>
+        Start without a folder
+        <span style="margin-left: auto; color: #8c87a3; font-family: 'JetBrains Mono', monospace; font-size: 12px">~</span>
+      </button>
+    </div>
+
+    <div style="display: flex; flex-direction: column; gap: 4px">
+      <span style="font-size: 11px; letter-spacing: .06em; color: #8c87a3; padding: 0 4px 4px">RECENT PROJECTS</span>
+      <a href="Main.dc.html" style="display: flex; align-items: center; gap: 12px; padding: 11px 12px; border-radius: 10px; background: #232033; border: 1px solid #332f48; color: #e8e5f2; text-decoration: none">
+        <span style="width: 8px; height: 8px; border-radius: 50%; background: #6aa6ff"></span>
+        <span style="display: flex; flex-direction: column; gap: 2px; flex: 1"><span style="font-weight: 600">shop</span><span style="font-family: 'JetBrains Mono', monospace; font-size: 11.5px; color: #a39fb8">~/work/shop</span></span>
+        <span style="color: #6aa6ff">1 running</span>
+        <span style="color: #8c87a3">· 5 sessions</span>
+      </a>
+      <a href="Main.dc.html" style="display: flex; align-items: center; gap: 12px; padding: 11px 12px; border-radius: 10px; color: #e8e5f2; text-decoration: none">
+        <span style="width: 8px; height: 8px; border-radius: 50%; background: #f5c451"></span>
+        <span style="display: flex; flex-direction: column; gap: 2px; flex: 1"><span style="font-weight: 600">pigeon</span><span style="font-family: 'JetBrains Mono', monospace; font-size: 11.5px; color: #a39fb8">~/work/personal/pigeon</span></span>
+        <span style="color: #f5c451">1 needs approval</span>
+      </a>
+      <a href="Main.dc.html" style="display: flex; align-items: center; gap: 12px; padding: 11px 12px; border-radius: 10px; color: #e8e5f2; text-decoration: none">
+        <span style="width: 8px; height: 8px; border-radius: 50%; background: #4a4560"></span>
+        <span style="display: flex; flex-direction: column; gap: 2px; flex: 1"><span style="font-weight: 600">trademe</span><span style="font-family: 'JetBrains Mono', monospace; font-size: 11.5px; color: #a39fb8">~/work/personal/trademe</span></span>
+        <span style="color: #8c87a3">2 days ago</span>
+      </a>
+      <a href="Main.dc.html" style="display: flex; align-items: center; gap: 12px; padding: 11px 12px; border-radius: 10px; color: #e8e5f2; text-decoration: none">
+        <span style="width: 8px; height: 8px; border-radius: 50%; background: #4a4560"></span>
+        <span style="display: flex; flex-direction: column; gap: 2px; flex: 1"><span style="font-weight: 600">Home</span><span style="font-family: 'JetBrains Mono', monospace; font-size: 11.5px; color: #a39fb8">~ (sessions without a folder)</span></span>
+        <span style="color: #8c87a3">last week</span>
+      </a>
+    </div>
+
+    <span style="color: #8c87a3; line-height: 1.5">The same list opens from the project switcher at the top of the sidebar, so you can change project any time. Running sessions keep going when you switch.</span>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

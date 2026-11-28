@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Settings: Usage</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#8fb8ff}a:hover{color:#b8d2ff}
+</style>
+</helmet>
+<div style="width: 1280px; height: 800px; display: flex; background: #1c1a28; color: #e8e5f2; font-family: Inter, sans-serif; font-size: 13px; overflow: hidden">
+
+  <!-- Settings navigation -->
+  <nav aria-label="Settings" style="width: 248px; flex: none; display: flex; flex-direction: column; gap: 2px; padding: 14px 8px; background: #191724; border-right: 1px solid #2d2940">
+    <a href="Main.dc.html" style="display: flex; align-items: center; gap: 8px; padding: 8px 10px; margin-bottom: 10px; color: #a39fb8; text-decoration: none">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>Back to sessions
+    </a>
+    <span style="padding: 0 10px 6px; font-size: 11px; letter-spacing: .06em; color: #8c87a3">SETTINGS</span>
+    <a href="#" style="padding: 8px 10px; border-radius: 8px; color: #c9c5d8; text-decoration: none">General &amp; appearance</a>
+    <a href="#" style="padding: 8px 10px; border-radius: 8px; color: #c9c5d8; text-decoration: none">Models &amp; providers</a>
+    <a href="#" style="padding: 8px 10px; border-radius: 8px; color: #c9c5d8; text-decoration: none">Permissions</a>
+    <span style="padding: 14px 10px 6px; font-size: 11px; letter-spacing: .06em; color: #8c87a3">EXTEND</span>
+    <a href="#" style="padding: 8px 10px; border-radius: 8px; color: #c9c5d8; text-decoration: none">Skills</a>
+    <a href="#" style="padding: 8px 10px; border-radius: 8px; color: #c9c5d8; text-decoration: none">Sub-agents</a>
+    <a href="#" style="padding: 8px 10px; border-radius: 8px; color: #c9c5d8; text-decoration: none">MCP servers</a>
+    <a href="#" style="padding: 8px 10px; border-radius: 8px; color: #c9c5d8; text-decoration: none">Hooks</a>
+    <a href="#" style="padding: 8px 10px; border-radius: 8px; color: #c9c5d8; text-decoration: none">Memory</a>
+    <span style="padding: 14px 10px 6px; font-size: 11px; letter-spacing: .06em; color: #8c87a3">ACTIVITY</span>
+    <a href="#" aria-current="page" style="padding: 8px 10px; border-radius: 8px; background: #2a2640; color: #e8e5f2; font-weight: 500; text-decoration: none">Usage</a>
+  </nav>
+
+  <!-- Usage page -->
+  <main style="flex: 1; min-width: 0; padding: 26px 34px; display: flex; flex-direction: column; gap: 22px">
+    <div style="display: flex; align-items: center; gap: 10px">
+      <span style="font-size: 20px; font-weight: 600">Usage</span>
+      <div style="margin-left: auto; display: flex; gap: 6px">
+        <button type="button" style="padding: 6px 12px; background: transparent; border: 0; border-radius: 8px; color: #c9c5d8; font: inherit">Today</button>
+        <button type="button" style="padding: 6px 12px; background: #e8e5f2; border: 0; border-radius: 8px; color: #1c1a28; font: inherit; font-weight: 600">7 days</button>
+        <button type="button" style="padding: 6px 12px; background: transparent; border: 0; border-radius: 8px; color: #c9c5d8; font: inherit">30 days</button>
+      </div>
+    </div>
+
+    <!-- Today (moved from the board's side panel) -->
+    <section aria-label="Today" style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px">
+      <div style="padding: 14px 16px; border: 1px solid #2d2940; border-radius: 12px; background: #221f31; display: flex; flex-direction: column; gap: 6px"><span style="color: #a39fb8">Model calls today</span><span style="font-size: 24px; font-weight: 600; font-family: 'JetBrains Mono', monospace">7</span></div>
+      <div style="padding: 14px 16px; border: 1px solid #2d2940; border-radius: 12px; background: #221f31; display: flex; flex-direction: column; gap: 6px"><span style="color: #a39fb8">Tool calls today</span><span style="font-size: 24px; font-weight: 600; font-family: 'JetBrains Mono', monospace">2</span></div>
+      <div style="padding: 14px 16px; border: 1px solid #2d2940; border-radius: 12px; background: #221f31; display: flex; flex-direction: column; gap: 6px"><span style="color: #a39fb8">Tokens today</span><span style="font-size: 24px; font-weight: 600; font-family: 'JetBrains Mono', monospace">46k</span><span style="color: #8c87a3; font-size: 11.5px">of 20M daily budget</span></div>
+      <div style="padding: 14px 16px; border: 1px solid #2d2940; border-radius: 12px; background: #221f31; display: flex; flex-direction: column; gap: 6px"><span style="color: #a39fb8">Denied calls today</span><span style="font-size: 24px; font-weight: 600; font-family: 'JetBrains Mono', monospace">0</span></div>
+    </section>
+
+    <section aria-label="By day" style="display: flex; flex-direction: column; gap: 8px">
+      <span style="font-weight: 600">By day</span>
+      <div style="display: grid; grid-template-columns: 110px 60px 1fr; gap: 8px 12px; align-items: center">
+        <span style="color: #c9c5d8">Sat 22 Nov</span><span style="font-family: 'JetBrains Mono', monospace">89k</span><span style="height: 10px; width: 92%; border-radius: 3px; background: #6aa6ff"></span>
+        <span style="color: #c9c5d8">Sun 23 Nov</span><span style="font-family: 'JetBrains Mono', monospace">7k</span><span style="height: 10px; width: 8%; border-radius: 3px; background: #6aa6ff"></span>
+        <span style="color: #c9c5d8">Mon 24 Nov</span><span style="font-family: 'JetBrains Mono', monospace">15k</span><span style="height: 10px; width: 16%; border-radius: 3px; background: #6aa6ff"></span>
+        <span style="color: #c9c5d8">Tue 25 Nov</span><span style="font-family: 'JetBrains Mono', monospace">22k</span><span style="height: 10px; width: 24%; border-radius: 3px; background: #6aa6ff"></span>
+        <span style="color: #c9c5d8">Wed 26 Nov</span><span style="font-family: 'JetBrains Mono', monospace">30k</span><span style="height: 10px; width: 33%; border-radius: 3px; background: #6aa6ff"></span>
+        <span style="color: #c9c5d8">Thu 27 Nov</span><span style="font-family: 'JetBrains Mono', monospace">38k</span><span style="height: 10px; width: 42%; border-radius: 3px; background: #6aa6ff"></span>
+        <span style="color: #c9c5d8">Today</span><span style="font-family: 'JetBrains Mono', monospace">46k</span><span style="height: 10px; width: 51%; border-radius: 3px; background: #6aa6ff"></span>
+      </div>
+    </section>
+
+    <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px">
+      <section aria-label="By project" style="display: flex; flex-direction: column; gap: 8px">
+        <span style="font-weight: 600">By project</span>
+        <div style="display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid #2d2940"><span>shop</span><span style="font-family: 'JetBrains Mono', monospace">180k · 80% cached</span></div>
+        <div style="display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid #2d2940"><span>pigeon</span><span style="font-family: 'JetBrains Mono', monospace">58k · 41% cached</span></div>
+        <div style="display: flex; justify-content: space-between; padding: 8px 0"><span>Home (~)</span><span style="font-family: 'JetBrains Mono', monospace">9k · 0% cached</span></div>
+      </section>
+      <section aria-label="By model" style="display: flex; flex-direction: column; gap: 8px">
+        <span style="font-weight: 600">By model</span>
+        <div style="display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid #2d2940"><span>claude-opus-5-5</span><span style="font-family: 'JetBrains Mono', monospace">201k · 87 calls</span></div>
+        <div style="display: flex; justify-content: space-between; padding: 8px 0"><span>qwen-plus</span><span style="font-family: 'JetBrains Mono', monospace">46k · 45 calls</span></div>
+      </section>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

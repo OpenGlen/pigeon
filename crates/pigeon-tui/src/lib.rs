@@ -174,6 +174,7 @@ pub async fn run(init: TuiInit) -> Result<()> {
         // Background commands stop with the TUI.
         if let Ok(a) = app.agent.try_lock() {
             a.ctx.stop_background();
+            a.session_end("exit").await;
         }
     }
     app.editor.save_draft();

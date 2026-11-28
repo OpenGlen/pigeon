@@ -257,6 +257,13 @@ pub enum AgentEvent {
     Diagnostics(Vec<crate::tool::DiagItem>),
     /// The debug session changed (launched, stopped somewhere, ended).
     Debug(crate::tool::DebugInfo),
+    /// A user hook ran (shown when it blocked something, failed or printed).
+    Hook {
+        event: String,
+        command: String,
+        exit_code: Option<i32>,
+        output: String,
+    },
     /// Older messages were replaced by a summary (tokens before and after).
     Compacted {
         before: u64,
@@ -347,6 +354,14 @@ impl AgentEvent {
             AgentEvent::Diagnostics(d) => json!({"type":"diagnostics","items":d}),
             AgentEvent::Debug(d) => json!({"type":"debug","debug":d}),
             AgentEvent::Computer(c) => json!({"type":"computer","computer":c}),
+            AgentEvent::Hook {
+                event,
+                command,
+                exit_code,
+                output,
+            } => {
+                json!({"type":"hook","event":event,"command":command,"exit_code":exit_code,"output":output})
+            }
             AgentEvent::Compacted {
                 before,
                 after,
@@ -425,6 +440,15 @@ impl AgentEvent {
                 AgentEvent::Process(serde_json::from_value(v.get("process")?.clone()).ok()?)
             }
             "debug" => AgentEvent::Debug(serde_json::from_value(v.get("debug")?.clone()).ok()?),
+            "hook" => AgentEvent::Hook {
+                event: s("event"),
+                command: s("command"),
+                exit_code: v
+                    .get("exit_code")
+                    .and_then(|x| x.as_i64())
+                    .map(|x| x as i32),
+                output: s("output"),
+            },
             "compacted" => AgentEvent::Compacted {
                 before: v.get("before")?.as_u64()?,
                 after: v.get("after")?.as_u64()?,
@@ -476,6 +500,7 @@ impl AgentEvent {
             AgentEvent::Debug(_) => "Debug",
             AgentEvent::Computer(_) => "Computer",
             AgentEvent::Compacted { .. } => "Compacted",
+            AgentEvent::Hook { .. } => "Hook",
             AgentEvent::Question(_) => "Question",
             AgentEvent::QuestionAnswered { .. } => "QuestionAnswered",
             AgentEvent::SubAgent { .. } => "SubAgent",
@@ -564,6 +589,12 @@ mod json_tests {
                 message: "mismatched types".into(),
                 source: Some("rustc".into()),
             }]),
+            AgentEvent::Hook {
+                event: "PreToolUse".into(),
+                command: "~/bin/check.sh".into(),
+                exit_code: Some(2),
+                output: "no rm".into(),
+            },
             AgentEvent::Compacted {
                 before: 180_000,
                 after: 12_000,

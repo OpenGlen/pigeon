@@ -245,6 +245,16 @@ impl Timeline {
                         .collect();
                 }
             }
+            "hook" if ev["exit_code"].as_i64() != Some(0) => self.items.push(Item::Notice {
+                error: ev["exit_code"].as_i64() != Some(2),
+                text: format!(
+                    "{} hook `{}` {}: {}",
+                    ev["event"].as_str().unwrap_or(""),
+                    ev["command"].as_str().unwrap_or("").chars().take(60).collect::<String>(),
+                    if ev["exit_code"].as_i64() == Some(2) { "blocked it" } else { "failed" },
+                    ev["output"].as_str().unwrap_or("").trim()
+                ),
+            }),
             "compacted" => self.items.push(Item::Notice {
                 error: false,
                 text: format!(

@@ -249,6 +249,107 @@ mod chrono_like {
     }
 }
 
+pub async fn hooks(dirs: &Dirs, cwd: &Path, cmd: &Option<crate::args::HooksCmd>) -> Result<i32> {
+    use crate::args::HooksCmd;
+    use pigeon_core::hooks::Hooks;
+    let cfg = pigeon_config::load(dirs, cwd)?.config;
+    let import = cfg.hooks.import_claude.unwrap_or(false);
+    match cmd.as_ref().unwrap_or(&HooksCmd::List) {
+        HooksCmd::List => {
+            let set = pigeon_hooks::HookSet::load(dirs, cwd, import);
+            if set.entries.is_empty() && set.untrusted.is_empty() {
+                println!(
+                    "No hooks. Add them under [[hooks.<Event>]] in {} (Claude Code's format).",
+                    dirs.config_file().display()
+                );
+            }
+            for (e, trusted) in set
+                .entries
+                .iter()
+                .map(|e| (e, true))
+                .chain(set.untrusted.iter().map(|e| (e, false)))
+            {
+                println!(
+                    "{:<17} {:<18} {}{}\n{:<17} from {}",
+                    e.event,
+                    e.matcher.clone().unwrap_or_else(|| "(all)".into()),
+                    e.command,
+                    if trusted {
+                        ""
+                    } else {
+                        "   [not trusted: run `pigeon hooks trust`]"
+                    },
+                    "",
+                    e.source.path().display()
+                );
+            }
+            for p in &set.problems {
+                println!("problem: {p}");
+            }
+            if !import {
+                println!(
+                    "Claude Code's settings.json hooks are not used; set `[hooks] import_claude = true` to run them too."
+                );
+            }
+        }
+        HooksCmd::Trust => {
+            let n = pigeon_hooks::HookSet::trust(dirs, cwd, import)?;
+            println!(
+                "Trusted {n} hook(s) of {}. Pigeon asks again if they change.",
+                cwd.display()
+            );
+        }
+        HooksCmd::Test { event, tool, input } => {
+            let set = pigeon_hooks::HookSet::load(dirs, cwd, import);
+            let mut payload = serde_json::json!({
+                "session_id": "test", "transcript_path": "", "cwd": cwd.display().to_string(),
+                "permission_mode": "default", "hook_event_name": event,
+            });
+            if let Some(t) = tool {
+                payload["tool_name"] = serde_json::json!(t);
+                payload["tool_input"] = input
+                    .as_deref()
+                    .map(|i| serde_json::from_str(i).unwrap_or(serde_json::json!({"command": i})))
+                    .unwrap_or(serde_json::json!({}));
+            } else if let Some(i) = input {
+                payload["prompt"] = serde_json::json!(i);
+            }
+            if !set.has(event, tool.as_deref()) {
+                println!(
+                    "No trusted hooks for {event}{}.",
+                    tool.as_ref().map(|t| format!(" ({t})")).unwrap_or_default()
+                );
+                return Ok(1);
+            }
+            let o = set.run(event, tool.as_deref(), payload).await;
+            for r in &o.ran {
+                println!(
+                    "$ {}  (exit {}, {} ms)",
+                    r.command,
+                    r.exit_code
+                        .map(|c| c.to_string())
+                        .unwrap_or_else(|| "-".into()),
+                    r.ms
+                );
+                if !r.stdout.trim().is_empty() {
+                    println!("  stdout: {}", r.stdout.trim());
+                }
+                if !r.stderr.trim().is_empty() {
+                    println!("  stderr: {}", r.stderr.trim());
+                }
+            }
+            println!(
+                "result: block={:?} permission={:?} stop={:?} context={:?}",
+                o.block,
+                o.permission,
+                o.stop,
+                o.context_text()
+            );
+        }
+    }
+    Ok(0)
+}
+
 pub fn memory(dirs: &Dirs, cwd: &Path, cmd: &Option<crate::args::MemoryCmd>) -> Result<()> {
     use crate::args::MemoryCmd;
     let (project, global) = pigeon_config::memory_stores(dirs, cwd);

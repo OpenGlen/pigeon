@@ -49,6 +49,38 @@ pub struct Config {
     pub images: ImagesConfig,
     pub desktop: DesktopConfig,
     pub compaction: CompactionConfig,
+    /// `[hooks] import_claude` and `[[hooks.<Event>]]` groups (read by pigeon-hooks,
+    /// which also keeps track of which file each came from).
+    pub hooks: HooksConfig,
+}
+
+/// Hooks as in Claude Code: event name → groups of `{matcher, hooks}`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HooksConfig {
+    /// Also run the hooks in Claude Code's settings.json files (default false).
+    pub import_claude: Option<bool>,
+    #[serde(flatten)]
+    pub events: BTreeMap<String, Vec<HookGroup>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HookGroup {
+    /// Regex on the tool name (tool events); empty or `*` matches everything.
+    pub matcher: Option<String>,
+    pub hooks: Vec<HookCommand>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HookCommand {
+    /// Only `command` is supported.
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub command: String,
+    /// Seconds (default 60).
+    pub timeout: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -355,6 +387,9 @@ fn merge(base: &mut Config, o: Config) {
     }
     if o.images.max_edge.is_some() {
         base.images.max_edge = o.images.max_edge;
+    }
+    if o.hooks.import_claude.is_some() {
+        base.hooks.import_claude = o.hooks.import_claude;
     }
     if o.compaction.auto.is_some() {
         base.compaction.auto = o.compaction.auto;

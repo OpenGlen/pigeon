@@ -32,6 +32,8 @@ pub struct ParentHandle {
     /// The parent's session file; child transcripts go next to it.
     pub session_path: Option<std::path::PathBuf>,
     pub events: mpsc::UnboundedSender<AgentEvent>,
+    /// The user's hooks (sub-agents run them too).
+    pub hooks: Option<Arc<dyn crate::hooks::Hooks>>,
 }
 
 /// Set on the `ToolCtx` of each call by the agent loop.

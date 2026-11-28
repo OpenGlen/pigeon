@@ -101,6 +101,11 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: Option<McpCmd>,
     },
+    /// Hooks: your commands run on agent events (Claude Code compatible)
+    Hooks {
+        #[command(subcommand)]
+        cmd: Option<HooksCmd>,
+    },
     /// The agent's memories (this project's and global)
     Memory {
         #[command(subcommand)]
@@ -251,6 +256,25 @@ pub enum SkillsCmd {
     Disable { name: String },
     /// Switch a skill back on
     Enable { name: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum HooksCmd {
+    /// List hooks and where they come from (the default)
+    List,
+    /// Allow this project's own hooks (.pigeon/, and .claude/ when imported) as they are now
+    Trust,
+    /// Run an event's hooks with a sample input and show what they decide
+    Test {
+        /// PreToolUse, PostToolUse, UserPromptSubmit, Stop, …
+        event: String,
+        /// Tool name for tool events (e.g. shell)
+        #[arg(long)]
+        tool: Option<String>,
+        /// JSON for tool_input (tool events) or the prompt text (UserPromptSubmit)
+        #[arg(long)]
+        input: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]

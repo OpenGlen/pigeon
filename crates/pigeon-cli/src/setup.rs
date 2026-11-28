@@ -218,6 +218,7 @@ pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> 
         interactive,
         vision: runtime.vision(&label).await,
         keep_images: cfg.images.keep_recent.unwrap_or(5),
+        subagent: false,
         context_window: runtime.context_window(&label).await,
         compaction: {
             let (auto, threshold, keep_recent_turns) = pigeon_config::compaction(&cfg);
@@ -240,6 +241,35 @@ pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> 
     }));
     agent.messages = history;
     agent.set_session(session);
+    // The user's hooks; a project's own hooks wait until trusted.
+    let hookset =
+        pigeon_hooks::HookSet::load(&dirs, &cwd, cfg.hooks.import_claude.unwrap_or(false));
+    let hook_notes: Vec<String> = hookset
+        .problems
+        .iter()
+        .cloned()
+        .chain((!hookset.untrusted.is_empty()).then(|| {
+            format!(
+                "This project has {} hook(s) that aren't trusted yet, so they don't run. Check them with `pigeon hooks list`, then run `pigeon hooks trust` here.",
+                hookset.untrusted.len()
+            )
+        }))
+        .collect();
+    if !hookset.is_empty() {
+        agent.hooks = Some(Arc::new(hookset));
+    }
+    for n in hook_notes {
+        let _ = agent
+            .event_sender()
+            .send(pigeon_core::AgentEvent::Warning(n));
+    }
+    agent
+        .session_start(if resume_path.is_some() {
+            "resume"
+        } else {
+            "startup"
+        })
+        .await;
     tracing::info!(
         model = %agent.config.model_label,
         mode = mode.label(),

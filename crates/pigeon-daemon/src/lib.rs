@@ -1031,6 +1031,7 @@ impl Daemon {
             interactive: true,
             vision,
             keep_images: cfg.images.keep_recent.unwrap_or(5),
+            subagent: false,
             context_window: if self.0.opts.provider_factory.is_some() {
                 128_000
             } else {
@@ -1058,6 +1059,38 @@ impl Daemon {
         let session_id = writer.id.clone();
         let session_path = writer.path.clone();
         agent.set_session(writer);
+        // The user's hooks; a project's own hooks wait until trusted.
+        let hookset = pigeon_hooks::HookSet::load(
+            &self.0.opts.dirs,
+            &project,
+            cfg.hooks.import_claude.unwrap_or(false),
+        );
+        let hook_notes: Vec<String> = hookset
+            .problems
+            .iter()
+            .cloned()
+            .chain((!hookset.untrusted.is_empty()).then(|| {
+                format!(
+                    "This project has {} hook(s) that aren't trusted yet, so they don't run. Check them with `pigeon hooks list`, then run `pigeon hooks trust` here.",
+                    hookset.untrusted.len()
+                )
+            }))
+            .collect();
+        if !hookset.is_empty() {
+            agent.hooks = Some(Arc::new(hookset));
+        }
+        for n in hook_notes {
+            let _ = agent
+                .event_sender()
+                .send(pigeon_core::AgentEvent::Warning(n));
+        }
+        agent
+            .session_start(if resume.is_some() {
+                "resume"
+            } else {
+                "startup"
+            })
+            .await;
         agent.permission_handler = Some(Arc::new(Approvals {
             agent_id: id.clone(),
             inner: Arc::downgrade(&self.0),
@@ -1715,6 +1748,10 @@ impl Daemon {
     pub fn archive(&self, id: &str) -> Result<()> {
         self.stop(id)?;
         let slot = self.0.agents.lock().unwrap().remove(id);
+        if let Some(s) = &slot {
+            let agent = s.agent.clone();
+            tokio::spawn(async move { agent.lock().await.session_end("other").await });
+        }
         // Stop its MCP servers.
         if let Some(h) = slot.and_then(|s| s.mcp) {
             tokio::spawn(async move { h.shutdown().await });

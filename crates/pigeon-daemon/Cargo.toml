@@ -33,6 +33,7 @@ pigeon-mcp.workspace = true
 pigeon-lsp.workspace = true
 pigeon-dap.workspace = true
 pigeon-computer.workspace = true
+pigeon-hooks.workspace = true
 base64.workspace = true
 toml_edit.workspace = true
 

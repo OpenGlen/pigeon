@@ -983,6 +983,31 @@ impl App {
             AgentEvent::Error(e) => self.notice(Level::Error, e),
             AgentEvent::Step(s) => self.step = Some(s),
             AgentEvent::Computer(c) => self.computer = Some(c),
+            AgentEvent::Hook {
+                event,
+                command,
+                exit_code,
+                output,
+            } => {
+                // Quiet when a hook simply succeeds; say when one blocks or fails.
+                let short: String = command.chars().take(60).collect();
+                match exit_code {
+                    Some(0) => {}
+                    Some(2) => self.notice(
+                        Level::Warn,
+                        format!("{event} hook `{short}` blocked it: {}", output.trim()),
+                    ),
+                    code => self.notice(
+                        Level::Warn,
+                        format!(
+                            "{event} hook `{short}` failed ({}): {}",
+                            code.map(|c| format!("exit {c}"))
+                                .unwrap_or_else(|| "no exit code".into()),
+                            output.trim()
+                        ),
+                    ),
+                }
+            }
             AgentEvent::Compacted {
                 before,
                 after,

@@ -261,6 +261,7 @@ async fn run_child(
     config.system_prompt = child_prompt(&parent.config.system_prompt, def, description);
     config.step = false;
     config.max_turns = config.max_turns.min(40);
+    config.subagent = true;
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut child = Agent::new(
         provider,
@@ -270,6 +271,7 @@ async fn run_child(
         config,
         tx,
     );
+    child.hooks = parent.hooks.clone();
     child.tool_sources = parent
         .tool_sources
         .iter()

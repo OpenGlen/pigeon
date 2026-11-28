@@ -17,6 +17,7 @@ pub mod testing;
 pub mod tool;
 
 pub mod compact;
+pub mod hooks;
 pub mod image;
 pub mod memory;
 pub use agent::{Agent, AgentConfig};

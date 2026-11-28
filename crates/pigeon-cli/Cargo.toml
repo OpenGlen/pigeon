@@ -25,6 +25,7 @@ pigeon-mcp.workspace = true
 pigeon-lsp.workspace = true
 pigeon-dap.workspace = true
 pigeon-computer.workspace = true
+pigeon-hooks.workspace = true
 pigeon-daemon.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use futures::StreamExt;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, info, info_span, warn};
@@ -44,6 +44,8 @@ pub struct AgentConfig {
     /// Tokens the model takes in.
     pub context_window: u64,
     pub compaction: crate::compact::CompactSettings,
+    /// A sub-agent (its Stop hook event is SubagentStop).
+    pub subagent: bool,
 }
 
 impl Default for AgentConfig {
@@ -62,6 +64,7 @@ impl Default for AgentConfig {
             keep_images: 5,
             context_window: 128_000,
             compaction: crate::compact::CompactSettings::default(),
+            subagent: false,
         }
     }
 }
@@ -87,6 +90,8 @@ pub struct Agent {
     quiet: bool,
     /// Message count when automatic compaction last failed.
     compact_failed_at: Option<usize>,
+    /// The user's hooks (commands run on events).
+    pub hooks: Option<Arc<dyn crate::hooks::Hooks>>,
     /// Who answers `ask_user` questions; `None` means emit events (TUI).
     pub prompter: Option<Arc<dyn crate::events::UserPrompter>>,
     /// Lets the `task` tool give sub-agents their own model.
@@ -130,6 +135,7 @@ impl Agent {
             tool_sources: Vec::new(),
             quiet: false,
             compact_failed_at: None,
+            hooks: None,
         }
     }
 
@@ -151,6 +157,83 @@ impl Agent {
         self.config.model = model;
         self.config.model_label = label.clone();
         self.record(Record::ModelChange { model: label });
+    }
+
+    /// Run the hooks of `event` with the common fields added; None if there are none.
+    async fn hook(
+        &self,
+        event: &str,
+        tool: Option<&str>,
+        mut payload: Value,
+    ) -> Option<crate::hooks::HookOutcome> {
+        let hooks = self.hooks.clone()?;
+        if !hooks.has(event, tool) {
+            return None;
+        }
+        payload["session_id"] = json!(self.session_id().unwrap_or(""));
+        payload["transcript_path"] = json!(
+            self.session_path()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default()
+        );
+        payload["cwd"] = json!(self.ctx.cwd.lock().unwrap().display().to_string());
+        payload["permission_mode"] = json!(self.permissions.lock().unwrap().mode.label());
+        payload["hook_event_name"] = json!(event);
+        let out = hooks.run(event, tool, payload).await;
+        for r in &out.ran {
+            let text = if r.stderr.trim().is_empty() {
+                &r.stdout
+            } else {
+                &r.stderr
+            };
+            self.emit(AgentEvent::Hook {
+                event: event.into(),
+                command: r.command.clone(),
+                exit_code: r.exit_code,
+                output: text.chars().take(2000).collect(),
+            });
+        }
+        Some(out)
+    }
+
+    /// Notification hooks (permission prompts, questions), in the background.
+    fn notify_hook(&self, message: String) {
+        let Some(hooks) = self.hooks.clone() else {
+            return;
+        };
+        if !hooks.has("Notification", None) {
+            return;
+        }
+        let payload = json!({
+            "session_id": self.session_id().unwrap_or(""),
+            "transcript_path": self.session_path().map(|p| p.display().to_string()).unwrap_or_default(),
+            "cwd": self.ctx.cwd.lock().unwrap().display().to_string(),
+            "hook_event_name": "Notification",
+            "message": message,
+        });
+        tokio::spawn(async move {
+            hooks.run("Notification", None, payload).await;
+        });
+    }
+
+    /// SessionStart hooks (`source`: startup, resume, clear, compact). Their output
+    /// is added to the system prompt (before the first request, so it's cached).
+    pub async fn session_start(&mut self, source: &str) {
+        if let Some(o) = self
+            .hook("SessionStart", None, json!({"source": source}))
+            .await
+            && let Some(ctx) = o.context_text()
+        {
+            self.config.system_prompt.push_str(&format!(
+                "\n\n# From the user's SessionStart hooks\n{ctx}\n"
+            ));
+        }
+    }
+
+    /// SessionEnd hooks (`reason`: exit, clear, other).
+    pub async fn session_end(&self, reason: &str) {
+        self.hook("SessionEnd", None, json!({"reason": reason}))
+            .await;
     }
 
     /// Where this agent's events go (for work started outside a turn).
@@ -181,6 +264,17 @@ impl Agent {
         auto: bool,
         cancel: &CancellationToken,
     ) -> anyhow::Result<(u64, u64)> {
+        if let Some(o) = self
+            .hook(
+                "PreCompact",
+                None,
+                json!({"trigger": if auto { "auto" } else { "manual" }, "custom_instructions": instructions.unwrap_or("")}),
+            )
+            .await
+            && let Some(r) = o.block
+        {
+            anyhow::bail!("a PreCompact hook stopped it: {r}");
+        }
         let before = self.context_used();
         let mut at =
             crate::compact::split_point(&self.messages, self.config.compaction.keep_recent_turns);
@@ -446,9 +540,25 @@ impl Agent {
             self.emit(AgentEvent::Error(self.no_vision_message()));
             return self.finish(StopReason::Other("error".into()), started);
         }
+        let mut prompt = prompt;
+        if let Some(o) = self
+            .hook("UserPromptSubmit", None, json!({"prompt": prompt}))
+            .await
+        {
+            if let Some(r) = o.stop.clone().or(o.block.clone()) {
+                self.emit(AgentEvent::Warning(format!(
+                    "A UserPromptSubmit hook stopped this message: {r}"
+                )));
+                return self.finish(StopReason::Other("blocked by hook".into()), started);
+            }
+            if let Some(ctx) = o.context_text() {
+                prompt.push_str(&format!("\n\n<hook-context>\n{ctx}\n</hook-context>"));
+            }
+        }
         let mut first = Message::user_text(prompt);
         first.content.extend(images.into_iter().map(Block::Image));
         self.push(first);
+        let mut stop_continues = 0u32;
         let mut context_retry = false;
         let mut last_sig = String::new();
         let mut repeats = 0u32;
@@ -551,6 +661,28 @@ impl Agent {
                 return self.finish(StopReason::Cancelled, started);
             }
             if calls.is_empty() {
+                // Stop hooks can send the agent back to work (at most 3 times).
+                if stop == StopReason::EndTurn && stop_continues < 3 {
+                    let ev = if self.config.subagent {
+                        "SubagentStop"
+                    } else {
+                        "Stop"
+                    };
+                    if let Some(o) = self
+                        .hook(ev, None, json!({"stop_hook_active": stop_continues > 0}))
+                        .await
+                    {
+                        if let Some(r) = o.stop {
+                            self.emit(AgentEvent::Warning(format!(
+                                "A {ev} hook ended the session: {r}"
+                            )));
+                        } else if let Some(r) = o.block {
+                            stop_continues += 1;
+                            self.push(Message::user_text(format!("[{ev} hook] {r}")));
+                            continue;
+                        }
+                    }
+                }
                 return self.finish(stop, started);
             }
 
@@ -707,11 +839,31 @@ impl Agent {
                     || (kind == ToolKind::Read && self.ctx.is_in_read_root(p));
                 !allowed
             });
-            let verdict = self
+            let hook = self
+                .hook(
+                    "PreToolUse",
+                    Some(&call.name),
+                    json!({"tool_name": call.name, "tool_input": call.input}),
+                )
+                .await;
+            let base = self
                 .permissions
                 .lock()
                 .unwrap()
                 .check(&call.name, kind, &subject, outside);
+            // A hook can allow, ask or deny; deny rules still win.
+            let verdict = match (&hook, base) {
+                (_, Verdict::Deny(r)) => Verdict::Deny(r),
+                (Some(o), b) => match (&o.block, &o.permission) {
+                    (Some(r), _) | (None, Some((crate::hooks::HookPermission::Deny, r))) => {
+                        Verdict::Deny(format!("a PreToolUse hook blocked it: {r}"))
+                    }
+                    (None, Some((crate::hooks::HookPermission::Allow, _))) => Verdict::Allow,
+                    (None, Some((crate::hooks::HookPermission::Ask, _))) => Verdict::Ask,
+                    (None, None) => b,
+                },
+                (None, b) => b,
+            };
 
             if let Verdict::Deny(reason) = &verdict {
                 self.flush_batch(&mut batch, &mut results, cancel).await;
@@ -797,6 +949,7 @@ impl Agent {
                         preview,
                         outside,
                     );
+                    self.notify_hook(format!("Pigeon needs your permission to use {}", call.name));
                     self.emit(AgentEvent::PermissionRequest(ask));
                     tokio::select! {
                         r = rx => r.unwrap_or(PermissionReply::Deny { note: None }),
@@ -951,12 +1104,29 @@ impl Agent {
                 tool_sources: self.tool_sources.clone(),
                 session_path: self.session_path().map(|p| p.to_path_buf()),
                 events: self.events.clone(),
+                hooks: self.hooks.clone(),
             }));
         }
         ctx.services = Some(services.clone());
         let span = info_span!("tool", name = %call.name, id = %call.id);
-        let out = tool.call(call.input.clone(), &ctx).instrument(span).await;
+        let mut out = tool.call(call.input.clone(), &ctx).instrument(span).await;
         drop(ctx);
+        if let Some(o) = self
+            .hook(
+                "PostToolUse",
+                Some(&call.name),
+                json!({"tool_name": call.name, "tool_input": call.input,
+                       "tool_response": {"content": out.content, "is_error": out.is_error}}),
+            )
+            .await
+        {
+            if let Some(r) = &o.block {
+                out.content.push_str(&format!("\n\n[PostToolUse hook] {r}"));
+            }
+            if let Some(c) = o.context_text() {
+                out.content.push_str(&format!("\n\n[hook] {c}"));
+            }
+        }
         self.extra_records
             .lock()
             .unwrap()

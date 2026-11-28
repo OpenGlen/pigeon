@@ -25,6 +25,7 @@ pigeon-mcp = { path = "crates/pigeon-mcp" }
 pigeon-lsp = { path = "crates/pigeon-lsp" }
 pigeon-dap = { path = "crates/pigeon-dap" }
 pigeon-computer = { path = "crates/pigeon-computer" }
+pigeon-hooks = { path = "crates/pigeon-hooks" }
 
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "fs", "signal", "net"] }
 tokio-util = "0.7"

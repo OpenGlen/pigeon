@@ -587,6 +587,17 @@ fn chat_lines(app: &App, w: usize) -> Vec<Line<'static>> {
             }
         }
     }
+    // A question that belongs to no step on screen: show it at the end.
+    if let Some(q) = &app.question {
+        let id = q.ask.question.id.clone();
+        let shown = app.items.iter().any(
+            |i| matches!(i, Item::Tool(t) if t.id == id || t.children.iter().any(|c| c.id == id)),
+        );
+        if !shown {
+            out.push(Line::default());
+            prompt_lines(app, &id, w, &mut out);
+        }
+    }
     if let Some(s) = &app.step {
         out.push(Line::default());
         let bar = Span::styled("   ┃ ", Style::default().fg(t.accent2));

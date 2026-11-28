@@ -454,7 +454,8 @@ impl LspHub {
             return false;
         }
         let q = pigeon_core::Question {
-            id: format!("{}-install-{name}", services.call_id),
+            // The tool call's id, so UIs show the question under that step.
+            id: services.call_id.clone(),
             question: format!(
                 "The language server {name} isn't installed. Install it now with `{cmd}`?"
             ),
@@ -558,7 +559,17 @@ impl CodeIntel for LspHub {
             .copied()
             .unwrap_or(0);
         client.sync(path, text, true);
-        client.wait_for(path, before, self.wait).await;
+        // A server that just started is still indexing; give it longer the first time.
+        let young = client.started.elapsed() < Duration::from_secs(30);
+        let (wait, quiet) = if young {
+            (
+                self.wait.max(Duration::from_secs(20)),
+                Duration::from_secs(3),
+            )
+        } else {
+            (self.wait, Duration::from_millis(600))
+        };
+        client.wait_for(path, before, wait, quiet).await;
         let items = self.items(&client.all_diagnostics());
         // Report what's new compared with the last report (by file and message).
         let key = |d: &DiagItem| (d.file.clone(), d.severity.clone(), d.message.clone());

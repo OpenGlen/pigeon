@@ -44,6 +44,8 @@ pub struct LspClient {
     alive: Arc<AtomicBool>,
     child: Mutex<Option<tokio::process::Child>>,
     languages: std::collections::BTreeMap<String, String>,
+    /// When the server started (a new one needs time to index before it reports).
+    pub started: std::time::Instant,
 }
 
 impl LspClient {
@@ -103,6 +105,7 @@ impl LspClient {
             alive: alive.clone(),
             child: Mutex::new(Some(child)),
             languages: spec.extensions.clone(),
+            started: std::time::Instant::now(),
         });
         // Reader: responses, server requests, diagnostics.
         let (pending, diags, published, settings) = (
@@ -338,25 +341,43 @@ impl LspClient {
             .collect()
     }
 
-    /// Wait until `path` gets new diagnostics (compared with `before`) or the time is up.
-    pub async fn wait_for(&self, path: &Path, before: u64, timeout: Duration) {
+    /// Wait until `path` gets new diagnostics (compared with `before`), then keep
+    /// listening while the server keeps publishing (servers often send a quick
+    /// empty list and the real results a moment later) until `quiet` passes
+    /// without news, or `timeout` in total.
+    pub async fn wait_for(&self, path: &Path, before: u64, timeout: Duration, quiet: Duration) {
         let u = uri(path);
         let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            let notified = self.published.notified();
-            let now = self
-                .diags
+        let current = |c: &Self| {
+            c.diags
                 .lock()
                 .unwrap()
                 .by_uri
                 .get(&u)
                 .map(|e| e.0)
-                .unwrap_or(0);
-            if now > before || !self.is_alive() {
-                return;
+                .unwrap_or(0)
+        };
+        // First publish for this file.
+        loop {
+            let notified = self.published.notified();
+            if current(self) > before || !self.is_alive() {
+                break;
             }
             if tokio::time::timeout_at(deadline, notified).await.is_err() {
                 return;
+            }
+        }
+        // Then until it settles.
+        loop {
+            let seen = current(self);
+            let notified = self.published.notified();
+            let until = (tokio::time::Instant::now() + quiet).min(deadline);
+            if tokio::time::timeout_at(until, notified).await.is_err() || !self.is_alive() {
+                return;
+            }
+            if current(self) == seen {
+                // News for another file; keep waiting for this one to settle.
+                continue;
             }
         }
     }

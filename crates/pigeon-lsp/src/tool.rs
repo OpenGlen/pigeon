@@ -150,7 +150,7 @@ impl Tool for LspTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "lsp".into(),
-            description: "Ask the language server about code: definition, references, hover (types and docs), document_symbols, workspace_symbols (needs query), implementation, incoming_calls, outgoing_calls, diagnostics (current errors and warnings for a file). Lines and characters are 1-based, as shown by read_file. More precise than grep for code navigation."
+            description: "Ask the language server about code: definition, references, hover (types and docs), document_symbols, workspace_symbols (needs query), implementation, incoming_calls, outgoing_calls, diagnostics (current errors and warnings for a file). Give the 1-based line (as shown by read_file) and either the name of the symbol on that line (`symbol`) or its 1-based `character`. More precise than grep for code navigation."
                 .into(),
             schema: json!({
                 "type": "object",
@@ -159,6 +159,7 @@ impl Tool for LspTool {
                     "file": {"type": "string", "description": "Path of a file in the project"},
                     "line": {"type": "integer", "description": "1-based line of the symbol"},
                     "character": {"type": "integer", "description": "1-based column within the line"},
+                    "symbol": {"type": "string", "description": "Name of the symbol on that line (instead of character)"},
                     "query": {"type": "string", "description": "For workspace_symbols"}
                 },
                 "required": ["operation", "file"],
@@ -210,11 +211,25 @@ impl Tool for LspTool {
             .and_then(Value::as_u64)
             .unwrap_or(1)
             .saturating_sub(1);
-        let character = input
-            .get("character")
-            .and_then(Value::as_u64)
-            .unwrap_or(1)
-            .saturating_sub(1);
+        // Column: given directly, or where `symbol` appears on the line, or the first word.
+        let line_text = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| t.lines().nth(line as usize).map(String::from))
+            .unwrap_or_default();
+        let character = match (
+            input.get("character").and_then(Value::as_u64),
+            input.get("symbol").and_then(Value::as_str),
+        ) {
+            (_, Some(sym)) if line_text.contains(sym) => {
+                let byte = line_text.find(sym).unwrap_or(0);
+                line_text[..byte].encode_utf16().count() as u64
+            }
+            (Some(c), _) => c.saturating_sub(1),
+            _ => line_text
+                .find(|c: char| c.is_alphanumeric() || c == '_')
+                .map(|b| line_text[..b].encode_utf16().count() as u64)
+                .unwrap_or(0),
+        };
         let doc = json!({"uri": uri(&path)});
         let pos = json!({"textDocument": doc, "position": {"line": line, "character": character}});
         let needs_pos = matches!(
@@ -343,6 +358,22 @@ impl Tool for LspTool {
             })
         }
         .await;
+        let result = match result {
+            Ok(t)
+                if (t == "Nothing found." || t.starts_with("No "))
+                    && client.started.elapsed() < std::time::Duration::from_secs(60)
+                    && !input
+                        .get("_retried")
+                        .is_some_and(|v| v == &Value::Bool(true)) =>
+            {
+                // A server that just started may still be indexing; try once more.
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                let mut again = input.clone();
+                again["_retried"] = Value::Bool(true);
+                return Box::pin(self.call(again, ctx)).await;
+            }
+            other => other,
+        };
         match result {
             Ok(t) => ToolOutput::ok(t).with_summary(client.name.clone()),
             Err(e) => ToolOutput::error(format!("{e:#}")),

@@ -4,6 +4,8 @@
 //! Pigeon Desktop: an agent control center built with GPUI.
 
 mod prefs;
+#[cfg(test)]
+mod snapshot_tests;
 mod state;
 mod theme;
 mod ui;

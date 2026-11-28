@@ -329,15 +329,12 @@ impl BoardView {
                 .text_size(px(11.5))
                 .text_color(t.dim)
                 .child(format!("{} steps", a.steps))
-                .child({
+                .children({
+                    // Badges take no space when empty.
                     let errs = a.problems.iter().filter(|d| d.severity == "error").count();
-                    div().text_color(t.red).child(if errs > 0 {
-                        format!("{errs} errors")
-                    } else {
-                        String::new()
-                    })
+                    (errs > 0).then(|| div().text_color(t.red).child(format!("{errs} errors")))
                 })
-                .child({
+                .children({
                     let live = a.debug.as_ref().is_some_and(|d| {
                         matches!(d.state.as_str(), "starting" | "stopped" | "running")
                     });
@@ -345,21 +342,18 @@ impl BoardView {
                         .computer
                         .as_ref()
                         .is_some_and(|c| c.state == "controlling");
-                    div().text_color(t.yellow).child(if controlling {
-                        "controlling computer".to_string()
+                    let label = if controlling {
+                        Some("controlling computer")
                     } else if live {
-                        "debugging".to_string()
+                        Some("debugging")
                     } else {
-                        String::new()
-                    })
+                        None
+                    };
+                    label.map(|l| div().text_color(t.yellow).child(l))
                 })
-                .child({
+                .children({
                     let (done, total, _) = pigeon_core::todo_progress(&a.todos);
-                    if total > 0 {
-                        format!("{done}/{total} tasks")
-                    } else {
-                        String::new()
-                    }
+                    (total > 0).then(|| div().child(format!("{done}/{total} tasks")))
                 })
                 .child(format!("{} ctx", human(a.context_tokens)))
                 .child(cost)

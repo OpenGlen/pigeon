@@ -96,6 +96,11 @@ impl AgentView {
         }
     }
 
+    #[cfg(test)]
+    pub fn set_attachments(&mut self, paths: Vec<std::path::PathBuf>) {
+        self.attachments = paths;
+    }
+
     /// Attach image files (dropped, picked, or pasted as paths); others are ignored.
     fn attach_paths(&mut self, paths: &[std::path::PathBuf], cx: &mut Context<Self>) {
         let mut skipped = 0;
@@ -1007,12 +1012,17 @@ impl Render for AgentView {
                             .border_color(t.line)
                             .cursor_pointer()
                             .on_click(move |_, _, cx| cx.open_with_system(&path))
-                            .child(
+                            .child({
+                                // Size the frame to the image (fit in 240×180).
+                                let (w, h) = image::image_dimensions(p).unwrap_or((240, 180));
+                                let k = (240.0 / w.max(1) as f32)
+                                    .min(180.0 / h.max(1) as f32)
+                                    .min(1.0);
                                 gpui_kit::img(p.clone())
-                                    .max_w(px(240.))
-                                    .max_h(px(180.))
-                                    .object_fit(gpui_kit::ObjectFit::Contain),
-                            )
+                                    .w(px(w as f32 * k))
+                                    .h(px(h as f32 * k))
+                                    .object_fit(gpui_kit::ObjectFit::Contain)
+                            })
                     }))
                     .into_any_element(),
                 Item::Assistant(text) => div()

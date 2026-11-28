@@ -32,6 +32,13 @@ serde_json.workspace = true
 serde.workspace = true
 chrono.workspace = true
 notify-rust = "4"
+image.workspace = true
+
+[dev-dependencies]
+# Offscreen rendering for snapshot tests (no window on screen).
+gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false, features = ["test-support", "wayland"] }
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.14" }
 
 # `cargo deb -p pigeon-gui` after `cargo build --release --workspace` (see packaging/README.md).
 [package.metadata.deb]

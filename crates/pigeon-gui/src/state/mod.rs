@@ -68,7 +68,21 @@ impl EventEmitter<StoreEvent> for Store {}
 
 impl Store {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let s = Self {
+        let s = Self::empty();
+        Self::connect_loop(cx);
+        s
+    }
+
+    /// A store that never connects (snapshot tests).
+    #[cfg(test)]
+    pub fn offline() -> Self {
+        let mut s = Self::empty();
+        s.conn = Conn::Connected;
+        s
+    }
+
+    fn empty() -> Self {
+        Self {
             conn: Conn::Connecting,
             backend: None,
             rt: backend::runtime(),
@@ -93,9 +107,7 @@ impl Store {
             settings: None,
             toast: None,
             last_seq: None,
-        };
-        Self::connect_loop(cx);
-        s
+        }
     }
 
     /// Connect, follow events, and reconnect if pigeond goes away.

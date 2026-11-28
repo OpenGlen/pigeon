@@ -18,15 +18,17 @@ use crate::ui::{self, Status};
 pub enum Section {
     Providers,
     Defaults,
+    Appearance,
     Permissions,
     Keyboard,
     Data,
 }
 
 impl Section {
-    const ALL: [Section; 5] = [
+    const ALL: [Section; 6] = [
         Section::Providers,
         Section::Defaults,
+        Section::Appearance,
         Section::Permissions,
         Section::Keyboard,
         Section::Data,
@@ -35,6 +37,7 @@ impl Section {
         match self {
             Section::Providers => "Providers & keys",
             Section::Defaults => "Defaults",
+            Section::Appearance => "Appearance",
             Section::Permissions => "Permissions",
             Section::Keyboard => "Keyboard",
             Section::Data => "Logs & data",
@@ -284,7 +287,13 @@ impl SettingsView {
                                     None => "Key: not set".into(),
                                 }),
                         )
-                        .child(div().flex_1().child(Input::new(&input).mask_toggle()))
+                        .child(
+                            div().flex_1().child(
+                                Input::new(&input)
+                                    .mask_toggle()
+                                    .aria_label(format!("{} API key", p.label)),
+                            ),
+                        )
                         .child(
                             Button::new(SharedString::from(format!("save-key-{}", p.name)))
                                 .primary()
@@ -336,7 +345,7 @@ impl SettingsView {
             let inp = input.clone();
             h_flex()
                 .gap(px(8.))
-                .child(div().flex_1().child(Input::new(input)))
+                .child(div().flex_1().child(Input::new(input).aria_label(key)))
                 .child(Button::new(id).label("Save").on_click(cx.listener(
                     move |this, _, _, cx| {
                         let v = inp.read(cx).value().trim().to_string();
@@ -362,12 +371,67 @@ impl SettingsView {
                 "Web search (SearXNG)",
                 field("save-searx", "searxng_url", &self.searxng, cx),
             ))
+            .into_any_element()
+    }
+
+    fn appearance(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens();
+        let current = crate::theme::theme_id();
+        let mut themes = h_flex().gap(px(8.)).flex_wrap();
+        for (id, name) in crate::theme::THEMES {
+            let on = *id == current;
+            let id = id.to_string();
+            let b = Button::new(SharedString::from(format!("theme-{id}")))
+                .label(*name)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    apply_theme(&this.store, &id, window, cx);
+                }));
+            themes = themes.child(if on { b.primary() } else { b });
+        }
+        let notify = crate::prefs::notifications();
+        v_flex()
+            .gap(px(12.))
+            .child(Self::heading(
+                "Appearance",
+                "The theme is shared with the terminal app (`theme` in config.toml).",
+            ))
+            .child(Self::row("Theme", themes))
             .child(Self::row(
                 "Zoom",
-                div().child(format!(
-                    "{:.0}%  ·  Ctrl = / Ctrl − / Ctrl 0",
-                    zoom() * 100.
-                )),
+                h_flex()
+                    .gap(px(8.))
+                    .child(div().w(px(56.)).child(format!("{:.0}%", zoom() * 100.)))
+                    .child(Button::new("zoom-out").label("−").on_click(cx.listener(
+                        |_, _, window, cx| crate::theme::set_zoom(zoom() - 0.1, window, cx),
+                    )))
+                    .child(Button::new("zoom-in").label("+").on_click(cx.listener(
+                        |_, _, window, cx| crate::theme::set_zoom(zoom() + 0.1, window, cx),
+                    )))
+                    .child(Button::new("zoom-reset").ghost().label("Reset").on_click(
+                        cx.listener(|_, _, window, cx| crate::theme::set_zoom(1.0, window, cx)),
+                    ))
+                    .child(
+                        div()
+                            .text_color(t.dim)
+                            .text_size(px(12.))
+                            .child("Ctrl = / Ctrl − / Ctrl 0"),
+                    ),
+            ))
+            .child(Self::row(
+                "Notifications",
+                h_flex()
+                    .gap(px(10.))
+                    .child(
+                        Button::new("toggle-notify")
+                            .label(if notify { "On" } else { "Off" })
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                crate::prefs::set_notifications(!notify);
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().text_color(t.dim).text_size(px(12.)).child(
+                        "Tell me when an agent needs approval and this window isn't focused.",
+                    )),
             ))
             .into_any_element()
     }
@@ -388,7 +452,11 @@ impl SettingsView {
             .child(
                 h_flex()
                     .gap(px(8.))
-                    .child(div().flex_1().child(Input::new(&self.new_rule)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.new_rule).aria_label("New permission rule")),
+                    )
                     .child(Button::new("add-allow").label("Allow everywhere").on_click(
                         cx.listener(move |this, _, window, cx| {
                             let r = rule_input.read(cx).value().trim().to_string();
@@ -519,6 +587,8 @@ impl SettingsView {
                         )))
                         .ghost()
                         .icon(IconName::Close)
+                        .tooltip("Remove this rule")
+                        .accessibility_label(format!("Remove rule {}", r.rule))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let r = r2.clone();
                             this.store.update(cx, |s, cx| s.remove_rule(&r, cx));
@@ -572,7 +642,11 @@ impl SettingsView {
                 "Service idle stop (min)",
                 h_flex()
                     .gap(px(8.))
-                    .child(div().w(px(120.)).child(Input::new(&self.idle)))
+                    .child(
+                        div().w(px(120.)).child(
+                            Input::new(&self.idle).aria_label("Service idle stop in minutes"),
+                        ),
+                    )
                     .child(Button::new("save-idle").label("Save").on_click(cx.listener(
                         move |this, _, _, cx| {
                             let v = idle.read(cx).value().trim().to_string();
@@ -583,6 +657,14 @@ impl SettingsView {
             ))
             .into_any_element()
     }
+}
+
+/// Switch theme now and save it to config.toml (the TUI reads the same key).
+pub fn apply_theme(store: &Entity<Store>, id: &str, window: &mut Window, cx: &mut gpui_kit::App) {
+    crate::theme::set_theme(id, cx);
+    let id = id.to_string();
+    store.update(cx, |s, cx| s.set_setting("theme", id, cx));
+    window.refresh();
 }
 
 /// Open a folder in the system file manager.
@@ -630,6 +712,7 @@ impl Render for SettingsView {
         let body = match self.section {
             Section::Providers => self.providers(window, cx),
             Section::Defaults => self.defaults(cx),
+            Section::Appearance => self.appearance(cx),
             Section::Permissions => self.permissions(cx),
             Section::Keyboard => self.keyboard(),
             Section::Data => self.data(cx),

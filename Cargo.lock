@@ -6257,6 +6257,7 @@ dependencies = [
  "chrono",
  "futures",
  "gpui-kit",
+ "notify-rust",
  "pigeon-client",
  "pigeon-config",
  "pigeon-core",

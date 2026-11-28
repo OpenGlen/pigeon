@@ -1,5 +1,9 @@
+// No console window behind the app on Windows (release builds).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 //! Pigeon Desktop: an agent control center built with GPUI.
 
+mod prefs;
 mod state;
 mod theme;
 mod ui;
@@ -19,7 +23,9 @@ fn main() {
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
             theme::load_fonts(cx);
+            prefs::init();
             theme::load_zoom();
+            theme::load_theme();
             theme::apply(cx);
             cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
             views::shell::bind_keys(cx);

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.pigeon.desktop</id>
+  <name>Pigeon</name>
+  <summary>Run and supervise coding agents that work with any model</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <description>
+    <p>Pigeon runs coding agents in a background service and lets you watch them, answer their permission requests and review their changes. It works with Anthropic, Gemini, OpenAI-compatible providers and local models through Ollama.</p>
+  </description>
+  <launchable type="desktop-id">dev.pigeon.desktop.desktop</launchable>
+  <developer id="dev.pigeon"><name>Pigeon contributors</name></developer>
+  <content_rating type="oars-1.1"/>
+</component>

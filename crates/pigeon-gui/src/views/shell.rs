@@ -155,6 +155,19 @@ impl Shell {
             window,
             |this, _, ev: &StoreEvent, window, cx| match ev {
                 StoreEvent::Created(id) => this.open_agent(id.clone(), window, cx),
+                StoreEvent::ApprovalAdded(a) => {
+                    if !window.is_window_active() {
+                        crate::prefs::notify(
+                            &format!("{} needs approval", a.agent_title),
+                            &format!(
+                                "{} {}\n{}",
+                                crate::views::board::verb(&a.request.tool),
+                                a.request.summary,
+                                project_name(&a.project)
+                            ),
+                        );
+                    }
+                }
             },
         )
         .detach();
@@ -322,6 +335,19 @@ impl Shell {
             cmd(IconName::Minus, "Zoom out", "Ctrl −", Action::ZoomOut),
             cmd(IconName::Search, "Reset zoom", "Ctrl 0", Action::ZoomReset),
         ];
+        for (id, name) in crate::theme::THEMES {
+            let hint = if *id == crate::theme::theme_id() {
+                "current"
+            } else {
+                ""
+            };
+            items.push(cmd(
+                IconName::Palette,
+                &format!("Theme: {name}"),
+                hint,
+                Action::Theme(id.to_string()),
+            ));
+        }
         if matches!(self.route, Route::Agent(_)) {
             items.insert(
                 1,
@@ -472,6 +498,7 @@ impl Shell {
             Action::ZoomIn => crate::theme::set_zoom(crate::theme::zoom() + 0.1, window, cx),
             Action::ZoomOut => crate::theme::set_zoom(crate::theme::zoom() - 0.1, window, cx),
             Action::ZoomReset => crate::theme::set_zoom(1.0, window, cx),
+            Action::Theme(id) => crate::views::settings::apply_theme(&self.store, &id, window, cx),
         }
         cx.notify();
     }

@@ -132,7 +132,14 @@ async fn new_agent_and_approval_from_the_tui() {
     })
     .await;
     let mut text = String::new();
-    while let AgentEvent::TextDelta(t) = next(&mut rx, |e| matches!(e, AgentEvent::TextDelta(_) | AgentEvent::TurnFinished { .. })).await {
+    while let AgentEvent::TextDelta(t) = next(&mut rx, |e| {
+        matches!(
+            e,
+            AgentEvent::TextDelta(_) | AgentEvent::TurnFinished { .. }
+        )
+    })
+    .await
+    {
         text.push_str(&t);
     }
     assert_eq!(text, "wrote it");

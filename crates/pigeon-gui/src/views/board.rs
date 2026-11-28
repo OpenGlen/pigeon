@@ -150,10 +150,18 @@ impl BoardView {
             .child(
                 h_flex()
                     .gap(px(10.))
-                    .child(div().flex_1().child(Input::new(&self.project)))
-                    .child(div().w(px(320.)).child(Input::new(&self.model))),
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.project).aria_label("Project folder")),
+                    )
+                    .child(
+                        div()
+                            .w(px(320.))
+                            .child(Input::new(&self.model).aria_label("Model")),
+                    ),
             )
-            .child(Textarea::new(&self.prompt))
+            .child(Textarea::new(&self.prompt).aria_label("Task for the new agent"))
             .child(
                 h_flex()
                     .gap(px(8.))

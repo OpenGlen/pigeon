@@ -29,6 +29,8 @@ pub enum Conn {
 pub enum StoreEvent {
     /// An agent this window created; open it.
     Created(String),
+    /// A new approval arrived from the service.
+    ApprovalAdded(Box<ApprovalInfo>),
 }
 
 pub struct Store {
@@ -443,6 +445,7 @@ impl Store {
                 if let Ok(a) = serde_json::from_value::<ApprovalInfo>(e.data)
                     && !self.approvals.iter().any(|x| x.id == a.id)
                 {
+                    cx.emit(StoreEvent::ApprovalAdded(Box::new(a.clone())));
                     self.approvals.push(a);
                 }
             }

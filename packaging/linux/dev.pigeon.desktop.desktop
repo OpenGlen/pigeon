@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Pigeon
+GenericName=Coding agents
+Comment=Run and supervise coding agents that work with any model
+Exec=pigeon-desktop
+Icon=dev.pigeon.desktop
+Terminal=false
+Categories=Development;
+Keywords=agent;ai;llm;coding;
+StartupWMClass=dev.pigeon.desktop

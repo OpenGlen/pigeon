@@ -151,7 +151,7 @@ pigeon-gui/src/
   - J / K: move through approvals
   - A / D: allow / deny
   - Esc: stop
-- **Theme:** dark only in G1–G4, using the mockup tokens. A light theme and the TUI's four themes come in G6.
+- **Theme:** Pigeon Dark (the mockup tokens), Pigeon Light, High Contrast and Dusk, shared with the TUI through `theme` in config.toml.
 - **Desktop notifications** when an agent starts waiting for approval or finishes, if the window isn't focused. Uses the platform notification API through `notify-rust`.
 
 ## 8. Phases
@@ -166,7 +166,7 @@ Each phase ends with a commit and something you can run.
 | **G3 Approvals, projects, sessions** ✓ (not yet checked by eye) | Approvals inbox; projects and recent sessions; resume and read-only replay | Approvals from several agents are cleared from the inbox with the keyboard |
 | **G4 Settings, palette, model picker** ✓ (not yet checked by eye) | Providers and keys (with connection test), models, permissions (rules, usage counts, "asked often"), keyboard, logs; Ctrl K and Ctrl M | Settings changes are saved to config/keychain and take effect without restarting |
 | **G5 TUI client mode** ✓ | `pigeon --attach` connects the TUI to `pigeond` and shows or controls the same agents | The same agent is visible and answerable from both the GUI and the TUI |
-| **G6 Polish and packaging** | Light theme and the TUI themes; notifications; accessibility check (keyboard-only, screen reader labels); packages: `.deb` + AppImage (Linux), `.dmg` (macOS), `.msi` (Windows) | Installable builds for all three platforms, built by CI |
+| **G6 Polish and packaging** ✓ (macOS/Windows packages not run yet) | Light theme and the TUI themes; notifications; accessibility check (keyboard-only, screen reader labels); packages: `.deb` + AppImage (Linux), `.dmg` (macOS), `.msi` (Windows) | Installable builds for all three platforms, built by CI |
 | **Later, with Phases 2–3** | MCP servers screen, Skills screen, per-tool MCP permissions | — |
 
 ## 9. Testing
@@ -234,3 +234,11 @@ Each phase ends with a commit and something you can run.
 - Quitting the TUI leaves the agent running and prints the reattach command. `/clear` and `/resume` are not available while attached.
 - Tests: bridge tests against a real `pigeond` with mock models (new agent + approval from the TUI; attach to a waiting agent, answer elsewhere). Live check in tmux with DashScope `qwen-plus`: agent started with the CLI, attached, approved in the TUI, a second approval answered from the CLI closed the TUI prompt, detached with the agent still listed.
 - Limits: a message sent to the agent from another window doesn't appear in the attached TUI's chat until you reattach (its reply and tool steps do).
+
+## 17. G6 results (2026-11-28)
+
+- Themes: Pigeon Dark (mockup design), Pigeon Light, High Contrast and Dusk. Ids are the TUI's, and the choice is the shared `theme` setting, so both apps follow it. Switch in Settings → Appearance or with "Theme: …" in Ctrl K; it applies at once.
+- Accessibility: a test checks WCAG contrast for every theme (body text 7:1, secondary and hint text 4.5:1 on all surfaces). Hint text was below 4.5:1 in three themes and was adjusted (Pigeon Dark's dim gray is now #7c7e81 instead of the mockup's #6b6d70). Text fields and the icon-only button have accessible labels; the screens can be driven from the keyboard (Ctrl K and the shortcuts). Zoom covers larger text.
+- Notifications: a desktop notification when an agent needs approval and the window isn't focused (notify-rust: D-Bus on Linux, Notification Center on macOS, toasts on Windows). On by default; toggle in Settings → Appearance. Desktop-only preferences (zoom, notifications) live in `<state>/desktop.json`.
+- Packaging (`packaging/README.md`): app icon, Linux desktop entry and AppStream metadata (both validated), `.deb` via cargo-deb (built and checked here: programs run from the unpacked package, desktop app starts its packaged pigeond), AppImage script (AppDir built and checked; the final step needs appimagetool), macOS `.app`/`.dmg` script, Windows WiX installer, and `.github/workflows/release.yml` that builds all of them for a `v*` tag into a draft release. Release Linux builds include X11 as well as Wayland. The desktop app has no console window on Windows release builds.
+- Not run yet: the macOS script, the Windows installer and the release workflow (no macOS/Windows machine or GitHub remote here). Notifications were not triggered live, to avoid popping notifications on your desktop.

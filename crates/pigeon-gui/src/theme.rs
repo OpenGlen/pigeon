@@ -24,18 +24,9 @@ pub fn px(v: f32) -> Pixels {
     gpui_kit::px(v * zoom())
 }
 
-fn zoom_file() -> Option<std::path::PathBuf> {
-    pigeon_config::Dirs::detect()
-        .ok()
-        .map(|d| d.state.join("desktop-zoom"))
-}
-
 /// Zoom saved from the last run.
 pub fn load_zoom() {
-    let z = zoom_file()
-        .and_then(|f| std::fs::read_to_string(f).ok())
-        .and_then(|s| s.trim().parse::<f32>().ok())
-        .unwrap_or(1.0);
+    let z = crate::prefs::load().zoom.unwrap_or(1.0);
     ZOOM.store(z.clamp(ZOOM_MIN, ZOOM_MAX).to_bits(), Ordering::Relaxed);
 }
 
@@ -44,12 +35,7 @@ pub fn set_zoom(z: f32, window: &mut Window, cx: &mut App) {
     let z = (z.clamp(ZOOM_MIN, ZOOM_MAX) * 10.).round() / 10.;
     ZOOM.store(z.to_bits(), Ordering::Relaxed);
     apply_zoom(window, cx);
-    if let Some(f) = zoom_file() {
-        if let Some(d) = f.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let _ = std::fs::write(f, format!("{z}"));
-    }
+    crate::prefs::update(|p| p.zoom = Some(z));
     window.refresh();
 }
 
@@ -78,6 +64,12 @@ pub struct Tokens {
     pub red: Hsla,
     pub green: Hsla,
     pub blue: Hsla,
+    pub purple: Hsla,
+    pub add_bg: Hsla,
+    pub add_fg: Hsla,
+    pub del_bg: Hsla,
+    pub del_fg: Hsla,
+    pub dark: bool,
     pub radius: Pixels,
     pub radius_lg: Pixels,
 }
@@ -85,28 +77,120 @@ pub struct Tokens {
 pub const UI_FONT: &str = "Inter";
 pub const MONO_FONT: &str = "JetBrains Mono";
 
-pub fn tokens() -> Tokens {
-    let c = |hex: u32| -> Hsla { rgb(hex).into() };
-    Tokens {
-        canvas: c(0x07080a),
-        s1: c(0x0d0d0d),
-        s2: c(0x101111),
-        s3: c(0x121212),
-        s4: c(0x18191b),
-        s5: c(0x1f2022),
-        line: c(0x242728),
-        line2: c(0x2e3133),
-        text: c(0xf4f4f6),
-        muted: c(0x9c9da0),
-        dim: c(0x6b6d70),
-        white: c(0xffffff),
-        yellow: c(0xffc533),
-        red: c(0xff6161),
-        green: c(0x59d499),
-        blue: c(0x57c1ff),
-        radius: px(8.),
-        radius_lg: px(10.),
+/// Desktop themes. Ids are shared with the TUI (`theme` in config.toml).
+pub const THEMES: &[(&str, &str)] = &[
+    ("pigeon-dark", "Pigeon Dark"),
+    ("pigeon-light", "Pigeon Light"),
+    ("high-contrast", "High Contrast"),
+    ("dusk", "Dusk"),
+];
+
+/// Order: canvas s1 s2 s3 s4 s5 line line2 text muted dim strong yellow red green blue purple add_bg add_fg del_bg del_fg
+fn palette(id: &str) -> ([u32; 21], bool) {
+    match id {
+        "pigeon-light" => (
+            [
+                0xf6f6f7, 0xffffff, 0xfbfbfc, 0xf1f1f3, 0xe8e8ec, 0xdfdfe4, 0xe2e2e7, 0xd2d2d9,
+                0x16171a, 0x55575e, 0x6a6c74, 0x111214, 0xa36f00, 0xc93636, 0x1b8553, 0x1b6fc2,
+                0x7448a8, 0xdcf2e1, 0x174f28, 0xfae1e1, 0x7a1c1c,
+            ],
+            false,
+        ),
+        "high-contrast" => (
+            [
+                0x000000, 0x000000, 0x0a0a0a, 0x141414, 0x222222, 0x2e2e2e, 0x8a8a8a, 0xe6e6e6,
+                0xffffff, 0xe6e6e6, 0xc4c4c4, 0xffffff, 0xffd400, 0xff6060, 0x4dff6a, 0x00e1ff,
+                0xff9dff, 0x00380f, 0xa4ffb5, 0x470000, 0xffb8b8,
+            ],
+            true,
+        ),
+        "dusk" => (
+            [
+                0x1d1a2c, 0x232035, 0x27243b, 0x2b2741, 0x2f2a47, 0x3a3452, 0x3a3452, 0x4a4366,
+                0xe7e2f5, 0xb3adc9, 0x968faf, 0xffffff, 0xf1cd8a, 0xf19aa9, 0x9edb98, 0x8fd3c8,
+                0xc6a5ff, 0x223829, 0xcbf0c6, 0x42253a, 0xf6c8d4,
+            ],
+            true,
+        ),
+        // pigeon-dark: the Raycast design language of the mockups.
+        _ => (
+            [
+                0x07080a, 0x0d0d0d, 0x101111, 0x121212, 0x18191b, 0x1f2022, 0x242728, 0x2e3133,
+                0xf4f4f6, 0x9c9da0, 0x7c7e81, 0xffffff, 0xffc533, 0xff6161, 0x59d499, 0x57c1ff,
+                0xb892e2, 0x0f2a1d, 0x9ff0c6, 0x2e1214, 0xffb3b3,
+            ],
+            true,
+        ),
     }
+}
+
+fn build(id: &str) -> Tokens {
+    let (p, dark) = palette(id);
+    let c = |i: usize| -> Hsla { rgb(p[i]).into() };
+    Tokens {
+        canvas: c(0),
+        s1: c(1),
+        s2: c(2),
+        s3: c(3),
+        s4: c(4),
+        s5: c(5),
+        line: c(6),
+        line2: c(7),
+        text: c(8),
+        muted: c(9),
+        dim: c(10),
+        white: c(11),
+        yellow: c(12),
+        red: c(13),
+        green: c(14),
+        blue: c(15),
+        purple: c(16),
+        add_bg: c(17),
+        add_fg: c(18),
+        del_bg: c(19),
+        del_fg: c(20),
+        dark,
+        radius: gpui_kit::px(8.),
+        radius_lg: gpui_kit::px(10.),
+    }
+}
+
+static CURRENT: std::sync::RwLock<Option<(String, Tokens)>> = std::sync::RwLock::new(None);
+
+/// Colors of the current theme.
+pub fn tokens() -> Tokens {
+    if let Some((_, t)) = *CURRENT.read().unwrap() {
+        return t;
+    }
+    build("pigeon-dark")
+}
+
+pub fn theme_id() -> String {
+    CURRENT
+        .read()
+        .unwrap()
+        .as_ref()
+        .map(|(i, _)| i.clone())
+        .unwrap_or_else(|| "pigeon-dark".into())
+}
+
+/// Theme from config.toml (shared with the TUI); unknown ids fall back to Pigeon Dark.
+pub fn load_theme() {
+    let id = pigeon_config::Dirs::detect()
+        .ok()
+        .map(|d| d.config_file())
+        .filter(|f| f.exists())
+        .and_then(|f| pigeon_config::read_file(&f).ok())
+        .and_then(|c| c.theme)
+        .filter(|id| THEMES.iter().any(|(t, _)| t == id))
+        .unwrap_or_else(|| "pigeon-dark".into());
+    *CURRENT.write().unwrap() = Some((id.clone(), build(&id)));
+}
+
+/// Switch theme now (saving it is the caller's job).
+pub fn set_theme(id: &str, cx: &mut App) {
+    *CURRENT.write().unwrap() = Some((id.to_string(), build(id)));
+    apply(cx);
 }
 
 /// Fonts shipped with the app (SIL Open Font License; see assets/fonts).
@@ -123,10 +207,18 @@ pub fn load_fonts(cx: &mut App) {
     }
 }
 
-/// Dark theme from the tokens. Light and the TUI themes arrive in G6.
+/// The current theme's tokens applied to gpui-component's theme.
 pub fn apply(cx: &mut App) {
-    Theme::change(ThemeMode::Dark, None, cx);
     let t = tokens();
+    Theme::change(
+        if t.dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        },
+        None,
+        cx,
+    );
     let theme = Theme::global_mut(cx);
     theme.font_family = UI_FONT.into();
     theme.mono_font_family = MONO_FONT.into();
@@ -185,4 +277,48 @@ pub fn apply(cx: &mut App) {
     c.scrollbar_thumb_hover = t.dim;
     c.window_border = t.line2;
     cx.refresh_windows();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn luminance(hex: u32) -> f64 {
+        let ch = |v: u32| {
+            let c = v as f64 / 255.0;
+            if c <= 0.03928 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * ch(hex >> 16 & 0xff) + 0.7152 * ch(hex >> 8 & 0xff) + 0.0722 * ch(hex & 0xff)
+    }
+
+    fn contrast(a: u32, b: u32) -> f64 {
+        let (x, y) = (luminance(a), luminance(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    /// WCAG: body text AAA (7:1), secondary text AA (4.5:1), on every surface it's drawn on.
+    #[test]
+    fn every_theme_is_readable() {
+        for (id, _) in THEMES {
+            let (p, _) = palette(id);
+            for surface in [0, 1, 2, 3] {
+                assert!(
+                    contrast(p[8], p[surface]) >= 7.0,
+                    "{id}: text on surface {surface}"
+                );
+                assert!(
+                    contrast(p[9], p[surface]) >= 4.5,
+                    "{id}: muted text on surface {surface}"
+                );
+                assert!(
+                    contrast(p[10], p[surface]) >= 4.5,
+                    "{id}: dim text on surface {surface}"
+                );
+            }
+        }
+    }
 }

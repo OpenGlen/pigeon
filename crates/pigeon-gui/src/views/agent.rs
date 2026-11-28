@@ -438,11 +438,11 @@ fn numbered(text: &str, start: usize) -> AnyElement {
 
 fn diff_view(unified: &str) -> AnyElement {
     let t = tokens();
-    let add_bg: Hsla = gpui_kit::rgb(0x0f2a1d).into();
-    let add_fg: Hsla = gpui_kit::rgb(0x9ff0c6).into();
-    let del_bg: Hsla = gpui_kit::rgb(0x2e1214).into();
-    let del_fg: Hsla = gpui_kit::rgb(0xffb3b3).into();
-    let hunk: Hsla = gpui_kit::rgb(0xb892e2).into();
+    let add_bg: Hsla = t.add_bg;
+    let add_fg: Hsla = t.add_fg;
+    let del_bg: Hsla = t.del_bg;
+    let del_fg: Hsla = t.del_fg;
+    let hunk: Hsla = t.purple;
     let (mut old, mut new) = (0usize, 0usize);
     let mut rows = Vec::new();
     for l in unified.lines() {
@@ -636,9 +636,11 @@ impl Render for AgentView {
             .border_color(t.line2)
             .bg(t.s2)
             .child(
-                div()
-                    .p(px(6.))
-                    .child(Textarea::new(&self.composer).bordered(false)),
+                div().p(px(6.)).child(
+                    Textarea::new(&self.composer)
+                        .bordered(false)
+                        .aria_label("Message to the agent"),
+                ),
             )
             .child(
                 h_flex()

@@ -44,6 +44,7 @@ pub enum Action {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    Theme(String),
 }
 
 #[derive(Clone)]
@@ -269,9 +270,11 @@ impl Render for PaletteView {
                                     .child(self.title.clone()),
                             )
                             .child(
-                                div()
-                                    .flex_1()
-                                    .child(Input::new(&self.input).appearance(false)),
+                                div().flex_1().child(
+                                    Input::new(&self.input)
+                                        .appearance(false)
+                                        .aria_label(self.title.clone()),
+                                ),
                             ),
                     )
                     .child(

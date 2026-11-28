@@ -192,3 +192,7 @@ Ctrl K command palette · Ctrl M model picker · Ctrl N new agent · Ctrl 1–4 
 ### Attach the TUI to the service
 
 `pigeon --attach` starts a new agent in `pigeond` from the TUI; `pigeon --attach <id>` opens an existing one (see `pigeon agents`). Approvals can be answered in the TUI, the desktop app or with `pigeon approvals answer`. Quitting the TUI leaves the agent running.
+
+### Install packages
+
+`.deb`, AppImage, macOS `.dmg` and Windows `.msi` builds are described in [packaging/README.md](packaging/README.md).

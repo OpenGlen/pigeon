@@ -64,12 +64,12 @@ impl Remote {
                         Ok(info) => {
                             *me.agent_id.lock().unwrap() = Some(info.id.clone());
                             let _ = me.tx.send(AgentEvent::Warning(format!(
-                                "Started agent {id} in pigeond. It keeps running if you quit; reattach with `pigeon --attach {id}`.",
+                                "Started session {id} in pigeond. It keeps running if you quit; reattach with `pigeon --attach {id}`.",
                                 id = info.id
                             )));
                             info.id
                         }
-                        Err(e) => return me.fail("Could not start the agent", e, true),
+                        Err(e) => return me.fail("Could not start the session", e, true),
                     }
                 }
             };
@@ -111,7 +111,7 @@ impl Remote {
             self.call_bg(
                 methods::AGENTS_STOP,
                 json!({"agent_id": id}),
-                "Could not stop the agent",
+                "Could not stop the session",
             );
         }
     }
@@ -143,7 +143,7 @@ fn title_from(prompt: &str) -> String {
     let line = prompt
         .lines()
         .find(|l| !l.trim().is_empty())
-        .unwrap_or("New agent")
+        .unwrap_or("New session")
         .trim();
     let mut t: String = line.chars().take(60).collect();
     if line.chars().count() > 60 {
@@ -220,7 +220,7 @@ pub fn translate(remote: &Remote, env: &EventEnvelope) -> Option<AgentEvent> {
             Some(question_for(remote, q))
         }
         kinds::FILE_CONFLICT => Some(AgentEvent::Warning(format!(
-            "Another agent edited a file this agent is working on: {}",
+            "Another session edited a file this session is working on: {}",
             env.data.get("path").and_then(Value::as_str).unwrap_or("")
         ))),
         _ => None,
@@ -235,7 +235,7 @@ pub async fn bridge(
     while let Some(env) = events.recv().await {
         if env.kind == kinds::AGENT_REMOVED && env.agent_id == remote.id() {
             let _ = remote.tx.send(AgentEvent::Warning(
-                "The agent was archived in another window.".into(),
+                "The session was archived in another window.".into(),
             ));
             continue;
         }

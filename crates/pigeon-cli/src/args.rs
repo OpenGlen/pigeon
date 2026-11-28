@@ -87,8 +87,6 @@ pub enum Cmd {
     Config,
     /// Check keys, provider reachability, web search and paths
     Doctor,
-    /// List saved sessions for this directory
-    Sessions,
     /// Sub-agents the `task` tool can start here
     Subagents,
     /// Language servers (problems after edits, code navigation)
@@ -110,7 +108,7 @@ pub enum Cmd {
         #[arg(long, default_value_t = 7)]
         days: u32,
     },
-    /// Hooks: your commands run on agent events (Claude Code compatible)
+    /// Hooks: your commands run on session events (Claude Code compatible)
     Hooks {
         #[command(subcommand)]
         cmd: Option<HooksCmd>,
@@ -129,22 +127,23 @@ pub enum Cmd {
     Inspect { session: String },
     /// Open a saved session in the TUI, read-only
     Replay { session: String },
-    /// The background agent service (pigeond) used by Pigeon Desktop
+    /// The background session service (pigeond) used by Pigeon Desktop
     Daemon {
         #[command(subcommand)]
         cmd: DaemonCmd,
     },
-    /// Agents running in the background service
-    Agents {
+    /// Sessions: running ones in the background service, and saved ones here
+    #[command(alias = "agents")]
+    Sessions {
         #[command(subcommand)]
-        cmd: Option<AgentsCmd>,
+        cmd: Option<SessionsCmd>,
     },
     /// Approvals and questions waiting in the background service
     Approvals {
         #[command(subcommand)]
         cmd: Option<ApprovalsCmd>,
     },
-    /// Questions agents asked you (ask_user)
+    /// Questions sessions asked you (ask_user)
     Questions {
         #[command(subcommand)]
         cmd: Option<QuestionsCmd>,
@@ -171,7 +170,7 @@ pub enum DaemonCmd {
     Status,
     /// Start it in the background
     Start,
-    /// Stop it (running agents are stopped)
+    /// Stop it (running sessions are stopped)
     Stop,
     /// Run it in this terminal (what `start` launches)
     Run {
@@ -186,12 +185,14 @@ pub enum DaemonCmd {
 }
 
 #[derive(Subcommand, Debug)]
-pub enum AgentsCmd {
-    /// List agents (the default)
+pub enum SessionsCmd {
+    /// Running sessions, then saved ones in this directory (the default)
     List,
-    /// Start an agent on a task
+    /// Only the saved sessions in this directory
+    Saved,
+    /// Start a session on a task in the background service
     New {
-        /// What the agent should do
+        /// What the session should do
         prompt: String,
         /// Project folder (default: current directory)
         #[arg(long)]
@@ -214,17 +215,17 @@ pub enum AgentsCmd {
         #[arg(long = "image")]
         images: Vec<std::path::PathBuf>,
     },
-    /// Stop the agent's current request
+    /// Stop the session's current request
     Stop { id: String },
-    /// Remove a finished agent from the list (its session stays saved)
+    /// Remove a finished session from the running list (it stays saved)
     Archive { id: String },
-    /// Print the agent's conversation
+    /// Print the session's conversation
     History { id: String },
-    /// Follow events (all agents, or one)
+    /// Follow events (all sessions, or one)
     Watch { id: Option<String> },
-    /// Switch an agent's model
+    /// Switch a session's model
     Model { id: String, model: String },
-    /// Change an agent's permission mode
+    /// Change a session's permission mode
     Mode { id: String, mode: String },
 }
 

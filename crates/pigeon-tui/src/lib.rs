@@ -84,8 +84,8 @@ pub async fn run(init: TuiInit) -> Result<()> {
         app.notice(
             app::Level::Info,
             match r.id() {
-                Some(id) => format!("Attached to agent {id} in pigeond. Quitting leaves it running."),
-                None => "Attached to pigeond. Your first message starts a new agent there; it keeps running if you quit.".into(),
+                Some(id) => format!("Attached to session {id} in pigeond. Quitting leaves it running."),
+                None => "Attached to pigeond. Your first message starts a new session there; it keeps running if you quit.".into(),
             },
         );
         remote::start(&r).await?;
@@ -183,7 +183,7 @@ pub async fn run(init: TuiInit) -> Result<()> {
     if let Some(id) = attached {
         match id {
             Some(id) => println!(
-                "Detached. The agent keeps running in pigeond. Reattach with: pigeon --attach {id}"
+                "Detached. The session keeps running in pigeond. Reattach with: pigeon --attach {id}"
             ),
             None => println!("Detached."),
         }

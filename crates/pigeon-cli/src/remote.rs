@@ -10,7 +10,7 @@ use pigeon_protocol::{
 };
 use serde_json::{Value, json};
 
-use crate::args::{AgentsCmd, AnswerArg, ApprovalsCmd, DaemonCmd};
+use crate::args::{AnswerArg, ApprovalsCmd, DaemonCmd, SessionsCmd};
 
 struct Style {
     dim: &'static str,
@@ -71,9 +71,9 @@ pub async fn resolve_agent(c: &Client, prefix: &str) -> Result<String> {
     let hits: Vec<&AgentInfo> = agents.iter().filter(|a| a.id.starts_with(prefix)).collect();
     match hits.as_slice() {
         [one] => Ok(one.id.clone()),
-        [] => bail!("no agent id starts with {prefix} (`pigeon agents` lists them)"),
+        [] => bail!("no running session id starts with {prefix} (`pigeon sessions` lists them)"),
         _ => bail!(
-            "{prefix} matches {} agents; use more characters",
+            "{prefix} matches {} sessions; use more characters",
             hits.len()
         ),
     }
@@ -114,7 +114,7 @@ pub async fn daemon(cmd: &DaemonCmd, dirs: &pigeon_config::Dirs) -> Result<i32> 
                 );
                 println!("socket   {}", s.endpoint);
                 println!(
-                    "agents   {} ({} running, {} waiting)",
+                    "sessions {} ({} running, {} waiting)",
                     s.agents, s.running, s.waiting
                 );
                 println!("clients  {}", s.clients.saturating_sub(1));
@@ -173,7 +173,7 @@ pub async fn daemon(cmd: &DaemonCmd, dirs: &pigeon_config::Dirs) -> Result<i32> 
 fn print_agents(agents: &[AgentInfo]) {
     let st = style();
     if agents.is_empty() {
-        println!("No agents. Start one with: pigeon agents new \"<task>\"");
+        println!("No running sessions. Start one with: pigeon sessions new \"<task>\"");
         return;
     }
     for a in agents {
@@ -439,7 +439,7 @@ fn print_event(e: &EventEnvelope, titles: &std::collections::HashMap<String, Str
         ),
         kinds::AGENT_CREATED => println!("{tag}{}created{}", st.dim, st.reset),
         kinds::FILE_CONFLICT => println!(
-            "{tag}{}two agents edited {}{}",
+            "{tag}{}two sessions edited {}{}",
             st.yellow,
             e.data["path"].as_str().unwrap_or(""),
             st.reset
@@ -467,7 +467,7 @@ async fn ask_in_terminal(info: &ApprovalInfo) -> Option<(Answer, Option<String>)
             "p" => (Answer::AllowProject, None),
             "g" => (Answer::AllowGlobal, None),
             _ => {
-                print!("Note for the agent (optional): ");
+                print!("Note for the session (optional): ");
                 let _ = std::io::stdout().flush();
                 let mut n = String::new();
                 let _ = std::io::stdin().read_line(&mut n);
@@ -629,17 +629,31 @@ async fn watch(c: &Client, agent: Option<String>, until_done: bool) -> Result<i3
     }
 }
 
-pub async fn agents(cmd: &Option<AgentsCmd>) -> Result<i32> {
-    match cmd.as_ref().unwrap_or(&AgentsCmd::List) {
-        AgentsCmd::List => {
-            let c = connect(false)
-                .await
-                .map_err(|_| anyhow!("pigeond is not running (`pigeon daemon start`)"))?;
-            let a: Vec<AgentInfo> = c.call(methods::AGENTS_LIST, json!({})).await?;
-            print_agents(&a);
+pub async fn sessions(
+    cmd: &Option<SessionsCmd>,
+    dirs: &pigeon_config::Dirs,
+    cwd: &std::path::Path,
+) -> Result<i32> {
+    match cmd.as_ref().unwrap_or(&SessionsCmd::List) {
+        SessionsCmd::List => {
+            let st = style();
+            match connect(false).await {
+                Ok(c) => {
+                    let a: Vec<AgentInfo> = c.call(methods::AGENTS_LIST, json!({})).await?;
+                    println!("{}Running{}", st.bold, st.reset);
+                    print_agents(&a);
+                }
+                Err(_) => println!(
+                    "{}The background service isn't running, so no sessions are running (`pigeon daemon start`).{}",
+                    st.dim, st.reset
+                ),
+            }
+            println!("\n{}Saved here{}", st.bold, st.reset);
+            crate::commands::sessions(dirs, cwd)?;
             Ok(0)
         }
-        AgentsCmd::New {
+        SessionsCmd::Saved => crate::commands::sessions(dirs, cwd).map(|_| 0),
+        SessionsCmd::New {
             prompt,
             project,
             model,
@@ -662,7 +676,7 @@ pub async fn agents(cmd: &Option<AgentsCmd>) -> Result<i32> {
                 )
                 .await?;
             println!(
-                "Started agent {} ({}) on {}",
+                "Started session {} ({}) on {}",
                 &info.id[..8],
                 info.model,
                 info.project
@@ -670,10 +684,10 @@ pub async fn agents(cmd: &Option<AgentsCmd>) -> Result<i32> {
             if *follow {
                 return watch(&c, Some(info.id), true).await;
             }
-            println!("Follow it with: pigeon agents watch {}", &info.id[..8]);
+            println!("Follow it with: pigeon sessions watch {}", &info.id[..8]);
             Ok(0)
         }
-        AgentsCmd::Send { id, text, images } => {
+        SessionsCmd::Send { id, text, images } => {
             let c = connect(false).await?;
             let id = resolve_agent(&c, id).await?;
             let _: Value = c
@@ -700,7 +714,7 @@ pub async fn agents(cmd: &Option<AgentsCmd>) -> Result<i32> {
             println!("Sent.");
             Ok(0)
         }
-        AgentsCmd::Stop { id } => {
+        SessionsCmd::Stop { id } => {
             let c = connect(false).await?;
             let id = resolve_agent(&c, id).await?;
             let _: Value = c
@@ -709,7 +723,7 @@ pub async fn agents(cmd: &Option<AgentsCmd>) -> Result<i32> {
             println!("Stopping.");
             Ok(0)
         }
-        AgentsCmd::Archive { id } => {
+        SessionsCmd::Archive { id } => {
             let c = connect(false).await?;
             let id = resolve_agent(&c, id).await?;
             let _: Value = c
@@ -718,7 +732,7 @@ pub async fn agents(cmd: &Option<AgentsCmd>) -> Result<i32> {
             println!("Archived. Its session stays saved (`pigeon sessions`).");
             Ok(0)
         }
-        AgentsCmd::History { id } => {
+        SessionsCmd::History { id } => {
             let c = connect(false).await?;
             let id = resolve_agent(&c, id).await?;
             let h: History = c
@@ -751,7 +765,7 @@ pub async fn agents(cmd: &Option<AgentsCmd>) -> Result<i32> {
             }
             Ok(0)
         }
-        AgentsCmd::Watch { id } => {
+        SessionsCmd::Watch { id } => {
             let c = connect(false).await?;
             let id = match id {
                 Some(p) => Some(resolve_agent(&c, p).await?),
@@ -760,7 +774,7 @@ pub async fn agents(cmd: &Option<AgentsCmd>) -> Result<i32> {
             let until = id.is_some();
             watch(&c, id, until).await
         }
-        AgentsCmd::Model { id, model } => {
+        SessionsCmd::Model { id, model } => {
             let c = connect(false).await?;
             let id = resolve_agent(&c, id).await?;
             let i: AgentInfo = c
@@ -772,7 +786,7 @@ pub async fn agents(cmd: &Option<AgentsCmd>) -> Result<i32> {
             println!("Model: {}", i.model);
             Ok(0)
         }
-        AgentsCmd::Mode { id, mode } => {
+        SessionsCmd::Mode { id, mode } => {
             let c = connect(false).await?;
             let id = resolve_agent(&c, id).await?;
             let i: AgentInfo = c

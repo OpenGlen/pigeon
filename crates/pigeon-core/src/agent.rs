@@ -253,7 +253,7 @@ impl Agent {
         if let Some(limit) = b.per_agent {
             if mine >= limit {
                 return Some(format!(
-                    "Token budget reached: this agent used {} of its {} tokens. Raise it with /budget <tokens> (or [budget] per_agent in config).",
+                    "Token budget reached: this session used {} of its {} tokens. Raise it with /budget <tokens> (or [budget] per_session in config).",
                     human(mine),
                     human(limit)
                 ));

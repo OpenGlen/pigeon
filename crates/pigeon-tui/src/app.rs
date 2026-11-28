@@ -220,7 +220,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/cost", "tokens used in this session"),
     (
         "/budget",
-        "token budgets; /budget <tokens> sets this agent's for the session",
+        "token budgets; /budget <tokens> sets this session's limit",
     ),
     ("/copy", "copy the last reply"),
     ("/events", "open the Events tab"),
@@ -1432,9 +1432,9 @@ impl App {
                     before: self.theme_id.clone(),
                 });
             }
-            "/resume" | "/clear" if self.remote.is_some() => {
-                self.toast("Not available while attached. Use `pigeon agents new` or the desktop app's Sessions.")
-            }
+            "/resume" | "/clear" if self.remote.is_some() => self.toast(
+                "Not available while attached. Use `pigeon sessions new` or the desktop app.",
+            ),
             "/resume" => {
                 let list = session::list_sessions(&self.dirs.sessions_for(&self.cwd));
                 if list.is_empty() {
@@ -1450,7 +1450,12 @@ impl App {
                 let mut text = String::new();
                 for st in [&project, &global] {
                     let all = st.list();
-                    text.push_str(&format!("{} memory ({} saved, {}):\n", st.scope, all.len(), st.dir.display()));
+                    text.push_str(&format!(
+                        "{} memory ({} saved, {}):\n",
+                        st.scope,
+                        all.len(),
+                        st.dir.display()
+                    ));
                     for m in all {
                         text.push_str(&format!("  {} — {}\n", m.name, m.description));
                     }
@@ -1566,7 +1571,7 @@ impl App {
         self.notice(
             Level::Info,
             format!(
-                "This agent: {} of {}. Today, all agents: {} of {}. Set limits with [budget] per_agent / daily in config; /budget <tokens> changes this agent's for the session.",
+                "This session: {} of {}. Today, all sessions: {} of {}. Set limits with [budget] per_session / daily in config; /budget <tokens> changes this session's.",
                 human_tokens(used),
                 lim(b.per_agent),
                 human_tokens(today),
@@ -2577,8 +2582,7 @@ impl App {
                     }
                     self.toast("Debug session ended.");
                 }
-                _ => self
-                    .toast("Debug sessions of attached agents are stopped from the desktop app."),
+                _ => self.toast("Debuggers of attached sessions are stopped from the desktop app."),
             }
             return;
         }
@@ -2599,7 +2603,7 @@ impl App {
                 Some(t) if t.stop(id) => self.toast(format!("Stopped {id}.")),
                 Some(_) => self.toast(format!("No process {id}.")),
                 None => self.toast(
-                    "Background commands of attached agents are stopped from the desktop app.",
+                    "Background commands of attached sessions are stopped from the desktop app.",
                 ),
             }
             return;
@@ -2614,7 +2618,7 @@ impl App {
     fn mcp_command(&mut self, arg: &str) {
         let Some(hub) = self.mcp.clone() else {
             self.toast(if self.remote.is_some() {
-                "MCP servers of attached agents are shown in the desktop app and `pigeon agents`."
+                "MCP servers of attached sessions are shown in the desktop app and `pigeon sessions`."
             } else {
                 "No MCP servers. Add one with `pigeon mcp add` or `pigeon mcp add-preset playwright`."
             });

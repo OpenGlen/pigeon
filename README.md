@@ -136,7 +136,7 @@ Servers come from `[mcp.servers.<name>]` in Pigeon's config (global or `.pigeon/
 - Resources: `@server:uri` in a message attaches one; agents can also list and read them. Server prompts are `/mcp__server__prompt args` commands. Servers' own instructions go into the system prompt.
 - In the TUI, `/mcp` shows server status (`/mcp retry NAME`, `/mcp login NAME`). The desktop app has an MCP screen for all of this.
 
-**Questions**: when an agent asks you something (`ask_user`), answer in the TUI, the desktop app, `pigeon agents new --watch`, or with `pigeon questions answer <id> <number|label|text>`. In headless runs (`pigeon -p`) the agent is told no one is there and decides itself.
+**Questions**: when an agent asks you something (`ask_user`), answer in the TUI, the desktop app, `pigeon sessions new --watch`, or with `pigeon questions answer <id> <number|label|text>`. In headless runs (`pigeon -p`) the agent is told no one is there and decides itself.
 
 ## Background commands, code intelligence and debugging
 
@@ -161,7 +161,7 @@ extensions = { ".zig" = "zig" }
 Models that can see images get them wherever they come from:
 - **TUI:** paste one with Ctrl+V, drop or paste an image file's path, or mention it with `@shot.png`. Attached images are listed in the prompt box title; Backspace in an empty prompt removes the last one.
 - **Desktop app:** paste, drag and drop, or use the + button (it also attaches other files).
-- **CLI:** `pigeon agents send <id> "what's wrong here?" --image shot.png`.
+- **CLI:** `pigeon sessions send <id> "what's wrong here?" --image shot.png`.
 - **Agents themselves:** `read_file` shows image files as images, and screenshots from MCP tools (Playwright, Chrome DevTools) reach the model too.
 
 Images are scaled down to sizes models accept and kept in `~/.local/share/pigeon/images`. Only the newest five stay in each request (`[images] keep_recent`).
@@ -223,7 +223,7 @@ Events: PreToolUse, PostToolUse, UserPromptSubmit, Stop, SubagentStop, PreCompac
 
 ```toml
 [budget]
-per_agent = "2M"     # one agent (one session)
+per_session = "2M"   # one session
 daily = "20M"        # all agents together, per day
 ```
 
@@ -261,7 +261,8 @@ Custom themes go in `~/.config/pigeon/themes/<name>.toml` with any of `bg`, `pan
 Every conversation is saved as JSONL under Pigeon's data directory.
 
 ```sh
-pigeon sessions                 # list sessions for this directory
+pigeon sessions                 # running sessions, then saved ones in this directory
+pigeon sessions saved           # only the saved ones
 pigeon inspect <id>             # turn-by-turn timeline
 pigeon replay <id>              # open it read-only in the TUI
 pigeon --debug-http             # save raw requests and responses next to the session (no keys)
@@ -274,21 +275,24 @@ In the TUI, `F12` opens the Events tab and `/context` shows what the next reques
 
 `PIGEON_HOME=<dir>` keeps all config, sessions and logs under one directory.
 
-## Background agents (`pigeond`)
+## Background sessions (`pigeond`)
 
-`pigeond` runs agents in the background, several at once, so they keep working after you close a window. Pigeon Desktop uses it; you can drive it from the command line too:
+`pigeond` runs sessions in the background, several at once, so they keep working after you close a window. Pigeon Desktop uses it; you can drive it from the command line too:
 
 ```sh
 cargo install --path crates/pigeon-daemon     # installs pigeond next to pigeon
-pigeon agents new "add tests for the parser" --watch   # starts pigeond if needed
-pigeon agents                                 # list agents and what they're doing
+pigeon sessions new "add tests for the parser" --watch   # starts pigeond if needed
+pigeon sessions                                 # what's running, then saved sessions here
 pigeon approvals                              # requests no rule covers
 pigeon approvals answer <id> once|project|global|deny [--note "use pnpm instead"]
-pigeon agents send <id> "also update the README"
+pigeon sessions send <id> "also update the README"
+pigeon sessions stop|archive|history|watch|model|mode <id> …
 pigeon daemon status | stop | logs
 ```
 
-- Agents in the same folder can't overwrite each other's edits: an edit is refused if the file changed since that agent read it, and writes to one file wait their turn.
+`pigeon agents …` still works as another name for `pigeon sessions …`.
+
+- Sessions in the same folder can't overwrite each other's edits: an edit is refused if the file changed since that session read it, and writes to one file wait their turn.
 - "project" and "global" answers save an allow rule in `.pigeon/config.toml` or your global `config.toml`.
 - It listens on a local socket only (`$XDG_RUNTIME_DIR/pigeon/pigeond.sock`, or a named pipe on Windows), and exits after 10 idle minutes (`[daemon] idle_minutes`, 0 = never).
 - Spend, tool calls and approval decisions are recorded in `ledger.sqlite` in Pigeon's data folder.
@@ -329,7 +333,7 @@ Ctrl K command palette · Ctrl M model picker · Ctrl N new session · Ctrl O op
 
 ### Attach the TUI to the service
 
-`pigeon --attach` starts a new agent in `pigeond` from the TUI; `pigeon --attach <id>` opens an existing one (see `pigeon agents`). Approvals can be answered in the TUI, the desktop app or with `pigeon approvals answer`. Quitting the TUI leaves the agent running.
+`pigeon --attach` starts a new session in `pigeond` from the TUI; `pigeon --attach <id>` opens a running one (see `pigeon sessions`). Approvals can be answered in the TUI, the desktop app or with `pigeon approvals answer`. Quitting the TUI leaves the session running.
 
 ### Install packages
 

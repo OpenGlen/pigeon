@@ -168,7 +168,7 @@ async fn new_agent_and_approval_from_the_tui() {
 #[tokio::test(flavor = "multi_thread")]
 async fn attach_to_a_waiting_agent_and_see_it_answered_elsewhere() {
     let env = start().await;
-    // Started somewhere else (the desktop app or `pigeon agents new`).
+    // Started somewhere else (the desktop app or `pigeon sessions new`).
     let other = Client::connect(&env.endpoint).await.unwrap();
     let info: AgentInfo = other
         .call(

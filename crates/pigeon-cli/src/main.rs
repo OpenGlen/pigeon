@@ -38,7 +38,6 @@ async fn real_main(args: Args) -> Result<i32> {
         Some(Cmd::Logout { provider }) => return commands::logout(provider).map(|_| 0),
         Some(Cmd::Config) => return commands::config(&dirs, &cwd).map(|_| 0),
         Some(Cmd::Doctor) => return commands::doctor(&dirs, &cwd).await.map(|_| 0),
-        Some(Cmd::Sessions) => return commands::sessions(&dirs, &cwd).map(|_| 0),
         Some(Cmd::Skills { cmd }) => return commands::skills(&dirs, &cwd, cmd).map(|_| 0),
         Some(Cmd::Memory { cmd }) => return commands::memory(&dirs, &cwd, cmd).map(|_| 0),
         Some(Cmd::Hooks { cmd }) => return commands::hooks(&dirs, &cwd, cmd).await,
@@ -50,7 +49,7 @@ async fn real_main(args: Args) -> Result<i32> {
             return commands::inspect(&dirs, &cwd, session).map(|_| 0);
         }
         Some(Cmd::Daemon { cmd }) => return remote::daemon(cmd, &dirs).await,
-        Some(Cmd::Agents { cmd }) => return remote::agents(cmd).await,
+        Some(Cmd::Sessions { cmd }) => return remote::sessions(cmd, &dirs, &cwd).await,
         Some(Cmd::Approvals { cmd }) => return remote::approvals(cmd).await,
         Some(Cmd::Questions { cmd }) => return remote::questions(cmd).await,
         Some(Cmd::Replay { session }) => {
@@ -94,7 +93,7 @@ async fn attach(
         let info = agents
             .into_iter()
             .find(|a| a.id == full)
-            .ok_or_else(|| anyhow::anyhow!("agent {full} went away"))?;
+            .ok_or_else(|| anyhow::anyhow!("session {full} went away"))?;
         let h: History = client
             .call(methods::AGENTS_HISTORY, json!({"agent_id": full}))
             .await?;

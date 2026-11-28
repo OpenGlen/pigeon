@@ -56,10 +56,11 @@ pub struct Config {
     pub budget: BudgetConfig,
 }
 
-/// Token budgets, e.g. `per_agent = "2M"`, `daily = "20M"` (or numbers).
+/// Token budgets, e.g. `per_session = "2M"` (`per_agent` also works), `daily = "20M"` (or numbers).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BudgetConfig {
+    #[serde(alias = "per_session")]
     pub per_agent: Option<toml::Value>,
     pub daily: Option<toml::Value>,
 }

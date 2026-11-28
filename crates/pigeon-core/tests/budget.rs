@@ -112,7 +112,7 @@ async fn per_agent_budget_stops_with_a_warning_first() {
         "{w:?}"
     );
     assert!(
-        e[0].contains("Token budget reached: this agent used 1k of its 1k tokens"),
+        e[0].contains("Token budget reached: this session used 1k of its 1k tokens"),
         "{e:?}"
     );
     // Raised for the session, it continues.

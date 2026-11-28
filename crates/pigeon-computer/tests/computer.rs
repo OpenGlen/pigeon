@@ -191,7 +191,10 @@ async fn run_mode(mode: Mode, answer: PermissionReply) -> (Vec<String>, Vec<bool
     (a, e)
 }
 
-async fn run_mode_full(mode: Mode, answer: PermissionReply) -> (Vec<String>, Vec<bool>, Vec<String>) {
+async fn run_mode_full(
+    mode: Mode,
+    answer: PermissionReply,
+) -> (Vec<String>, Vec<bool>, Vec<String>) {
     let (_fake, tool, ctx, _t) = setup(800, 600);
     let provider = Arc::new(MockProvider::new(vec![
         MockProvider::tool_call("a", "computer", json!({"action": "screenshot"})),

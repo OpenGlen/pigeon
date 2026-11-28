@@ -170,7 +170,12 @@ pub struct DiagItem {
 pub trait CodeIntel: Send + Sync {
     /// After `path` was written with `text`: a note for the model about new
     /// problems (`None` when there is nothing to say) and the current problems.
-    async fn after_write(&self, path: &Path, text: &str) -> Option<(String, Vec<DiagItem>)>;
+    async fn after_write(
+        &self,
+        ctx: &ToolCtx,
+        path: &Path,
+        text: &str,
+    ) -> Option<(String, Vec<DiagItem>)>;
 }
 
 impl ToolCtx {

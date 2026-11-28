@@ -79,7 +79,7 @@ pub async fn diagnostics_note(
     let Some(ci) = &ctx.code_intel else {
         return String::new();
     };
-    match ci.after_write(path, text).await {
+    match ci.after_write(ctx, path, text).await {
         Some((note, items)) => {
             if let Some(s) = &ctx.services {
                 s.emit(pigeon_core::AgentEvent::Diagnostics(items));

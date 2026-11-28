@@ -4,6 +4,7 @@
 pub mod client;
 pub mod framing;
 pub mod hub;
+pub mod install;
 pub mod tool;
 
 pub use hub::{LspHub, ServerSpec, ServerState, ServerStatus};

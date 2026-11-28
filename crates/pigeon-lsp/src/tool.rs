@@ -193,7 +193,7 @@ impl Tool for LspTool {
         if !path.is_file() {
             return ToolOutput::error(format!("{} isn't a file", path.display()));
         }
-        let client = match self.hub.client_for(&path).await {
+        let client = match self.hub.client_with_install(&path, ctx).await {
             Ok(c) => c,
             Err(e) => {
                 return ToolOutput::error(format!(

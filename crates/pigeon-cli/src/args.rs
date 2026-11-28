@@ -91,6 +91,11 @@ pub enum Cmd {
     Sessions,
     /// Sub-agents the `task` tool can start here
     Subagents,
+    /// Language servers (problems after edits, code navigation)
+    Lsp {
+        #[command(subcommand)]
+        cmd: Option<LspCmd>,
+    },
     /// MCP servers (tools from other programs and services)
     Mcp {
         #[command(subcommand)]
@@ -297,4 +302,12 @@ pub enum McpCmd {
         #[arg(short = 'n', long, default_value_t = 40)]
         lines: usize,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum LspCmd {
+    /// Which language servers are known and installed (the default)
+    Status,
+    /// Install one (shows the command and asks first; never uses sudo)
+    Install { name: String },
 }

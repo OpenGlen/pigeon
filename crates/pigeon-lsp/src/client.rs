@@ -55,9 +55,29 @@ impl LspClient {
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         let mut child = cmd.spawn()?;
+        // Keep the start of stderr: it explains failures (e.g. rustup's
+        // "Unknown binary" when the component isn't installed).
+        let stderr_text = Arc::new(Mutex::new(String::new()));
+        if let Some(err) = child.stderr.take() {
+            let buf = stderr_text.clone();
+            tokio::spawn(async move {
+                use tokio::io::AsyncReadExt;
+                let mut err = err;
+                let mut chunk = vec![0u8; 4096];
+                while let Ok(n) = err.read(&mut chunk).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut b = buf.lock().unwrap();
+                    if b.len() < 8192 {
+                        b.push_str(&String::from_utf8_lossy(&chunk[..n]));
+                    }
+                }
+            });
+        }
         let stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
         let (out, mut out_rx) = mpsc::unbounded_channel::<Value>();
@@ -184,7 +204,22 @@ impl LspClient {
         .await;
         match init {
             Ok(Ok(_)) => {}
-            Ok(Err(e)) => anyhow::bail!("{} didn't start: {e:#}", spec.name),
+            Ok(Err(e)) => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let err = stderr_text.lock().unwrap().trim().to_string();
+                if crate::hub::looks_missing(&err) {
+                    return Err(std::io::Error::new(std::io::ErrorKind::NotFound, err).into());
+                }
+                anyhow::bail!(
+                    "{} didn't start: {e:#}{}",
+                    spec.name,
+                    if err.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", err.lines().next().unwrap_or(""))
+                    }
+                )
+            }
             Err(_) => anyhow::bail!(
                 "{} didn't answer within {} s",
                 spec.name,

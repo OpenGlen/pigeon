@@ -219,3 +219,85 @@ async fn missing_server_says_how_to_install() {
             .contains("no language server is set up for this file type")
     );
 }
+
+async fn install_flow(answer: &'static str) -> (Vec<String>, usize, bool) {
+    let t = tempfile::tempdir().unwrap();
+    std::fs::write(t.path().join("m.fk"), "fn main\n").unwrap();
+    let target = t.path().join("bin/fake-ls");
+    let mut s = spec(target.to_str().unwrap());
+    s.install = Some(format!(
+        "mkdir -p {} && cp {BIN} {}",
+        target.parent().unwrap().display(),
+        target.display()
+    ));
+    let hub = Arc::new(LspHub::new(
+        vec![s],
+        t.path().to_path_buf(),
+        Duration::from_secs(2),
+    ));
+    let provider = Arc::new(MockProvider::new(vec![
+        MockProvider::tool_call(
+            "a",
+            "lsp",
+            json!({"operation": "hover", "file": "m.fk", "line": 1, "character": 4}),
+        ),
+        MockProvider::tool_call(
+            "b",
+            "lsp",
+            json!({"operation": "hover", "file": "m.fk", "line": 1, "character": 4}),
+        ),
+        MockProvider::text("done"),
+    ]));
+    let mut tools = ToolRegistry::new();
+    let mut ctx = ToolCtx::new(
+        t.path().to_path_buf(),
+        Arc::new(pigeon_tools::HostExecutor::new()),
+    );
+    pigeon_lsp::attach(&mut tools, &mut ctx, hub.clone());
+    let perms = Arc::new(Mutex::new(PermissionState::new(Mode::Default, &[], &[])));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut agent = Agent::new(provider, tools, perms, ctx, AgentConfig::default(), tx);
+    let ui = tokio::spawn(async move {
+        let mut asked = 0;
+        while let Some(e) = rx.recv().await {
+            match e {
+                AgentEvent::Question(q) => {
+                    asked += 1;
+                    assert!(
+                        q.question
+                            .question
+                            .contains("Install it now with `mkdir -p")
+                    );
+                    q.reply(pigeon_core::QuestionReply::Chosen {
+                        labels: vec![answer.into()],
+                    });
+                }
+                AgentEvent::TurnFinished { .. } => break,
+                _ => {}
+            }
+        }
+        asked
+    });
+    agent.run("go".into(), CancellationToken::new()).await;
+    let asked = ui.await.unwrap();
+    hub.shutdown().await;
+    let out = results(&agent);
+    (out, asked, target.exists())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_server_installed_after_approval() {
+    let (r, asked, installed) = install_flow("Install").await;
+    assert_eq!(asked, 1);
+    assert!(installed);
+    assert_eq!(r[0], "**main**: a test symbol");
+    assert_eq!(r[1], "**main**: a test symbol");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn declined_install_is_not_asked_again() {
+    let (r, asked, installed) = install_flow("Not now").await;
+    assert_eq!(asked, 1, "asked once per session");
+    assert!(!installed);
+    assert!(r[0].contains("isn't installed") && r[1].contains("isn't installed"));
+}

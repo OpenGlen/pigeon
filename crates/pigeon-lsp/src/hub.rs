@@ -32,6 +32,47 @@ pub struct ServerSpec {
     pub install_note: Option<String>,
 }
 
+/// Messages tools print when the command is a placeholder for something not installed.
+pub fn looks_missing(stderr: &str) -> bool {
+    let s = stderr.to_lowercase();
+    s.contains("unknown binary")
+        || s.contains("is not installed")
+        || s.contains("isn't installed")
+        || s.contains("not found in toolchain")
+}
+
+/// Installed and actually runnable (rustup puts placeholders on PATH).
+pub fn installed(spec: &ServerSpec) -> bool {
+    let p = std::path::Path::new(&spec.command);
+    let found = if p.is_absolute() {
+        p.is_file()
+    } else {
+        std::env::var_os("PATH").is_some_and(|path| {
+            let exts: &[&str] = if cfg!(windows) {
+                &[".exe", ".cmd", ".bat", ""]
+            } else {
+                &[""]
+            };
+            std::env::split_paths(&path).any(|d| {
+                exts.iter()
+                    .any(|e| d.join(format!("{}{e}", spec.command)).is_file())
+            })
+        })
+    };
+    if !found {
+        return false;
+    }
+    // A rustup proxy without its component answers `--version` with "Unknown binary".
+    match std::process::Command::new(&spec.command)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .output()
+    {
+        Ok(o) => !looks_missing(&String::from_utf8_lossy(&o.stderr)),
+        Err(_) => false,
+    }
+}
+
 fn exts(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
         .iter()
@@ -207,6 +248,8 @@ pub struct LspHub {
     /// Problems seen so far, to report only new ones after an edit.
     seen: Mutex<HashMap<String, Vec<DiagItem>>>,
     states: Mutex<HashMap<String, ServerState>>,
+    /// Servers we already offered to install.
+    offered: Mutex<std::collections::HashSet<String>>,
 }
 
 /// A server isn't available for a file.
@@ -262,6 +305,7 @@ impl LspHub {
             slots: Mutex::new(HashMap::new()),
             seen: Mutex::new(HashMap::new()),
             states: Mutex::new(HashMap::new()),
+            offered: Mutex::new(Default::default()),
         }
     }
 
@@ -373,6 +417,70 @@ impl LspHub {
         result
     }
 
+    /// Like `client_for`, but when the server isn't installed and has an install
+    /// command, ask the user (once) whether to install it now, and do so.
+    pub async fn client_with_install(
+        &self,
+        path: &Path,
+        ctx: &pigeon_core::ToolCtx,
+    ) -> Result<Arc<LspClient>, Unavailable> {
+        match self.client_for(path).await {
+            Err(Unavailable::Missing {
+                name,
+                install: Some(cmd),
+                note,
+            }) => {
+                if self.offer_install(&name, &cmd, ctx).await {
+                    self.reset(&name).await;
+                    self.client_for(path).await
+                } else {
+                    Err(Unavailable::Missing {
+                        name,
+                        install: Some(cmd),
+                        note,
+                    })
+                }
+            }
+            other => other,
+        }
+    }
+
+    /// Ask once per server; run the install command only when the user says so.
+    async fn offer_install(&self, name: &str, cmd: &str, ctx: &pigeon_core::ToolCtx) -> bool {
+        let Some(services) = &ctx.services else {
+            return false;
+        };
+        if !services.interactive || !self.offered.lock().unwrap().insert(name.to_string()) {
+            return false;
+        }
+        let q = pigeon_core::Question {
+            id: format!("{}-install-{name}", services.call_id),
+            question: format!(
+                "The language server {name} isn't installed. Install it now with `{cmd}`?"
+            ),
+            options: vec![
+                pigeon_core::QuestionOption {
+                    label: "Install".into(),
+                    description: format!("Runs `{cmd}` (no sudo)"),
+                },
+                pigeon_core::QuestionOption {
+                    label: "Not now".into(),
+                    description: "Work without it; you won't be asked again this session".into(),
+                },
+            ],
+            multi_select: false,
+        };
+        let Some(pigeon_core::QuestionReply::Chosen { labels }) =
+            services.ask(q, &ctx.cancel).await
+        else {
+            return false;
+        };
+        if labels.first().map(String::as_str) != Some("Install") {
+            return false;
+        }
+        crate::install::run(cmd, ctx).await.is_ok()
+    }
+
     /// Forget that a server was missing (after installing it).
     pub async fn reset(&self, name: &str) {
         let slot = self.slots.lock().unwrap().get(name).cloned();
@@ -433,12 +541,17 @@ impl LspHub {
 
 #[async_trait]
 impl CodeIntel for LspHub {
-    async fn after_write(&self, path: &Path, text: &str) -> Option<(String, Vec<DiagItem>)> {
+    async fn after_write(
+        &self,
+        ctx: &pigeon_core::ToolCtx,
+        path: &Path,
+        text: &str,
+    ) -> Option<(String, Vec<DiagItem>)> {
         let spec = self.spec_for(path)?;
         if !spec.diagnostics {
             return None;
         }
-        let client = self.client_for(path).await.ok()?;
+        let client = self.client_with_install(path, ctx).await.ok()?;
         let before = client
             .generations()
             .get(&crate::client::uri(path))

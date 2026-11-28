@@ -324,3 +324,77 @@ pub fn subagents(dirs: &Dirs, cwd: &Path) -> Result<()> {
     );
     Ok(())
 }
+
+pub fn lsp(cmd: &Option<crate::args::LspCmd>, dirs: &Dirs, cwd: &Path) -> Result<()> {
+    use crate::args::LspCmd;
+    let cfg = pigeon_config::load(dirs, cwd)?.config;
+    let specs = pigeon_lsp::hub::specs(&cfg.lsp);
+    match cmd.as_ref().unwrap_or(&LspCmd::Status) {
+        LspCmd::Status => {
+            if cfg.lsp.enabled == Some(false) {
+                println!("Language servers are turned off ([lsp] enabled = false).");
+            }
+            for s in &specs {
+                let exts: Vec<&str> = s.extensions.keys().map(String::as_str).collect();
+                let installed = pigeon_lsp::hub::installed(s);
+                println!(
+                    "{:<14} {:<10} {}",
+                    s.name,
+                    if installed { "installed" } else { "missing" },
+                    exts.join(" ")
+                );
+                if !installed {
+                    match (&s.install, &s.install_note) {
+                        (Some(c), _) => {
+                            println!("{:<14} install: pigeon lsp install {}   ({c})", "", s.name)
+                        }
+                        (None, Some(n)) => println!("{:<14} {n}", ""),
+                        _ => {}
+                    }
+                }
+            }
+            println!(
+                "\nAdd or change servers under [lsp.servers.NAME] in config.toml (command, args, extensions)."
+            );
+        }
+        LspCmd::Install { name } => {
+            let s = specs.iter().find(|s| &s.name == name).ok_or_else(|| {
+                anyhow::anyhow!("no language server named {name} (`pigeon lsp status`)")
+            })?;
+            if pigeon_lsp::hub::installed(s) {
+                println!("{name} is already installed.");
+                return Ok(());
+            }
+            let Some(c) = &s.install else {
+                anyhow::bail!(
+                    "{}",
+                    s.install_note
+                        .clone()
+                        .unwrap_or_else(|| format!("Pigeon doesn't know how to install {name}"))
+                );
+            };
+            if !pigeon_lsp::install::allowed(c) {
+                anyhow::bail!("refusing to run an install command that needs administrator rights");
+            }
+            print!("Install {name} with `{c}`? [y/N] ");
+            use std::io::Write;
+            let _ = std::io::stdout().flush();
+            let mut a = String::new();
+            std::io::stdin().read_line(&mut a)?;
+            if !a.trim().eq_ignore_ascii_case("y") {
+                println!("Not installed.");
+                return Ok(());
+            }
+            let status = if cfg!(windows) {
+                std::process::Command::new("cmd").args(["/C", c]).status()?
+            } else {
+                std::process::Command::new("sh").args(["-c", c]).status()?
+            };
+            if !status.success() {
+                anyhow::bail!("`{c}` failed");
+            }
+            println!("Installed {name}.");
+        }
+    }
+    Ok(())
+}

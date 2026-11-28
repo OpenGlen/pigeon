@@ -135,6 +135,8 @@ pub struct ToolCtx {
     pub output: Option<mpsc::UnboundedSender<String>>,
     /// Free-form settings for tools (e.g. `searxng_url`).
     pub settings: Arc<BTreeMap<String, String>>,
+    /// Set by the agent loop for each call (events, session records, the user).
+    pub services: Option<crate::services::AgentServices>,
 }
 
 impl ToolCtx {
@@ -149,6 +151,7 @@ impl ToolCtx {
             cancel: CancellationToken::new(),
             output: None,
             settings: Arc::new(BTreeMap::new()),
+            services: None,
         }
     }
 

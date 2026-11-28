@@ -70,6 +70,8 @@ pub struct Agent {
     session: Option<SessionWriter>,
     /// Who answers permission questions; `None` means emit events (TUI).
     pub permission_handler: Option<Arc<dyn PermissionHandler>>,
+    /// Session records tools asked for (e.g. the todo list), written after the batch.
+    extra_records: Mutex<Vec<Record>>,
 }
 
 struct ToolCallReq {
@@ -99,6 +101,7 @@ impl Agent {
             events,
             session: None,
             permission_handler: None,
+            extra_records: Mutex::new(Vec::new()),
         }
     }
 
@@ -634,6 +637,10 @@ impl Agent {
             }
             out.push(block);
         }
+        let extra = std::mem::take(&mut *self.extra_records.lock().unwrap());
+        for r in extra {
+            self.record(r);
+        }
         out
     }
 
@@ -677,9 +684,19 @@ impl Agent {
         let mut ctx = self.ctx.clone();
         ctx.output = Some(otx);
         ctx.cancel = cancel.child_token();
+        let services = crate::services::AgentServices::new(
+            self.events.clone(),
+            self.config.interactive,
+            call.id.clone(),
+        );
+        ctx.services = Some(services.clone());
         let span = info_span!("tool", name = %call.name, id = %call.id);
         let out = tool.call(call.input.clone(), &ctx).instrument(span).await;
         drop(ctx);
+        self.extra_records
+            .lock()
+            .unwrap()
+            .extend(services.take_records());
         let _ = fwd.await;
         let ms = started.elapsed().as_millis();
         info!(tool = %call.name, ms = ms as u64, is_error = out.is_error, chars = out.content.len(), "tool finished");

@@ -35,6 +35,27 @@ fn pane<'a>(app: &App, title: &str, focused: bool) -> Block<'a> {
         ))
 }
 
+/// "▸ 2/5 · fix the parser" above the prompt.
+fn plan_line(f: &mut Frame, app: &App, area: Rect) {
+    let t = &app.theme;
+    let (done, total, cur) = pigeon_core::todo_progress(&app.todos);
+    let mut spans = vec![
+        Span::styled(" ▸ ", Style::default().fg(t.accent)),
+        Span::styled(
+            format!("{done}/{total}"),
+            Style::default().fg(t.fg).add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if let Some(c) = cur {
+        spans.push(Span::styled(
+            format!(" · {}", clip(&c, area.width.saturating_sub(12) as usize)),
+            Style::default().fg(t.fg),
+        ));
+    }
+    spans.push(Span::styled("  (Plan tab)", Style::default().fg(t.dim)));
+    f.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
 pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
     let t = app.theme.clone();
@@ -69,11 +90,25 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         (body, None)
     };
     let editor_h = (app.editor.line_count().clamp(1, 12) as u16) + 2;
-    let lc = Layout::vertical([Constraint::Min(3), Constraint::Length(editor_h)]).split(left);
+    // One line of task progress while the list has open items.
+    let plan_h = u16::from(
+        app.todos
+            .iter()
+            .any(|t| t.status != pigeon_core::TodoStatus::Done),
+    );
+    let lc = Layout::vertical([
+        Constraint::Min(3),
+        Constraint::Length(plan_h),
+        Constraint::Length(editor_h),
+    ])
+    .split(left);
     chat(f, app, lc[0]);
-    editor(f, app, lc[1]);
+    if plan_h > 0 {
+        plan_line(f, app, lc[1]);
+    }
+    editor(f, app, lc[2]);
     app.chat_rect = lc[0];
-    app.editor_rect = lc[1];
+    app.editor_rect = lc[2];
     app.viewer_rect = Rect::default();
     app.viewer_text_rect = Rect::default();
     if let Some(r) = right {
@@ -852,6 +887,53 @@ fn viewer(f: &mut Frame, app: &mut App, r: Rect) {
                     false,
                 ),
             },
+            Tab::Plan => {
+                let lines: Vec<Line> = if app.todos.is_empty() {
+                    vec![Line::from(Span::styled(
+                        "For longer tasks the agent writes its plan here and checks items off as it goes.",
+                        Style::default().fg(t.dim),
+                    ))]
+                } else {
+                    app.todos
+                        .iter()
+                        .map(|td| {
+                            use pigeon_core::TodoStatus;
+                            let (mark, style) = match td.status {
+                                TodoStatus::Done => (
+                                    "✓ ",
+                                    Style::default()
+                                        .fg(t.dim)
+                                        .add_modifier(Modifier::CROSSED_OUT),
+                                ),
+                                TodoStatus::InProgress => (
+                                    "▸ ",
+                                    Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+                                ),
+                                TodoStatus::Pending => ("○ ", Style::default().fg(t.fg)),
+                            };
+                            let mark_style = match td.status {
+                                TodoStatus::Done => Style::default().fg(t.ok),
+                                _ => style,
+                            };
+                            Line::from(vec![
+                                Span::styled(mark, mark_style),
+                                Span::styled(td.content.clone(), style),
+                            ])
+                        })
+                        .collect()
+                };
+                let (done, total, _) = pigeon_core::todo_progress(&app.todos);
+                (
+                    if total == 0 {
+                        "no plan yet".into()
+                    } else {
+                        format!("{done} of {total} done")
+                    },
+                    Style::default().fg(t.accent),
+                    lines,
+                    true,
+                )
+            }
             Tab::Context => {
                 let lines = match &app.viewer.context {
                     Some(c) => {

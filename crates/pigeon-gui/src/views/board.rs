@@ -323,6 +323,14 @@ impl BoardView {
                 .text_size(px(11.5))
                 .text_color(t.dim)
                 .child(format!("{} steps", a.steps))
+                .child({
+                    let (done, total, _) = pigeon_core::todo_progress(&a.todos);
+                    if total > 0 {
+                        format!("{done}/{total} tasks")
+                    } else {
+                        String::new()
+                    }
+                })
                 .child(format!("{} ctx", human(a.context_tokens)))
                 .child(cost)
                 .child(div().flex_1())

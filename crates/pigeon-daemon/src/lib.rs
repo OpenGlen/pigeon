@@ -719,6 +719,10 @@ impl Daemon {
             queued: 0,
             recent: Vec::new(),
             last_error: None,
+            todos: resume
+                .as_deref()
+                .map(session::load_todos)
+                .unwrap_or_default(),
         };
         let mut info = info;
         info.cost = pigeon_config::pricing::cost(&info.model, &info.usage);
@@ -903,6 +907,10 @@ impl Daemon {
                     self.0
                         .ledger
                         .decision(id, &project, &tool, &subject, decision);
+                }
+                AgentEvent::Todos(t) => {
+                    slot.info.todos = t.clone();
+                    changed = true;
                 }
                 AgentEvent::Usage(u) => {
                     slot.info.usage.add(u);

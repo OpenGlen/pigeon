@@ -39,6 +39,10 @@ pub enum Record {
     ModeChange {
         mode: String,
     },
+    /// The agent's task list after a `todo_write` call.
+    Todos {
+        todos: Vec<crate::services::Todo>,
+    },
     Clear,
 }
 
@@ -108,6 +112,19 @@ pub fn read_records(path: &Path) -> Result<Vec<Record>> {
         }
     }
     Ok(out)
+}
+
+/// The latest task list (after the last `/clear`).
+pub fn load_todos(path: &Path) -> Vec<crate::services::Todo> {
+    let mut todos = Vec::new();
+    for r in read_records(path).unwrap_or_default() {
+        match r {
+            Record::Todos { todos: t } => todos = t,
+            Record::Clear => todos.clear(),
+            _ => {}
+        }
+    }
+    todos
 }
 
 /// Rebuild the conversation (messages after the last `/clear`).
@@ -286,6 +303,17 @@ pub fn timeline(path: &Path) -> Result<String> {
             Record::ModelChange { model } => s.push_str(&format!("\n[model → {model}]\n")),
             Record::ModeChange { mode } => s.push_str(&format!("\n[mode → {mode}]\n")),
             Record::Clear => s.push_str("\n[cleared]\n"),
+            Record::Todos { todos } => {
+                s.push_str("    todo:\n");
+                for t in todos {
+                    let mark = match t.status {
+                        crate::services::TodoStatus::Done => "[x]",
+                        crate::services::TodoStatus::InProgress => "[>]",
+                        crate::services::TodoStatus::Pending => "[ ]",
+                    };
+                    s.push_str(&format!("      {mark} {}\n", t.content));
+                }
+            }
         }
     }
     Ok(s)

@@ -25,6 +25,7 @@ enum Tab {
     Diff,
     Output,
     File,
+    Plan,
 }
 
 pub struct AgentView {
@@ -268,6 +269,7 @@ impl AgentView {
             (Tab::Diff, "Diff"),
             (Tab::Output, "Output"),
             (Tab::File, "File"),
+            (Tab::Plan, "Plan"),
         ];
         let tab_bar = h_flex()
             .gap(px(2.))
@@ -292,8 +294,25 @@ impl AgentView {
                         cx.notify();
                     }))
             }));
+        let todos = store
+            .agent(&self.id)
+            .map(|a| a.todos.clone())
+            .unwrap_or_default();
         // What to show: a pending approval's preview first, then the selected or latest step.
         let (head, body): (String, AnyElement) = match self.tab {
+            Tab::Plan => {
+                let (done, total, _) = pigeon_core::todo_progress(&todos);
+                if total == 0 {
+                    (
+                        "no plan yet".into(),
+                        muted(
+                            "For longer tasks the agent writes its plan here and checks items off as it goes.",
+                        ),
+                    )
+                } else {
+                    (format!("{done} of {total} done"), plan_list(&todos))
+                }
+            }
             Tab::Diff => {
                 let diff = pending_preview
                     .clone()
@@ -432,6 +451,39 @@ fn numbered(text: &str, start: usize) -> AnyElement {
                         .text_color(t.text)
                         .child(l.replace('\t', "    ")),
                 )
+        }))
+        .into_any_element()
+}
+
+/// The agent's task list as a checklist.
+pub fn plan_list(todos: &[pigeon_core::Todo]) -> AnyElement {
+    use pigeon_core::TodoStatus;
+    let t = tokens();
+    v_flex()
+        .gap(px(6.))
+        .p(px(12.))
+        .children(todos.iter().map(|td| {
+            let (mark, color, mark_color) = match td.status {
+                TodoStatus::Done => ("✓", t.dim, t.green),
+                TodoStatus::InProgress => ("▸", t.text, t.blue),
+                TodoStatus::Pending => ("○", t.muted, t.dim),
+            };
+            let mut text = div()
+                .flex_1()
+                .min_w_0()
+                .text_color(color)
+                .child(td.content.clone());
+            if td.status == TodoStatus::Done {
+                text = text.line_through();
+            }
+            if td.status == TodoStatus::InProgress {
+                text = text.font_weight(FontWeight::MEDIUM);
+            }
+            h_flex()
+                .gap(px(10.))
+                .items_start()
+                .child(div().w(px(14.)).text_color(mark_color).child(mark))
+                .child(text)
         }))
         .into_any_element()
 }

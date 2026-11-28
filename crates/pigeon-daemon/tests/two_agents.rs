@@ -52,6 +52,14 @@ async fn start() -> Env {
                 MockProvider::tool_call("s1", "shell", json!({"command": "echo hi"})),
                 MockProvider::text("never reached"),
             ])),
+            "mock:todo" => Arc::new(MockProvider::new(vec![
+                MockProvider::tool_call(
+                    "t1",
+                    "todo_write",
+                    json!({"items": [{"content": "one", "status": "done"}, {"content": "two", "status": "in_progress"}]}),
+                ),
+                MockProvider::text("planned"),
+            ])),
             other => panic!("unexpected model {other}"),
         }
     });
@@ -500,5 +508,33 @@ async fn settings_read_and_write() {
     let s: pigeon_protocol::GlobalSettings =
         client.call(methods::CONFIG_GET, json!({})).await.unwrap();
     assert_eq!(s.mode, None);
+    env.daemon.0.shutdown.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn task_list_shows_in_agent_info() {
+    let env = start().await;
+    let client = Client::connect(&env.endpoint).await.unwrap();
+    let mut events = client.subscribe(Subscribe::default()).await.unwrap();
+    let a: AgentInfo = client
+        .call(
+            methods::AGENTS_CREATE,
+            CreateAgent {
+                project: env.project.display().to_string(),
+                prompt: Some("plan".into()),
+                model: Some("mock:todo".into()),
+                mode: None,
+                title: None,
+            },
+        )
+        .await
+        .unwrap();
+    next_matching(&mut events, |e| is_status(e, &a.id, AgentStatus::Done)).await;
+    let list: Vec<AgentInfo> = client.call(methods::AGENTS_LIST, json!({})).await.unwrap();
+    let info = list.iter().find(|x| x.id == a.id).unwrap();
+    assert_eq!(
+        pigeon_core::todo_progress(&info.todos),
+        (1, 2, Some("two".into()))
+    );
     env.daemon.0.shutdown.cancel();
 }

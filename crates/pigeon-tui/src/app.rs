@@ -64,11 +64,19 @@ pub enum Tab {
     File,
     Diff,
     Output,
+    Plan,
     Context,
     Events,
 }
 
-pub const TABS: [Tab; 5] = [Tab::File, Tab::Diff, Tab::Output, Tab::Context, Tab::Events];
+pub const TABS: [Tab; 6] = [
+    Tab::File,
+    Tab::Diff,
+    Tab::Output,
+    Tab::Plan,
+    Tab::Context,
+    Tab::Events,
+];
 
 impl Tab {
     pub fn label(&self) -> &'static str {
@@ -76,6 +84,7 @@ impl Tab {
             Tab::File => "File",
             Tab::Diff => "Diff",
             Tab::Output => "Output",
+            Tab::Plan => "Plan",
             Tab::Context => "Context",
             Tab::Events => "Events",
         }
@@ -250,6 +259,24 @@ pub struct App {
     pub needs_model: bool,
     /// Attached to an agent in pigeond instead of running one here.
     pub remote: Option<crate::remote::Remote>,
+    /// The agent's task list (`todo_write`).
+    pub todos: Vec<pigeon_core::Todo>,
+}
+
+pub fn plan_text(todos: &[pigeon_core::Todo]) -> String {
+    use pigeon_core::TodoStatus;
+    todos
+        .iter()
+        .map(|t| {
+            let mark = match t.status {
+                TodoStatus::Done => "✓",
+                TodoStatus::InProgress => "▸",
+                TodoStatus::Pending => "○",
+            };
+            format!("{mark} {}", t.content)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn ago(t: std::time::SystemTime) -> String {
@@ -338,6 +365,10 @@ impl App {
         let model_label = agent.config.model_label.clone();
         let model_id = agent.config.model.clone();
         let session_id = agent.session_id().unwrap_or("").to_string();
+        let todos = agent
+            .session_path()
+            .map(session::load_todos)
+            .unwrap_or_default();
         let items = items_from_history(&agent.messages);
         let project = cwd
             .file_name()
@@ -411,6 +442,7 @@ impl App {
             files: list_files(&cwd),
             needs_model,
             remote: None,
+            todos,
         };
         if read_only {
             app.notice(Level::Info, "Replay: this session is read-only.".into());
@@ -722,6 +754,14 @@ impl App {
                 if let Some(next) = self.queue.pop_front() {
                     self.launch(next);
                 }
+            }
+            AgentEvent::Todos(t) => {
+                // Show the Plan tab when a list first appears.
+                if self.todos.is_empty() && !t.is_empty() && self.viewer.follow {
+                    self.viewer.tab = Tab::Plan;
+                    self.viewer.scroll = 0;
+                }
+                self.todos = t;
             }
             AgentEvent::TurnStarted { .. } | AgentEvent::RequestSent { .. } => {}
         }
@@ -1089,6 +1129,7 @@ impl App {
             self.toast("Wait for the current request to finish (or Esc) first.");
             return;
         };
+        self.todos.clear();
         match SessionWriter::create(
             &self.dirs.sessions_for(&self.cwd),
             &self.cwd,
@@ -1138,6 +1179,7 @@ impl App {
         ) {
             (Ok((msgs, model)), Ok(w)) => {
                 self.items = items_from_history(&msgs);
+                self.todos = session::load_todos(&info.path);
                 a.messages = msgs;
                 self.session_id = w.id.clone();
                 a.set_session(w);
@@ -1358,6 +1400,7 @@ impl App {
                     .collect::<Vec<_>>()
                     .join("\n"),
             ),
+            Tab::Plan => Some(plan_text(&self.todos)),
             Tab::Context => None,
         }
     }

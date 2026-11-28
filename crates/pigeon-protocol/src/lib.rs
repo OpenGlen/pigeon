@@ -218,6 +218,9 @@ pub struct AgentInfo {
     /// The latest tool calls, newest last: (tool, summary, result summary).
     pub recent: Vec<RecentStep>,
     pub last_error: Option<String>,
+    /// The agent's task list (`todo_write`).
+    #[serde(default)]
+    pub todos: Vec<pigeon_core::Todo>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

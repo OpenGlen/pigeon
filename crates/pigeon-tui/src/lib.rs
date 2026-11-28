@@ -44,6 +44,8 @@ pub struct TuiInit {
     pub remote: Option<Remote>,
     /// Attached agent is working right now.
     pub remote_busy: bool,
+    /// Task list to start with (attach mode; local sessions load their own).
+    pub todos: Vec<pigeon_core::Todo>,
 }
 
 fn restore(enhanced: bool) {
@@ -70,6 +72,9 @@ pub async fn run(init: TuiInit) -> Result<()> {
         init.read_only,
         init.needs_model,
     );
+    if !init.todos.is_empty() {
+        app.todos = init.todos;
+    }
     if let Some(r) = init.remote {
         app.busy = init.remote_busy;
         app.notice(

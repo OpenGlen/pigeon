@@ -164,6 +164,8 @@ pub enum AgentEvent {
         duration_ms: u128,
     },
     Error(String),
+    /// The agent's task list changed (`todo_write`).
+    Todos(Vec<crate::services::Todo>),
 }
 
 impl AgentEvent {
@@ -233,6 +235,7 @@ impl AgentEvent {
             AgentEvent::TurnFinished { stop, duration_ms } => json!({
                 "type":"turn_finished","stop":stop.label(),"ms":duration_ms}),
             AgentEvent::Error(e) => json!({"type":"error","message":e}),
+            AgentEvent::Todos(t) => json!({"type":"todos","todos":t}),
         }
     }
 
@@ -287,6 +290,7 @@ impl AgentEvent {
             "usage" => AgentEvent::Usage(serde_json::from_value(v.get("usage")?.clone()).ok()?),
             "warning" => AgentEvent::Warning(s("message")),
             "error" => AgentEvent::Error(s("message")),
+            "todos" => AgentEvent::Todos(serde_json::from_value(v.get("todos")?.clone()).ok()?),
             "turn_finished" => AgentEvent::TurnFinished {
                 stop: StopReason::from_label(&s("stop")),
                 duration_ms: n("ms") as u128,
@@ -311,6 +315,7 @@ impl AgentEvent {
             AgentEvent::Step(_) => "Step",
             AgentEvent::TurnFinished { .. } => "TurnFinished",
             AgentEvent::Error(_) => "Error",
+            AgentEvent::Todos(_) => "Todos",
         }
     }
 }
@@ -363,6 +368,10 @@ mod json_tests {
                 stop: StopReason::Cancelled,
                 duration_ms: 5,
             },
+            AgentEvent::Todos(vec![crate::services::Todo {
+                content: "a".into(),
+                status: crate::services::TodoStatus::InProgress,
+            }]),
         ];
         for e in evs {
             let j = e.to_json();

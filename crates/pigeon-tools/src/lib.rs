@@ -5,6 +5,7 @@ pub mod executor;
 pub mod fs;
 pub mod search;
 pub mod shell;
+pub mod todo;
 pub mod util;
 pub mod web;
 
@@ -14,7 +15,7 @@ use pigeon_core::ToolRegistry;
 
 pub use executor::HostExecutor;
 
-/// All Phase 1 tools.
+/// The built-in tools.
 pub fn default_tools(http: reqwest::Client) -> ToolRegistry {
     let mut r = ToolRegistry::new();
     r.register(Arc::new(fs::ReadFile));
@@ -25,6 +26,7 @@ pub fn default_tools(http: reqwest::Client) -> ToolRegistry {
     r.register(Arc::new(shell::Shell));
     r.register(Arc::new(web::WebFetch::new(http.clone())));
     r.register(Arc::new(web::WebSearch::new(http)));
+    r.register(Arc::new(todo::TodoWrite));
     r
 }
 

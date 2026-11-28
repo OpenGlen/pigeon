@@ -188,5 +188,5 @@ Each phase ends with a commit and something you can run.
 
 - `crates/pigeon-gui` (binary `pigeon-desktop`): Raycast tokens applied to the gpui-component theme; bundled Inter and JetBrains Mono (SIL OFL, licences in `assets/fonts`); `ui.rs` wrappers; window frame with title bar, sidebar navigation, status bar and an empty state per section.
 - Runs on COSMIC (Wayland): starts and stays up with no errors.
-- **Linux build dependencies:** `libxkbcommon-x11-dev libwayland-dev libfreetype-dev libfontconfig-dev libxcb1-dev libvulkan-dev`. Without `libxkbcommon-x11-dev`, build Wayland-only: `cargo build -p pigeon-gui --no-default-features`.
+- **Wayland by default; X11 opt-in** (`--features x11`) for X11-only desktops. Linux build dependencies: `libwayland-dev libfreetype-dev libfontconfig-dev libvulkan-dev`; X11 adds `libxkbcommon-x11-dev libxcb1-dev`. Release and CI builds include X11.
 - CI installs those packages on Linux and builds the workspace on Linux, macOS and Windows. It has not run yet: there is no remote.

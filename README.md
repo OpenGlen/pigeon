@@ -146,12 +146,11 @@ In the TUI, `F12` opens the Events tab and `/context` shows what the next reques
 `crates/pigeon-gui` is the start of Pigeon Desktop, built with GPUI (see [docs/GUI-PLAN.md](docs/GUI-PLAN.md)). It is not functional yet.
 
 ```sh
-# Linux build dependencies (Debian/Ubuntu)
-sudo apt install libxkbcommon-x11-dev libwayland-dev libfreetype-dev libfontconfig-dev libxcb1-dev libvulkan-dev
-cargo run -p pigeon-gui --bin pigeon-desktop
-# Wayland only, without the X11 dependency:
-cargo run -p pigeon-gui --no-default-features --bin pigeon-desktop
+cargo run -p pigeon-gui --bin pigeon-desktop            # Wayland (default)
+cargo run -p pigeon-gui --features x11 --bin pigeon-desktop   # also X11
 ```
+
+Linux build dependencies (Debian/Ubuntu): `libwayland-dev libfreetype-dev libfontconfig-dev libvulkan-dev`; for X11 also `libxkbcommon-x11-dev libxcb1-dev`.
 
 ## Development
 

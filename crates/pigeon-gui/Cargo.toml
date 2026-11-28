@@ -11,9 +11,10 @@ name = "pigeon-desktop"
 path = "src/main.rs"
 
 [features]
-# Wayland is always built. X11 needs libxkbcommon-x11 development files
-# (Debian/Ubuntu: libxkbcommon-x11-dev); build with --no-default-features to skip it.
-default = ["x11"]
+# Wayland is always built in. X11 is opt-in (`--features x11`), for X11-only
+# desktops; it needs libxkbcommon-x11 development files (Debian/Ubuntu:
+# libxkbcommon-x11-dev). Release and CI builds turn it on.
+default = []
 x11 = ["gpui-kit/x11"]
 
 [dependencies]

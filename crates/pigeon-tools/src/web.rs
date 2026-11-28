@@ -150,6 +150,7 @@ impl Tool for WebFetch {
             is_error: !status.is_success(),
             summary: Some(format!("HTTP {} · {} chars", status.as_u16(), total)),
             preview: None,
+            images: vec![],
         }
     }
 }

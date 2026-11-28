@@ -37,6 +37,10 @@ pub struct AgentConfig {
     pub step: bool,
     /// False in headless mode: calls that need a prompt are denied.
     pub interactive: bool,
+    /// Whether the model reads images. When false, images are refused.
+    pub vision: bool,
+    /// Images kept in requests (older ones are replaced by a note).
+    pub keep_images: usize,
 }
 
 impl Default for AgentConfig {
@@ -51,6 +55,8 @@ impl Default for AgentConfig {
             output_limit: 30_000,
             step: false,
             interactive: true,
+            vision: true,
+            keep_images: 5,
         }
     }
 }
@@ -179,7 +185,7 @@ impl Agent {
     /// The request the next model call would send.
     pub fn build_request(&self) -> ProviderRequest {
         let pname = self.provider.name().to_string();
-        let messages = self
+        let mut messages: Vec<Message> = self
             .messages
             .iter()
             .map(|m| Message {
@@ -193,6 +199,7 @@ impl Agent {
             })
             .filter(|m| !m.content.is_empty())
             .collect();
+        prune_images(&mut messages, self.config.keep_images);
         let mut system = self.config.system_prompt.clone();
         for s in &self.tool_sources {
             if let Some(extra) = s.prompt_section() {
@@ -266,11 +273,36 @@ impl Agent {
 
     /// Run one user request to completion.
     pub async fn run(&mut self, prompt: String, cancel: CancellationToken) -> StopReason {
-        let span = info_span!("request", model = %self.config.model_label);
-        self.run_inner(prompt, cancel).instrument(span).await
+        self.run_with_images(prompt, Vec::new(), cancel).await
     }
 
-    async fn run_inner(&mut self, prompt: String, cancel: CancellationToken) -> StopReason {
+    /// Run a turn whose message has images attached.
+    pub async fn run_with_images(
+        &mut self,
+        prompt: String,
+        images: Vec<crate::image::ImageRef>,
+        cancel: CancellationToken,
+    ) -> StopReason {
+        let span = info_span!("request", model = %self.config.model_label);
+        self.run_inner(prompt, images, cancel)
+            .instrument(span)
+            .await
+    }
+
+    /// The refusal for models that can't read images.
+    pub fn no_vision_message(&self) -> String {
+        format!(
+            "{} can't read images. Switch to a model that can (/model), or set `vision = true` for it under [models] if it does.",
+            self.config.model_label
+        )
+    }
+
+    async fn run_inner(
+        &mut self,
+        prompt: String,
+        images: Vec<crate::image::ImageRef>,
+        cancel: CancellationToken,
+    ) -> StopReason {
         let started = Instant::now();
         // Give runtime tools (MCP servers) a moment to finish starting.
         for s in self.tool_sources.clone() {
@@ -279,7 +311,13 @@ impl Agent {
                 _ = cancel.cancelled() => break,
             }
         }
-        self.push(Message::user_text(prompt));
+        if !images.is_empty() && !self.config.vision {
+            self.emit(AgentEvent::Error(self.no_vision_message()));
+            return self.finish(StopReason::Other("error".into()), started);
+        }
+        let mut first = Message::user_text(prompt);
+        first.content.extend(images.into_iter().map(Block::Image));
+        self.push(first);
         let mut last_sig = String::new();
         let mut repeats = 0u32;
 
@@ -350,6 +388,7 @@ impl Agent {
                             id: c.id.clone(),
                             output: "Cancelled by the user.".into(),
                             is_error: true,
+                            images: vec![],
                         })
                         .collect();
                     self.push(Message {
@@ -767,12 +806,22 @@ impl Agent {
         let ms = started.elapsed().as_millis();
         info!(tool = %call.name, ms = ms as u64, is_error = out.is_error, chars = out.content.len(), "tool finished");
         self.emit_finished(call, &out, ms);
-        let content = truncate_middle(&out.content, self.config.output_limit);
+        let mut content = truncate_middle(&out.content, self.config.output_limit);
+        let mut images = out.images.clone();
+        if !images.is_empty() && !self.config.vision {
+            content.push_str(&format!(
+                "\n\n[{} image(s) not shown: {}]",
+                images.len(),
+                self.no_vision_message()
+            ));
+            images.clear();
+        }
         (
             Block::ToolResult {
                 id: call.id.clone(),
                 output: content,
                 is_error: out.is_error,
+                images,
             },
             tool_record(call, out.is_error, ms, None),
         )
@@ -818,11 +867,48 @@ impl ContextBreakdown {
     }
 }
 
+/// Keep only the newest `keep` images; older ones become a short note
+/// (the files stay on disk).
+pub fn prune_images(messages: &mut [Message], keep: usize) {
+    let mut seen = 0usize;
+    for m in messages.iter_mut().rev() {
+        for b in m.content.iter_mut().rev() {
+            match b {
+                Block::Image(i) => {
+                    seen += 1;
+                    if seen > keep {
+                        *b = Block::Text {
+                            text: format!("[image removed to save context: {}]", i.path.display()),
+                        };
+                    }
+                }
+                Block::ToolResult { images, output, .. } if !images.is_empty() => {
+                    let room = keep.saturating_sub(seen);
+                    seen += images.len();
+                    if images.len() > room {
+                        // Drop the oldest ones of this result first.
+                        let drop = images.len() - room;
+                        let removed: Vec<_> = images.drain(..drop).collect();
+                        for i in removed {
+                            output.push_str(&format!(
+                                "\n[image removed to save context: {}]",
+                                i.path.display()
+                            ));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 fn err_block(id: &str, msg: &str) -> Block {
     Block::ToolResult {
         id: id.into(),
         output: msg.into(),
         is_error: true,
+        images: vec![],
     }
 }
 

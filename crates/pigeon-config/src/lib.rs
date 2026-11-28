@@ -44,6 +44,48 @@ pub struct Config {
     pub subagents: SubagentsConfig,
     pub mcp: McpConfig,
     pub lsp: LspConfig,
+    /// Per-model settings: `[models."ollama:llava"] vision = true`.
+    pub models: BTreeMap<String, ModelEntry>,
+    pub images: ImagesConfig,
+    pub desktop: DesktopConfig,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelEntry {
+    /// Whether the model reads images (overrides Pigeon's guess).
+    pub vision: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ImagesConfig {
+    /// Images kept in requests; older ones are replaced by a note (default 5).
+    pub keep_recent: Option<usize>,
+    /// Longest edge images are scaled down to (default 1568).
+    pub max_edge: Option<u32>,
+}
+
+/// Computer use: screenshots and mouse/keyboard control.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DesktopConfig {
+    /// Offer the `computer` tool (default true).
+    pub enabled: Option<bool>,
+    /// Take a screenshot after each mouse/keyboard action (default true).
+    pub screenshot_after_action: Option<bool>,
+    /// Wait before that screenshot, in milliseconds (default 500).
+    pub settle_ms: Option<u64>,
+    /// Per permission mode: `default = { screenshot = "ask", input = "ask" }`.
+    /// Values: `allow`, `ask`, `once`, `deny`.
+    pub permissions: BTreeMap<String, DesktopPolicy>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DesktopPolicy {
+    pub screenshot: Option<String>,
+    pub input: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -289,6 +331,27 @@ fn merge(base: &mut Config, o: Config) {
     for (k, v) in o.lsp.servers {
         base.lsp.servers.insert(k, v);
     }
+    for (k, v) in o.models {
+        base.models.insert(k, v);
+    }
+    if o.images.keep_recent.is_some() {
+        base.images.keep_recent = o.images.keep_recent;
+    }
+    if o.images.max_edge.is_some() {
+        base.images.max_edge = o.images.max_edge;
+    }
+    if o.desktop.enabled.is_some() {
+        base.desktop.enabled = o.desktop.enabled;
+    }
+    if o.desktop.screenshot_after_action.is_some() {
+        base.desktop.screenshot_after_action = o.desktop.screenshot_after_action;
+    }
+    if o.desktop.settle_ms.is_some() {
+        base.desktop.settle_ms = o.desktop.settle_ms;
+    }
+    for (k, v) in o.desktop.permissions {
+        base.desktop.permissions.insert(k, v);
+    }
     for (k, v) in o.mcp.servers {
         base.mcp.servers.insert(k, v);
     }
@@ -440,6 +503,33 @@ pub fn resolve_model(cfg: &Config, name: &str) -> Result<ModelChoice> {
         model,
         effort,
     })
+}
+
+/// Whether the chosen model reads images: config, then what the name tells,
+/// then (Ollama) the server's own answer. Unknown means no.
+pub async fn model_vision(
+    cfg: &Config,
+    choice: &ModelChoice,
+    http: &pigeon_providers::reqwest::Client,
+) -> bool {
+    if let Some(v) = cfg.models.get(&choice.label).and_then(|m| m.vision) {
+        return v;
+    }
+    if let Some(v) = pigeon_providers::vision::known(choice.spec.kind, &choice.model) {
+        return v;
+    }
+    pigeon_providers::vision::probe(&choice.spec, &choice.model, http)
+        .await
+        .unwrap_or(false)
+}
+
+/// The image store for an agent, from `[images]`.
+pub fn image_store(cfg: &Config, dirs: &Dirs) -> pigeon_core::ImageStore {
+    let mut s = pigeon_core::ImageStore::new(dirs.data.join("images"));
+    if let Some(e) = cfg.images.max_edge {
+        s.max_edge = e.clamp(256, 4096);
+    }
+    s
 }
 
 /// Model to use when none is configured: Anthropic if a key exists, otherwise

@@ -161,6 +161,7 @@ impl Tool for Shell {
             is_error,
             summary: Some(summary),
             preview: None,
+            images: vec![],
         }
     }
 }

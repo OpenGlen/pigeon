@@ -35,6 +35,14 @@ impl Runtime {
         }
     }
 
+    /// Whether `model_name` (`provider:model`) reads images.
+    pub async fn vision(&self, model_name: &str) -> bool {
+        match resolve_model(&self.cfg, model_name) {
+            Ok(choice) => crate::model_vision(&self.cfg, &choice, &self.http).await,
+            Err(_) => false,
+        }
+    }
+
     pub fn provider(&self, model_name: &str) -> Result<(Arc<dyn Provider>, ModelChoice)> {
         let choice = resolve_model(&self.cfg, model_name)?;
         if let Some(path) = &self.replay {

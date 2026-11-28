@@ -82,6 +82,16 @@ impl Anthropic {
     }
 }
 
+/// An image content block (or a note when the file is gone).
+fn image_block(i: &pigeon_core::ImageRef) -> Value {
+    match i.base64() {
+        Ok(data) => {
+            json!({"type": "image", "source": {"type": "base64", "media_type": i.media_type, "data": data}})
+        }
+        Err(_) => json!({"type": "text", "text": format!("[image missing: {}]", i.path.display())}),
+    }
+}
+
 pub fn to_messages(msgs: &[Message]) -> Vec<Value> {
     msgs.iter()
         .map(|m| {
@@ -101,10 +111,19 @@ pub fn to_messages(msgs: &[Message]) -> Vec<Value> {
                         id,
                         output,
                         is_error,
-                    } => json!({
-                        "type": "tool_result", "tool_use_id": id,
-                        "content": if output.is_empty() { "(empty)" } else { output.as_str() },
-                        "is_error": is_error}),
+                        images,
+                    } => {
+                        let text = if output.is_empty() { "(empty)" } else { output.as_str() };
+                        let content = if images.is_empty() {
+                            json!(text)
+                        } else {
+                            let mut parts = vec![json!({"type": "text", "text": text})];
+                            parts.extend(images.iter().map(image_block));
+                            Value::Array(parts)
+                        };
+                        json!({"type": "tool_result", "tool_use_id": id, "content": content, "is_error": is_error})
+                    }
+                    Block::Image(i) => image_block(i),
                     Block::Opaque { data, .. } => data.clone(),
                 })
                 .collect();

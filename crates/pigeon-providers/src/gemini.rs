@@ -68,6 +68,14 @@ pub fn clean_schema(v: &Value) -> Value {
     }
 }
 
+/// An inline image part (or a note when the file is gone).
+fn inline_image(i: &pigeon_core::ImageRef) -> Value {
+    match i.base64() {
+        Ok(data) => json!({"inlineData": {"mimeType": i.media_type, "data": data}}),
+        Err(_) => json!({"text": format!("[image missing: {}]", i.path.display())}),
+    }
+}
+
 pub fn to_contents(msgs: &[Message]) -> Vec<Value> {
     msgs.iter()
         .filter_map(|m| {
@@ -78,8 +86,8 @@ pub fn to_contents(msgs: &[Message]) -> Vec<Value> {
             let parts: Vec<Value> = m
                 .content
                 .iter()
-                .map(|b| match b {
-                    Block::Text { text } => json!({"text": text}),
+                .flat_map(|b| match b {
+                    Block::Text { text } => vec![json!({"text": text})],
                     Block::ToolCall {
                         id,
                         name,
@@ -95,12 +103,13 @@ pub fn to_contents(msgs: &[Message]) -> Vec<Value> {
                         if let Some(sig) = ex["thoughtSignature"].as_str() {
                             part["thoughtSignature"] = json!(sig);
                         }
-                        part
+                        vec![part]
                     }
                     Block::ToolResult {
                         id,
                         output,
                         is_error,
+                        images,
                     } => {
                         let name = tool_name_for_id(msgs, id).unwrap_or("tool");
                         let response = if *is_error {
@@ -113,9 +122,13 @@ pub fn to_contents(msgs: &[Message]) -> Vec<Value> {
                         if !id.starts_with("call_") {
                             fr["id"] = json!(id);
                         }
-                        json!({"functionResponse": fr})
+                        // Images follow the response as parts of the same turn.
+                        let mut v = vec![json!({"functionResponse": fr})];
+                        v.extend(images.iter().map(inline_image));
+                        v
                     }
-                    Block::Opaque { data, .. } => data.clone(),
+                    Block::Image(i) => vec![inline_image(i)],
+                    Block::Opaque { data, .. } => vec![data.clone()],
                 })
                 .collect();
             if parts.is_empty() {
@@ -380,6 +393,7 @@ data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCa
                     id: "call_abc".into(),
                     output: "x".into(),
                     is_error: false,
+                    images: vec![],
                 }],
             },
         ]);

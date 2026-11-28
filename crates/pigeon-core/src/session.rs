@@ -163,6 +163,7 @@ pub fn repair_history(msgs: &mut Vec<Message>) {
                         id,
                         output: "Interrupted before this tool ran.".into(),
                         is_error: true,
+                        images: vec![],
                     })
                     .collect(),
             });
@@ -281,6 +282,9 @@ pub fn timeline(path: &Path) -> Result<String> {
                         )),
                         Block::Opaque { provider, .. } => {
                             s.push_str(&format!("  [{provider} opaque block]\n"))
+                        }
+                        Block::Image(i) => {
+                            s.push_str(&format!("  [{} {}]\n", i.label(), i.path.display()))
                         }
                     }
                 }

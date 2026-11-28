@@ -950,6 +950,8 @@ impl Daemon {
                 (p, c.model, c.label, c.effort)
             }
         };
+        // Test providers (provider_factory) are treated as seeing images.
+        let vision = self.0.opts.provider_factory.is_some() || runtime.vision(&label).await;
         let mode: Mode = req
             .mode
             .clone()
@@ -974,6 +976,7 @@ impl Daemon {
             settings.insert("searxng_url".to_string(), u.clone());
         }
         ctx.settings = Arc::new(settings);
+        ctx.images = Arc::new(pigeon_config::image_store(&cfg, &self.0.opts.dirs));
         let mut env = EnvInfo::detect(&project);
         env.shell = executor.shell_name().to_string();
         let files = pigeon_config::instruction_files(&self.0.opts.dirs, &project);
@@ -1007,6 +1010,8 @@ impl Daemon {
             output_limit: cfg.output_limit.unwrap_or(30_000),
             step: false,
             interactive: true,
+            vision,
+            keep_images: cfg.images.keep_recent.unwrap_or(5),
         };
         let mut agent = Agent::new(provider, tools, perms.clone(), ctx, config, tx);
         let writer = match &resume {
@@ -1591,6 +1596,14 @@ impl Daemon {
             .map_err(|_| anyhow!("the agent is working; try again in a moment"))?;
         a.set_provider(provider, model, label.clone());
         drop(a);
+        // Whether the new model reads images (may ask a local server).
+        if self.0.opts.provider_factory.is_none() {
+            let (agent, rt, l) = (agent.clone(), runtime.clone(), label.clone());
+            tokio::spawn(async move {
+                let v = rt.vision(&l).await;
+                agent.lock().await.config.vision = v;
+            });
+        }
         let info = {
             let mut agents = self.0.agents.lock().unwrap();
             let slot = agents

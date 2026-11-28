@@ -71,19 +71,31 @@ impl OpenAiCompat {
     }
 }
 
+/// An `image_url` content part with a data URL (or a note when the file is gone).
+fn image_part(i: &pigeon_core::ImageRef) -> Value {
+    match i.data_url() {
+        Ok(url) => json!({"type": "image_url", "image_url": {"url": url}}),
+        Err(_) => json!({"type": "text", "text": format!("[image missing: {}]", i.path.display())}),
+    }
+}
+
 pub fn to_messages(msgs: &[Message]) -> Vec<Value> {
     let mut out = Vec::new();
     for m in msgs {
         match m.role {
             Role::User => {
                 // Tool results become separate `tool` messages, before any text.
+                // Tool messages can't hold images, so those follow in the user
+                // message after them.
                 let mut text = Vec::new();
+                let mut images: Vec<Value> = Vec::new();
                 for b in &m.content {
                     match b {
                         Block::ToolResult {
                             id,
                             output,
                             is_error,
+                            images: imgs,
                         } => {
                             let content = if *is_error {
                                 format!("Error: {output}")
@@ -93,13 +105,27 @@ pub fn to_messages(msgs: &[Message]) -> Vec<Value> {
                             out.push(
                                 json!({"role": "tool", "tool_call_id": id, "content": content}),
                             );
+                            if !imgs.is_empty() {
+                                images.push(json!({"type": "text", "text": format!("Images from tool call {id}:")}));
+                                images.extend(imgs.iter().map(image_part));
+                            }
                         }
                         Block::Text { text: t } => text.push(t.clone()),
+                        Block::Image(i) => images.push(image_part(i)),
                         _ => {}
                     }
                 }
-                if !text.is_empty() {
-                    out.push(json!({"role": "user", "content": text.join("\n\n")}));
+                if images.is_empty() {
+                    if !text.is_empty() {
+                        out.push(json!({"role": "user", "content": text.join("\n\n")}));
+                    }
+                } else {
+                    let mut parts = Vec::new();
+                    if !text.is_empty() {
+                        parts.push(json!({"type": "text", "text": text.join("\n\n")}));
+                    }
+                    parts.extend(images);
+                    out.push(json!({"role": "user", "content": parts}));
                 }
             }
             Role::Assistant => {
@@ -410,6 +436,7 @@ mod tests {
                         id: "c1".into(),
                         output: "a.rs".into(),
                         is_error: false,
+                        images: vec![],
                     }],
                 },
             ],

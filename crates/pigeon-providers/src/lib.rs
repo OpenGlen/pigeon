@@ -7,6 +7,7 @@ pub mod http;
 pub mod models;
 pub mod openai_compat;
 pub mod presets;
+pub mod vision;
 
 use std::sync::Arc;
 

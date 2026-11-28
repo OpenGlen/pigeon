@@ -725,6 +725,9 @@ pub async fn agents(cmd: &Option<AgentsCmd>) -> Result<i32> {
                             )
                         }
                         pigeon_core::Block::Opaque { .. } => {}
+                        pigeon_core::Block::Image(i) => {
+                            println!("  [{}] {}", i.label(), i.path.display())
+                        }
                     }
                 }
             }

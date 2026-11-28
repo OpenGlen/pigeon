@@ -27,7 +27,12 @@ pub enum Block {
         id: String,
         output: String,
         is_error: bool,
+        /// Images the tool returned (screenshots, image files).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<crate::image::ImageRef>,
     },
+    /// An image the user attached.
+    Image(crate::image::ImageRef),
     /// Provider-specific block replayed unchanged to the provider that produced it
     /// (e.g. Anthropic thinking blocks). Other providers skip it.
     Opaque {
@@ -90,8 +95,16 @@ impl Message {
             .map(|b| match b {
                 Block::Text { text } => text.len(),
                 Block::ToolCall { input, name, .. } => name.len() + input.to_string().len(),
-                Block::ToolResult { output, .. } => output.len(),
+                Block::ToolResult { output, images, .. } => {
+                    output.len()
+                        + images
+                            .iter()
+                            .map(|i| i.tokens() as usize * 4)
+                            .sum::<usize>()
+                }
                 Block::Opaque { data, .. } => data.to_string().len() / 4,
+                // Counted as tokens × 4 characters, like the rest of the estimate.
+                Block::Image(i) => i.tokens() as usize * 4,
             })
             .sum()
     }

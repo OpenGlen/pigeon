@@ -16,11 +16,13 @@ pub mod skills;
 pub mod testing;
 pub mod tool;
 
+pub mod image;
 pub use agent::{Agent, AgentConfig};
 pub use events::{
     AgentEvent, PermissionAsk, PermissionReply, Question, QuestionAsk, QuestionOption,
     QuestionReply, StepAsk, StepReply, UserPrompter,
 };
+pub use image::{ImageRef, ImageStore};
 pub use message::{Block, Message, Role};
 pub use permission::{Mode, PermissionState, Rule, Verdict};
 pub use provider::{

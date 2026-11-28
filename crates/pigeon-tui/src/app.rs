@@ -1235,6 +1235,16 @@ impl App {
                     a.config.effort = Some(e);
                 }
                 drop(a);
+                // Whether the new model reads images (may ask a local server).
+                let (agent, rt, l) = (
+                    self.agent.clone(),
+                    self.runtime.clone(),
+                    choice.label.clone(),
+                );
+                tokio::spawn(async move {
+                    let v = rt.vision(&l).await;
+                    agent.lock().await.config.vision = v;
+                });
                 self.model_label = choice.label.clone();
                 self.model_id = choice.model;
                 self.needs_model = false;
@@ -2872,6 +2882,7 @@ pub fn items_from_history(msgs: &[Message]) -> Vec<Item> {
                         id,
                         output,
                         is_error,
+                        ..
                     },
                 ) => {
                     for it in items.iter_mut().rev() {

@@ -57,6 +57,9 @@ pub struct ToolOutput {
     /// Extra data for the viewer (diff, file path, ...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<Preview>,
+    /// Images for the model (screenshots, image files).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<crate::image::ImageRef>,
 }
 
 impl ToolOutput {
@@ -155,6 +158,8 @@ pub struct ToolCtx {
     pub on_stop: Arc<Mutex<Vec<StopHook>>>,
     /// Ends the debug session only (the user's Stop in the Debug panel).
     pub debug_stop: Option<StopHook>,
+    /// Where tools store images they return.
+    pub images: Arc<crate::image::ImageStore>,
 }
 
 /// One problem a language server reported.
@@ -221,6 +226,7 @@ impl ToolCtx {
             code_intel: None,
             on_stop: Arc::new(Mutex::new(Vec::new())),
             debug_stop: None,
+            images: Arc::new(crate::image::ImageStore::default()),
             processes: Arc::new(crate::process::ProcessTable::new(
                 std::env::temp_dir().join(format!("pigeon-processes-{}", std::process::id())),
             )),

@@ -96,6 +96,7 @@ impl Timeline {
                             id,
                             output,
                             is_error,
+                            ..
                         },
                     ) => {
                         if let Some(t) = self.tool_mut(id) {
@@ -348,6 +349,7 @@ mod tests {
                     id: "1".into(),
                     output: "x".into(),
                     is_error: false,
+                    images: vec![],
                 }],
             },
             Message::assistant(vec![Block::Text {

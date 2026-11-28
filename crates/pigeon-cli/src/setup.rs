@@ -160,6 +160,7 @@ pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> 
         settings.insert("searxng_url".to_string(), u.clone());
     }
     ctx.settings = Arc::new(settings);
+    ctx.images = Arc::new(pigeon_config::image_store(&cfg, &dirs));
 
     let mut env = EnvInfo::detect(&cwd);
     env.shell = executor.shell_name().to_string();
@@ -191,7 +192,7 @@ pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> 
     let (tx, rx) = mpsc::unbounded_channel();
     let config = AgentConfig {
         model,
-        model_label: label,
+        model_label: label.clone(),
         system_prompt,
         max_tokens: cfg.max_tokens.unwrap_or(32_000),
         effort,
@@ -199,6 +200,8 @@ pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> 
         output_limit: cfg.output_limit.unwrap_or(30_000),
         step: args.step,
         interactive,
+        vision: runtime.vision(&label).await,
+        keep_images: cfg.images.keep_recent.unwrap_or(5),
     };
     let mut agent = Agent::new(provider, tools, perms, ctx, config, tx);
     let mcp = pigeon_mcp::start_for(&dirs, &cwd, &cfg, &agent.config.model_label);
@@ -271,6 +274,7 @@ pub fn placeholder(
         output_limit: 0,
         step: false,
         interactive: true,
+        ..Default::default()
     };
     let mut agent = Agent::new(
         Arc::new(NoProvider),

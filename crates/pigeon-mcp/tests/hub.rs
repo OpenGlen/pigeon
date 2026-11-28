@@ -98,6 +98,7 @@ fn results(agent: &Agent) -> Vec<(String, String, bool)> {
                 id,
                 output,
                 is_error,
+                ..
             } => Some((id.clone(), output.clone(), *is_error)),
             _ => None,
         })

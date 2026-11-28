@@ -10,6 +10,9 @@ rust-version = "1.88"
 repository = "https://github.com/your-name/pigeon"
 
 [workspace.dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+sha2 = "0.10"
+base64 = "0.22"
 pigeon-core = { path = "crates/pigeon-core" }
 pigeon-providers = { path = "crates/pigeon-providers" }
 pigeon-tools = { path = "crates/pigeon-tools" }

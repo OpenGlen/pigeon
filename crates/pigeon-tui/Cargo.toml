@@ -1,6 +1,27 @@
 [package]
 name = "pigeon-tui"
-version = "0.1.0"
-edition = "2024"
+description = "Pigeon's terminal user interface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
 
 [dependencies]
+pigeon-core.workspace = true
+pigeon-providers.workspace = true
+pigeon-config.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+toml.workspace = true
+ratatui.workspace = true
+crossterm = { workspace = true, features = ["event-stream"] }
+ratatui-textarea.workspace = true
+pulldown-cmark.workspace = true
+syntect.workspace = true
+unicode-width.workspace = true
+chrono.workspace = true

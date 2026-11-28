@@ -1,5 +1,267 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
+//! Configuration (`config.toml`), API keys (environment + OS keychain),
+//! instruction files and resolving `provider:model` names.
+
+pub mod keys;
+pub mod runtime;
+
+pub use runtime::{NoProvider, ProviderEntry, Runtime};
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, anyhow, bail};
+use pigeon_core::prompt::InstructionFile;
+use pigeon_providers::{Kind, ProviderSpec, presets};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    /// `provider:model`, e.g. `anthropic:claude-opus-5-5` or `ollama:gemma4:e4b`.
+    pub model: Option<String>,
+    pub mode: Option<String>,
+    pub effort: Option<String>,
+    pub max_turns: Option<u32>,
+    pub max_tokens: Option<u32>,
+    /// Tool output longer than this many characters is shortened.
+    pub output_limit: Option<usize>,
+    pub theme: Option<String>,
+    /// `rounded` (default) or `plain`.
+    pub borders: Option<String>,
+    pub providers: BTreeMap<String, ProviderConfig>,
+    pub web_search: WebSearchConfig,
+    pub permissions: PermissionsConfig,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProviderConfig {
+    /// For custom providers: `anthropic`, `openai_compat` or `gemini`.
+    pub kind: Option<String>,
+    pub base_url: Option<String>,
+    /// Environment variable holding the key.
+    pub key_env: Option<String>,
+    pub effort: Option<String>,
+    pub max_completion_tokens: Option<bool>,
+    pub stream_with_tools: Option<bool>,
+    pub models_url: Option<String>,
+    pub headers: BTreeMap<String, String>,
+    /// Model used when this provider is picked without a model name.
+    pub default_model: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WebSearchConfig {
+    pub searxng_url: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PermissionsConfig {
+    pub allow: Vec<String>,
+    pub deny: Vec<String>,
+}
+
+/// Platform directories.
+#[derive(Clone, Debug)]
+pub struct Dirs {
+    pub config: PathBuf,
+    pub data: PathBuf,
+    pub state: PathBuf,
+}
+
+impl Dirs {
+    pub fn detect() -> Result<Self> {
+        if let Ok(home) = std::env::var("PIGEON_HOME") {
+            let h = PathBuf::from(home);
+            return Ok(Self { config: h.join("config"), data: h.join("data"), state: h.join("state") });
+        }
+        let pd = directories::ProjectDirs::from("", "", "pigeon").ok_or_else(|| anyhow!("cannot find a home directory"))?;
+        let state = pd.state_dir().map(Path::to_path_buf).unwrap_or_else(|| pd.data_local_dir().join("state"));
+        Ok(Self { config: pd.config_dir().to_path_buf(), data: pd.data_dir().to_path_buf(), state })
+    }
+    pub fn config_file(&self) -> PathBuf {
+        self.config.join("config.toml")
+    }
+    pub fn sessions_for(&self, cwd: &Path) -> PathBuf {
+        self.data.join("sessions").join(pigeon_core::session::project_key(cwd))
+    }
+    pub fn logs(&self) -> PathBuf {
+        self.state.join("logs")
+    }
+    pub fn themes(&self) -> PathBuf {
+        self.config.join("themes")
+    }
+}
+
+/// Where each setting came from (for `pigeon config`).
+#[derive(Clone, Debug, Default)]
+pub struct Loaded {
+    pub config: Config,
+    pub files: Vec<PathBuf>,
+}
+
+pub fn read_file(path: &Path) -> Result<Config> {
+    let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    toml::from_str(&text).with_context(|| format!("in {}", path.display()))
+}
+
+/// Global config merged with the project's `.pigeon/config.toml` (project wins).
+pub fn load(dirs: &Dirs, cwd: &Path) -> Result<Loaded> {
+    let mut loaded = Loaded::default();
+    let global = dirs.config_file();
+    if global.exists() {
+        loaded.config = read_file(&global)?;
+        loaded.files.push(global);
+    }
+    let project = cwd.join(".pigeon").join("config.toml");
+    if project.exists() {
+        let p = read_file(&project)?;
+        merge(&mut loaded.config, p);
+        loaded.files.push(project);
+    }
+    Ok(loaded)
+}
+
+fn merge(base: &mut Config, o: Config) {
+    macro_rules! take {
+        ($($f:ident),*) => { $( if o.$f.is_some() { base.$f = o.$f; } )* };
+    }
+    take!(model, mode, effort, max_turns, max_tokens, output_limit, theme, borders);
+    for (k, v) in o.providers {
+        base.providers.insert(k, v);
+    }
+    if o.web_search.searxng_url.is_some() {
+        base.web_search.searxng_url = o.web_search.searxng_url;
+    }
+    base.permissions.allow.extend(o.permissions.allow);
+    base.permissions.deny.extend(o.permissions.deny);
+}
+
+/// Instruction files: the global PIGEON.md, then PIGEON.md / AGENTS.md /
+/// CLAUDE.md in every directory from the filesystem root down to `cwd`.
+pub fn instruction_files(dirs: &Dirs, cwd: &Path) -> Vec<InstructionFile> {
+    let mut out = Vec::new();
+    let mut push = |p: PathBuf| {
+        if let Ok(c) = std::fs::read_to_string(&p) {
+            if !c.trim().is_empty() {
+                out.push(InstructionFile { path: p, content: c });
+            }
+        }
+    };
+    push(dirs.config.join("PIGEON.md"));
+    let mut chain: Vec<&Path> = cwd.ancestors().collect();
+    chain.reverse();
+    for d in chain {
+        for name in ["PIGEON.md", "AGENTS.md", "CLAUDE.md"] {
+            push(d.join(name));
+        }
+    }
+    out
+}
+
+/// A resolved model choice.
+#[derive(Clone, Debug)]
+pub struct ModelChoice {
+    pub spec: ProviderSpec,
+    pub model: String,
+    pub label: String,
+    pub effort: Option<String>,
+}
+
+/// Names of every provider: presets plus custom ones from config.
+pub fn provider_names(cfg: &Config) -> Vec<String> {
+    let mut v: Vec<String> = presets::PRESETS.iter().map(|p| p.name.to_string()).collect();
+    for k in cfg.providers.keys() {
+        if !v.contains(k) {
+            v.push(k.clone());
+        }
+    }
+    v
+}
+
+/// Build the provider spec for `name`, applying config overrides and finding the key.
+pub fn provider_spec(cfg: &Config, name: &str) -> Result<ProviderSpec> {
+    let pc = cfg.providers.get(name).cloned().unwrap_or_default();
+    let mut spec = match presets::preset(name) {
+        Some(p) => ProviderSpec::from_preset(p, None),
+        None => {
+            let kind: Kind = pc
+                .kind
+                .as_deref()
+                .ok_or_else(|| anyhow!("unknown provider '{name}'. Known: {}. Custom providers need `kind` and `base_url` in [providers.{name}].", provider_names(cfg).join(", ")))?
+                .parse()
+                .map_err(|e: String| anyhow!(e))?;
+            let base = pc.base_url.clone().ok_or_else(|| anyhow!("[providers.{name}] needs base_url"))?;
+            ProviderSpec {
+                name: name.into(),
+                kind,
+                base_url: base,
+                api_key: None,
+                max_completion_tokens: false,
+                stream_with_tools: true,
+                models_url: None,
+                headers: Vec::new(),
+            }
+        }
+    };
+    if let Some(b) = &pc.base_url {
+        spec.base_url = b.clone();
+    }
+    if let Some(v) = pc.max_completion_tokens {
+        spec.max_completion_tokens = v;
+    }
+    if let Some(v) = pc.stream_with_tools {
+        spec.stream_with_tools = v;
+    }
+    if pc.models_url.is_some() {
+        spec.models_url = pc.models_url.clone();
+    }
+    spec.headers = pc.headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    spec.api_key = keys::find(name, pc.key_env.as_deref()).map(|(k, _)| k);
+    Ok(spec)
+}
+
+/// Parse `provider:model`. The provider is the part before the first `:`
+/// (model ids may contain more colons, e.g. `ollama:gemma4:e4b`).
+pub fn resolve_model(cfg: &Config, name: &str) -> Result<ModelChoice> {
+    let (prov, model) = match name.split_once(':') {
+        Some((p, m)) if provider_names(cfg).iter().any(|n| n == p) => (p.to_string(), m.to_string()),
+        _ => {
+            if provider_names(cfg).iter().any(|n| n == name) {
+                let m = cfg
+                    .providers
+                    .get(name)
+                    .and_then(|p| p.default_model.clone())
+                    .or_else(|| presets::preset(name).and_then(|p| p.default_model.map(String::from)))
+                    .ok_or_else(|| anyhow!("pick a model for {name}, e.g. {name}:<model-id>"))?;
+                (name.to_string(), m)
+            } else {
+                bail!("'{name}' is not a known provider:model. Use e.g. anthropic:claude-opus-5-5 or ollama:<model>. Providers: {}", provider_names(cfg).join(", "));
+            }
+        }
+    };
+    if model.is_empty() {
+        bail!("no model given after '{prov}:'");
+    }
+    let spec = provider_spec(cfg, &prov)?;
+    let effort = cfg.providers.get(&prov).and_then(|p| p.effort.clone()).or_else(|| cfg.effort.clone());
+    Ok(ModelChoice { label: format!("{prov}:{model}"), spec, model, effort })
+}
+
+/// Model to use when none is configured: Anthropic if a key exists, otherwise
+/// the first model of a running local Ollama. `None` means ask the user.
+pub async fn default_model(cfg: &Config, http: &pigeon_providers::reqwest::Client) -> Option<String> {
+    if let Some(m) = &cfg.model {
+        return Some(m.clone());
+    }
+    if keys::find("anthropic", None).is_some() {
+        return Some("anthropic:claude-opus-5-5".into());
+    }
+    let spec = provider_spec(cfg, "ollama").ok()?;
+    let models = pigeon_providers::models::list_models(&spec, http).await.ok()?;
+    models.first().map(|m| format!("ollama:{}", m.id))
 }
 
 #[cfg(test)]
@@ -7,8 +269,49 @@ mod tests {
     use super::*;
 
     #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
+    fn parse_and_merge() {
+        let a: Config = toml::from_str(r#"
+model = "anthropic:claude-opus-5-5"
+[permissions]
+allow = ["shell:cargo test*"]
+[providers.my-vllm]
+kind = "openai_compat"
+base_url = "http://gpu:8000/v1"
+"#).unwrap();
+        let b: Config = toml::from_str("model = \"ollama:gemma4:e4b\"\n[permissions]\ndeny = [\"shell:rm*\"]\n").unwrap();
+        let mut m = a.clone();
+        merge(&mut m, b);
+        assert_eq!(m.model.as_deref(), Some("ollama:gemma4:e4b"));
+        assert_eq!(m.permissions.allow.len(), 1);
+        assert_eq!(m.permissions.deny.len(), 1);
+        assert!(toml::from_str::<Config>("nope = 1").is_err());
+    }
+
+    #[test]
+    fn resolves_models() {
+        let cfg: Config = toml::from_str("[providers.my-vllm]\nkind = \"openai_compat\"\nbase_url = \"http://gpu:8000/v1\"\n").unwrap();
+        let c = resolve_model(&cfg, "ollama:gemma4:e4b").unwrap();
+        assert_eq!(c.model, "gemma4:e4b");
+        assert_eq!(c.spec.base_url, "http://localhost:11434/v1");
+        let c = resolve_model(&cfg, "my-vllm:qwen").unwrap();
+        assert_eq!(c.spec.base_url, "http://gpu:8000/v1");
+        let c = resolve_model(&cfg, "anthropic").unwrap();
+        assert_eq!(c.model, "claude-opus-5-5");
+        assert!(resolve_model(&cfg, "nope:x").is_err());
+        assert!(resolve_model(&cfg, "openrouter").is_err());
+    }
+
+    #[test]
+    fn finds_instruction_files() {
+        let d = tempfile::tempdir().unwrap();
+        let sub = d.path().join("a/b");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(d.path().join("a/AGENTS.md"), "outer").unwrap();
+        std::fs::write(sub.join("PIGEON.md"), "inner").unwrap();
+        let dirs = Dirs { config: d.path().join("cfg"), data: d.path().join("data"), state: d.path().join("st") };
+        let f = instruction_files(&dirs, &sub);
+        assert_eq!(f.len(), 2);
+        assert_eq!(f[0].content, "outer");
+        assert_eq!(f[1].content, "inner");
     }
 }

@@ -1,6 +1,24 @@
 [package]
 name = "pigeon-config"
-version = "0.1.0"
-edition = "2024"
+description = "Pigeon configuration, API keys and instruction files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
 
 [dependencies]
+pigeon-core.workspace = true
+pigeon-providers.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+toml.workspace = true
+directories.workspace = true
+keyring.workspace = true
+tracing.workspace = true
+futures.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

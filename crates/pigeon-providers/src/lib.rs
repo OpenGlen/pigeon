@@ -14,6 +14,7 @@ use anyhow::Result;
 use pigeon_core::Provider;
 
 pub use http::Capture;
+pub use reqwest;
 pub use presets::{Kind, Preset, PRESETS};
 
 /// Everything needed to construct a provider.

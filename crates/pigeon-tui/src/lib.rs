@@ -1,14 +1,23 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
+//! Pigeon's terminal UI (work in progress).
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use pigeon_core::{Agent, AgentEvent};
+use tokio::sync::mpsc;
+
+pub struct TuiInit {
+    pub agent: Agent,
+    pub events: mpsc::UnboundedReceiver<AgentEvent>,
+    pub runtime: Arc<pigeon_config::Runtime>,
+    pub needs_model: bool,
+    pub resumed: bool,
+    pub open_resume_picker: bool,
+    pub read_only: bool,
+    pub cwd: PathBuf,
+    pub dirs: pigeon_config::Dirs,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
+pub async fn run(_init: TuiInit) -> anyhow::Result<()> {
+    anyhow::bail!("the TUI is not built yet; use -p")
 }

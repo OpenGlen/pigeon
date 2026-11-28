@@ -1,0 +1,166 @@
+//! Builds the agent from config + command line, shared by headless and TUI.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Context, Result, bail};
+use pigeon_config::{Dirs, NoProvider, Runtime};
+use pigeon_core::prompt::{EnvInfo, build_system_prompt};
+use pigeon_core::session::{self, SessionWriter};
+use pigeon_core::{Agent, AgentConfig, AgentEvent, Effort, Mode, PermissionState, ToolCtx};
+use pigeon_tools::HostExecutor;
+use tokio::sync::mpsc;
+
+use crate::args::Args;
+
+pub struct Built {
+    pub agent: Agent,
+    pub events: mpsc::UnboundedReceiver<AgentEvent>,
+    pub runtime: Arc<Runtime>,
+    /// True when no model could be chosen; the TUI opens the picker.
+    pub needs_model: bool,
+    pub resumed: bool,
+}
+
+pub fn find_session(dirs: &Dirs, cwd: &Path, id: &str) -> Result<PathBuf> {
+    let p = PathBuf::from(id);
+    if p.is_file() {
+        return Ok(p);
+    }
+    let here = session::list_sessions(&dirs.sessions_for(cwd));
+    if let Some(s) = here.iter().find(|s| s.id.starts_with(id)) {
+        return Ok(s.path.clone());
+    }
+    // Look in every project.
+    let root = dirs.data.join("sessions");
+    if let Ok(rd) = std::fs::read_dir(&root) {
+        for d in rd.flatten() {
+            if let Some(s) = session::list_sessions(&d.path()).into_iter().find(|s| s.id.starts_with(id)) {
+                return Ok(s.path);
+            }
+        }
+    }
+    bail!("no session matches '{id}'. `pigeon sessions` lists them.")
+}
+
+pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> Result<Built> {
+    let loaded = pigeon_config::load(&dirs, &cwd)?;
+    let cfg = loaded.config;
+    let mut runtime = Runtime::new(cfg.clone(), dirs.clone());
+    runtime.record = args.record.clone();
+    runtime.replay = args.replay.clone();
+
+    // Session: resume, continue, or new.
+    let sessions_dir = dirs.sessions_for(&cwd);
+    let mut history = Vec::new();
+    let mut session_model = None;
+    let resume_path = if args.continue_ {
+        Some(
+            session::list_sessions(&sessions_dir)
+                .first()
+                .map(|s| s.path.clone())
+                .context("no previous session in this directory")?,
+        )
+    } else {
+        match args.resume.as_deref() {
+            Some(id) if !id.is_empty() => Some(find_session(&dirs, &cwd, id)?),
+            _ => None,
+        }
+    };
+    if let Some(p) = &resume_path {
+        let (msgs, model) = session::load_messages(p)?;
+        history = msgs;
+        session_model = model;
+    }
+
+    // Model: flag, then the resumed session's, then config/default.
+    let model_name = match args.model.clone().or(session_model) {
+        Some(m) => Some(m),
+        None => pigeon_config::default_model(&cfg, &runtime.http).await,
+    };
+
+    let session = match &resume_path {
+        Some(p) => SessionWriter::open(p)?,
+        None => SessionWriter::create(&sessions_dir, &cwd, model_name.as_deref().unwrap_or("none"))?,
+    };
+    if args.debug_http {
+        let dir = session.path.with_extension("http");
+        *runtime.capture.lock().unwrap() = Some(Arc::new(pigeon_providers::Capture::new(dir)?));
+    }
+    let runtime = Arc::new(runtime);
+
+    let (provider, model, label, effort_cfg, needs_model): (Arc<dyn pigeon_core::Provider>, String, String, Option<String>, bool) =
+        match &model_name {
+            Some(m) => match runtime.provider(m) {
+                Ok((p, c)) => (p, c.model, c.label, c.effort, false),
+                Err(e) if interactive => {
+                    tracing::warn!("model {m}: {e:#}");
+                    (Arc::new(NoProvider), String::new(), format!("{m} (unavailable)"), None, true)
+                }
+                Err(e) => return Err(e),
+            },
+            None if interactive => (Arc::new(NoProvider), String::new(), "no model".into(), None, true),
+            None => bail!(
+                "No model is configured. Use --model provider:model (e.g. anthropic:claude-opus-5-5 or ollama:<model>), \
+                 or set `model` in {}. `pigeon doctor` shows what is available.",
+                dirs.config_file().display()
+            ),
+        };
+
+    let effort = args
+        .effort
+        .clone()
+        .or(effort_cfg)
+        .map(|e| e.parse::<Effort>())
+        .transpose()
+        .map_err(|e| anyhow::anyhow!(e))?;
+    let mode: Mode = args
+        .mode
+        .clone()
+        .or(cfg.mode.clone())
+        .map(|m| m.parse())
+        .transpose()
+        .map_err(|e: String| anyhow::anyhow!(e))?
+        .unwrap_or_default();
+
+    let executor = Arc::new(HostExecutor::new());
+    let mut ctx = ToolCtx::new(cwd.clone(), executor.clone());
+    let mut settings = BTreeMap::new();
+    if let Some(u) = &cfg.web_search.searxng_url {
+        settings.insert("searxng_url".to_string(), u.clone());
+    }
+    ctx.settings = Arc::new(settings);
+
+    let mut env = EnvInfo::detect(&cwd);
+    env.shell = executor.shell_name().to_string();
+    let files = pigeon_config::instruction_files(&dirs, &cwd);
+    let system_prompt = build_system_prompt(&env, &files);
+
+    let tools = pigeon_tools::default_tools(pigeon_tools::http_client());
+    let perms = Arc::new(Mutex::new(PermissionState::new(mode, &cfg.permissions.allow, &cfg.permissions.deny)));
+    let (tx, rx) = mpsc::unbounded_channel();
+    let config = AgentConfig {
+        model,
+        model_label: label,
+        system_prompt,
+        max_tokens: cfg.max_tokens.unwrap_or(32_000),
+        effort,
+        max_turns: args.max_turns.or(cfg.max_turns).unwrap_or(50),
+        output_limit: cfg.output_limit.unwrap_or(30_000),
+        step: args.step,
+        interactive,
+    };
+    let mut agent = Agent::new(provider, tools, perms, ctx, config, tx);
+    agent.messages = history;
+    agent.set_session(session);
+    tracing::info!(
+        model = %agent.config.model_label,
+        mode = mode.label(),
+        session = agent.session_id().unwrap_or(""),
+        instruction_files = files.len(),
+        "pigeon started in {}",
+        cwd.display()
+    );
+    Ok(Built { agent, events: rx, runtime, needs_model, resumed: resume_path.is_some() })
+}

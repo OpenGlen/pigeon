@@ -19,7 +19,7 @@ use crate::state::Store;
 use crate::state::timeline::{Item, ToolEntry, ToolState};
 use crate::theme::{MONO_FONT, tokens};
 use crate::ui::{self, Status};
-use crate::views::board::{status_label, status_of, verb};
+use crate::views::board::{status_label, status_of, tool_label, verb};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -334,9 +334,10 @@ impl AgentView {
             .child(ui::dot(dot))
             .child(
                 div()
-                    .font_family(MONO_FONT)
-                    .text_size(px(12.))
-                    .child(tl.name.clone()),
+                    .flex_none()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(12.5))
+                    .child(tool_label(&tl.name)),
             )
             .child(
                 div()
@@ -485,7 +486,7 @@ impl AgentView {
                                 .whitespace_nowrap()
                                 .text_ellipsis()
                                 .text_color(t.muted)
-                                .child(format!("{} {}{tail}", c.name, c.summary)),
+                                .child(format!("{} {}{tail}", tool_label(&c.name), c.summary)),
                         ),
                 );
             }

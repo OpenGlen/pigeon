@@ -21,6 +21,13 @@ use crate::provider::{Effort, Event, Provider, ProviderRequest, StopReason, Usag
 use crate::session::{Record, SessionWriter};
 use crate::tool::{Tool, ToolCtx, ToolKind, ToolOutput, ToolRegistry};
 
+/// Added to the system prompt while the session is in plan mode.
+const PLAN_MODE_PROMPT: &str = "\n\n# Plan only mode\nYou can read and search but not change anything. When asked to plan, \
+write the plan with todo_write before you answer: one item per step, in order, and on every item `subtasks` with its \
+concrete changes (files, functions, tests). End with a verification step. Once the plan is written, stop: don't try \
+to make the changes (edits and commands are refused in this mode) and don't keep researching. Answer with a short \
+summary of the plan and any questions; the user switches mode to carry it out.";
+
 #[derive(Clone, Debug)]
 pub struct AgentConfig {
     /// Model id sent to the provider, e.g. `claude-opus-5-5`.
@@ -475,6 +482,14 @@ impl Agent {
             .collect();
         prune_images(&mut messages, self.config.keep_images);
         let mut system = self.config.system_prompt.clone();
+        if self
+            .permissions
+            .lock()
+            .map(|p| p.mode == Mode::Plan)
+            .unwrap_or(false)
+        {
+            system.push_str(PLAN_MODE_PROMPT);
+        }
         for s in &self.tool_sources {
             if let Some(extra) = s.prompt_section() {
                 system.push_str("\n\n");
@@ -776,6 +791,7 @@ impl Agent {
     }
 
     fn finish(&mut self, stop: StopReason, started: Instant) -> StopReason {
+        self.adopt_plan_from_answer();
         let duration_ms = started.elapsed().as_millis();
         info!(stop = %stop.label(), ms = duration_ms as u64, "request finished");
         self.emit(AgentEvent::TurnFinished {
@@ -783,6 +799,51 @@ impl Agent {
             duration_ms,
         });
         stop
+    }
+
+    /// In plan mode, a plan written as a checklist in the answer (instead of
+    /// with `todo_write`) still becomes the task list.
+    fn adopt_plan_from_answer(&mut self) {
+        let plan_mode = self
+            .permissions
+            .lock()
+            .map(|p| p.mode == Mode::Plan)
+            .unwrap_or(false);
+        if !plan_mode {
+            return;
+        }
+        // This turn: the messages after the user's last prompt.
+        let start = self
+            .messages
+            .iter()
+            .rposition(|m| {
+                m.role == Role::User && m.content.iter().any(|b| matches!(b, Block::Text { .. }))
+            })
+            .unwrap_or(0);
+        let turn = &self.messages[start..];
+        let wrote_plan = turn.iter().any(|m| {
+            m.content
+                .iter()
+                .any(|b| matches!(b, Block::ToolCall { name, .. } if name == "todo_write" || name == "task"))
+        });
+        if wrote_plan {
+            return;
+        }
+        let answer: String = turn
+            .iter()
+            .filter(|m| m.role == Role::Assistant)
+            .flat_map(|m| m.content.iter())
+            .filter_map(|b| match b {
+                Block::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let todos = crate::services::checklist_from_markdown(&answer);
+        if todos.len() >= 2 {
+            self.emit(AgentEvent::Todos(todos.clone()));
+            self.record(Record::Todos { todos });
+        }
     }
 
     async fn step_gate(&self, what: String, cancel: &CancellationToken) -> StepReply {
@@ -1769,6 +1830,31 @@ mod tests {
         assert!(
             matches!(&a.messages[2].content[0], Block::ToolResult { is_error: true, output, .. } if output.contains("plan mode"))
         );
+    }
+
+    #[tokio::test]
+    async fn plan_mode_checklist_answer_becomes_the_task_list() {
+        let answer = "Plan:\n- [ ] Add the flag\n  - [ ] cli.py: add --verbose\n- [ ] Verify\n  - [ ] run it";
+        let (mut a, mut rx, _) = agent(vec![MockProvider::text(answer)], Mode::Plan, true);
+        a.run("plan it".into(), CancellationToken::new()).await;
+        let mut got = None;
+        while let Ok(ev) = rx.try_recv() {
+            if let AgentEvent::Todos(t) = ev {
+                got = Some(t);
+            }
+        }
+        let t = got.expect("a task list");
+        assert_eq!(t.len(), 2);
+        assert_eq!(t[0].subtasks[0].content, "cli.py: add --verbose");
+        // Plan mode tells the model to write the plan with todo_write.
+        assert!(a.build_request().system.contains("Plan only mode"));
+        // Outside plan mode a checklist answer is left alone.
+        let (mut b, mut rx, _) = agent(vec![MockProvider::text(answer)], Mode::Default, true);
+        b.run("plan it".into(), CancellationToken::new()).await;
+        while let Ok(ev) = rx.try_recv() {
+            assert!(!matches!(ev, AgentEvent::Todos(_)));
+        }
+        assert!(!b.build_request().system.contains("Plan only mode"));
     }
 
     #[tokio::test]

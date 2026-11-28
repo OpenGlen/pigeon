@@ -446,7 +446,7 @@ Exit codes in headless mode: 0 done, 1 error, 2 refused, 3 max turns reached, 13
 | 1 | This document |
 | 2 ✓ | Skills (`skills/*/SKILL.md`, loaded on demand), sub-agents (`agents/*.md`, `task` tool), todo tool, ask-user tool (see 16) |
 | 3 ✓ | MCP client (`rmcp`; stdio and streamable HTTP), deferred tool loading, browser control through Playwright MCP or chrome-devtools-mcp (see 17) |
-| 4 | Background processes, LSP diagnostics after edits, debugger (DAP) tool |
+| 4 ✓ | Background processes, LSP diagnostics after edits and the `lsp` tool, debugger (DAP) tool (see 18) |
 | 5 | Images in messages, screenshots, desktop control |
 | 6 | Memory, hooks, automatic compaction, prompt caching tuning, cost tracking |
 | 7 | Sandbox backend for `Executor` (design pending from the owner; microsandbox is the candidate), git worktrees, scheduled runs |
@@ -493,4 +493,28 @@ New crate `pigeon-mcp` (rmcp 3.12, client features plus a test server binary `pi
 | Surfaces | CLI `pigeon mcp …`, TUI `/mcp` + status hint, pigeond `mcp.*` methods + `AgentInfo.mcp` + `mcp.login_done`, desktop MCP screen and agent chips, sub-agents get the parent's MCP tools filtered by their `tools` (`mcp__x__*` allowed). |
 
 Verified live: your gitnexus server's 13 tools listed; Playwright (headless) opened a local page, read it and saved a real screenshot; Chrome DevTools read the page's console. Not verified live: the OAuth browser flow against a hosted server.
+
+---
+
+## 18. Phase 4: background processes, code intelligence, debugger (built 2026-11-28)
+
+| Piece | Where | Notes |
+|---|---|---|
+| Process table | pigeon-core/process.rs | One per agent (sub-agents share it); ids `bg_1`, `bg_2`, …; output to `<state>/processes/<agent>/<id>.log` plus an in-memory copy. `Executor::spawn_child` starts commands in their own process group; `kill_tree` ends the group. Everything stops with the agent: pigeond stop/archive, TUI exit, end of a headless run (`ToolCtx::stop_background`, which also runs `on_stop` hooks such as the debug session). |
+| Shell changes | pigeon-tools/shell.rs | `run_in_background: true` returns at once with the id. A foreground command that reaches its timeout moves to the background instead of being killed. |
+| Process tools | pigeon-tools/processes.rs | `process_output {id, all?, filter?}` (new output since the last read, status, exit code), `process_stop {id}`, `process_list`; none ask (the agent started the processes). `AgentEvent::Process`. |
+| LSP client | pigeon-lsp | Content-Length framing (`framing.rs`, shared with DAP); `LspClient` (initialize, didOpen/didChange/didSave, `workspace/configuration` answered from settings, publishDiagnostics with per-file generations). `LspHub`: built-in servers rust-analyzer, typescript-language-server, pyright, gopls, clangd plus `[lsp.servers.<name>]`; started on first use per file type; up to 3 restarts. |
+| Diagnostics after edits | `CodeIntel::after_write` | `write_file`/`edit_file` wait for the server's report (until it settles; longer while a new server indexes, `[lsp] diagnostics_wait_ms`, default 1500) and append new problems (first 20) or "No problems left". `AgentEvent::Diagnostics`. |
+| `lsp` tool | pigeon-lsp/tool.rs | Read kind. definition, references, hover, document_symbols, workspace_symbols, implementation, incoming_calls, outgoing_calls, diagnostics. 1-based line plus `symbol` (name on that line) or `character`. Retries once while a new server is still indexing. |
+| Installs | pigeon-lsp/install.rs, pigeon-dap/presets.rs | A missing server or debugger is offered once per session as a question under the tool step ("Install" / "Not now"); the command shown is run as a visible process (10 min limit). Commands with sudo, doas, su, pkexec or runas are refused. `pigeon lsp status`, `pigeon lsp install <name>`. |
+| DAP client | pigeon-dap/session.rs | stdio or TCP; initialize → launch (its response may come after configurationDone, as with debugpy) → `initialized` → breakpoints → exception filters → configurationDone. Reverse requests: `startDebugging` opens a child connection and configures it (js-debug), `runInTerminal` starts the program directly. Adapters run in their own session (`setsid`) so a debuggee can't take the terminal from the TUI; stop disconnects with `terminateDebuggee` and kills the adapter's process group. Errors use `body.error.format` when given. |
+| Debuggers | pigeon-dap/presets.rs | Python: debugpy (the user's interpreter if it has debugpy, else a venv in `<data>/adapters/debugpy`; `python` launch argument = the project's venv or python3). Go: Delve `dlv dap --listen=127.0.0.1:0`, `outputMode: remote`; installs the Delve release made for the installed Go (`v1.<minor+2>`, else latest). Rust/C/C++: CodeLLDB from `<data>/adapters/codelldb` (stdio), else `lldb-dap` on PATH; Cargo projects are built first (`cargo build --message-format=json-render-diagnostics`) and the executable is debugged; `bin` picks one of several. JS/TS: js-debug `dapDebugServer.js` (TCP, child sessions), `pwa-node`. Evaluate uses `watch` for LLDB (its REPL runs debugger commands). |
+| `debug` tool | pigeon-dap/tool.rs | Actions launch, set_breakpoints, continue, next, step_in, step_out, pause, wait, stack, variables, evaluate, stop. New `Tool::kind_for`: launch is Execute (asks; "always allow" saves `launch <program>`), the rest are Read. Each step reports location, the source line, the stack, locals and new program output; an exited program ends the session. Main agent only. `DebugSlot` keeps the session and the last `DebugInfo`. |
+| Surfaces | TUI, desktop, pigeond | TUI tabs Processes, Problems, Debug (opens when a session starts; code around the stopped line, stack, variables), status bar counts, `/tasks [stop ID]`, `/debug [stop]` (the Events tab moved to `/events`). Desktop: Processes (Stop, tail), Problems and Debug (Stop) in the agent workspace; error count and "debugging" on board cards. pigeond: `AgentInfo.processes/problems/debug`, `processes.output`, `processes.stop`, `debug.stop`. |
+
+Tests: a fake language server and a fake debug adapter (both test-only binaries, stdio; the adapter also speaks TCP with a js-debug-style child session), plus tests against the real debugpy 1.8, Delve 1.26, js-debug 1.140 and CodeLLDB 1.12 that are skipped when they aren't installed.
+
+Verified live in the TUI with qwen-plus: a background HTTP server started, read and stopped; rust-analyzer installed through the question card, a type error reported after an edit, and `lsp definition` found the function; a Python off-by-one bug found by stopping at a breakpoint and reading the variables, then `/debug stop`.
+
+Fixed while building: the install question was not shown in the TUI (its id matched no step); diagnostics arrived as an empty list first and the real list later; a debuggee took over the terminal's foreground process group and the TUI stopped receiving keys.
 

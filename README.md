@@ -97,6 +97,9 @@ Pigeon also reads instruction files into its system prompt: `~/.config/pigeon/PI
 | `ask_user` | Ask you a question with 2–4 options (or your own answer) | no |
 | `skill` | Load a skill's instructions | no |
 | `task` | Start a sub-agent and return its report | no (what it does asks as usual) |
+| `process_output`, `process_stop`, `process_list` | Read, stop and list commands running in the background | no |
+| `lsp` | Ask the language server: definition, references, hover, symbols, implementations, callers and callees, current problems | no |
+| `debug` | Run a program under a debugger: breakpoints, stepping, variables, expressions | launching asks; stepping and inspecting don't |
 
 Anything outside the project directory always asks, except in bypass mode. Files inside skill folders can be read without asking.
 
@@ -133,6 +136,24 @@ Servers come from `[mcp.servers.<name>]` in Pigeon's config (global or `.pigeon/
 - In the TUI, `/mcp` shows server status (`/mcp retry NAME`, `/mcp login NAME`). The desktop app has an MCP screen for all of this.
 
 **Questions**: when an agent asks you something (`ask_user`), answer in the TUI, the desktop app, `pigeon agents new --watch`, or with `pigeon questions answer <id> <number|label|text>`. In headless runs (`pigeon -p`) the agent is told no one is there and decides itself.
+
+## Background commands, code intelligence and debugging
+
+**Background commands.** Agents start dev servers, watchers and long builds with `shell` and `run_in_background`, then read their output with `process_output` and end them with `process_stop`. A command that runs past its timeout moves to the background instead of being killed. They all stop when the agent stops, is archived, or the TUI exits. See them in the TUI's Processes tab (`/tasks`, `/tasks stop bg_1`) or the desktop app's Processes tab.
+
+**Language servers.** After every `write_file` or `edit_file`, the language server's new errors and warnings are added to the result, so the agent sees a type error right after making it. The `lsp` tool answers code-navigation questions. Built in: rust-analyzer (`.rs`), typescript-language-server (`.ts`, `.tsx`, `.js`, `.jsx`), pyright (`.py`), gopls (`.go`) and clangd (`.c`, `.cpp`, `.h`). When one is missing, Pigeon asks once whether to install it and shows the exact command (never with sudo). `pigeon lsp status` lists them; `pigeon lsp install rust-analyzer` installs one. Add or change servers:
+
+```toml
+[lsp]
+diagnostics_wait_ms = 1500   # how long an edit waits for the server's report
+disabled = ["clangd"]
+
+[lsp.servers.zls]
+command = "zls"
+extensions = { ".zig" = "zig" }
+```
+
+**Debugger.** With the `debug` tool, an agent sets breakpoints, launches the program, steps through it and reads variables and expressions. You watch in the Debug tab (TUI) or panel (desktop) and can stop it (`/debug stop`, or Stop). Supported: Python (debugpy), Go (Delve), Rust, C and C++ (CodeLLDB, or `lldb-dap` if it's on your PATH; Cargo projects are built first) and JavaScript/TypeScript on Node (js-debug). Missing debuggers are offered for install the same way: debugpy into a venv, CodeLLDB and js-debug from their GitHub releases (all three under `~/.local/share/pigeon/adapters`), and Delve with `go install`.
 
 ## Permission modes
 

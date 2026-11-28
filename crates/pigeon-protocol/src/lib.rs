@@ -1,0 +1,414 @@
+//! The protocol between `pigeond` and its clients (desktop app, TUI, CLI).
+//!
+//! Transport: a local socket (Unix domain socket, or a named pipe on Windows)
+//! carrying JSON-RPC 2.0, one JSON object per line. The server also sends
+//! `event` notifications to clients that called `events.subscribe`.
+
+use std::path::PathBuf;
+
+use pigeon_core::events::ApprovalRequest;
+use pigeon_core::{Message, Usage};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Bumped when a change breaks older clients.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+pub mod methods {
+    pub const DAEMON_STATUS: &str = "daemon.status";
+    pub const DAEMON_SHUTDOWN: &str = "daemon.shutdown";
+    pub const AGENTS_LIST: &str = "agents.list";
+    pub const AGENTS_CREATE: &str = "agents.create";
+    pub const AGENTS_SEND: &str = "agents.send";
+    pub const AGENTS_STOP: &str = "agents.stop";
+    pub const AGENTS_ARCHIVE: &str = "agents.archive";
+    pub const AGENTS_SET_MODEL: &str = "agents.set_model";
+    pub const AGENTS_SET_MODE: &str = "agents.set_mode";
+    pub const AGENTS_HISTORY: &str = "agents.history";
+    pub const APPROVALS_LIST: &str = "approvals.list";
+    pub const APPROVALS_ANSWER: &str = "approvals.answer";
+    pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
+    pub const SESSIONS_LIST: &str = "sessions.list";
+    pub const PROVIDERS_LIST: &str = "providers.list";
+    pub const RULES_LIST: &str = "rules.list";
+    pub const RULES_ADD: &str = "rules.add";
+    pub const RULES_REMOVE: &str = "rules.remove";
+    pub const LEDGER_SUMMARY: &str = "ledger.summary";
+}
+
+/// Event kinds carried in [`EventEnvelope::kind`].
+pub mod kinds {
+    /// An `AgentEvent` from the agent loop; `data` is its JSON form.
+    pub const AGENT: &str = "agent";
+    pub const AGENT_CREATED: &str = "agent.created";
+    pub const AGENT_UPDATED: &str = "agent.updated";
+    pub const AGENT_REMOVED: &str = "agent.removed";
+    pub const APPROVAL_ADDED: &str = "approval.added";
+    pub const APPROVAL_RESOLVED: &str = "approval.resolved";
+    pub const FILE_CONFLICT: &str = "file.conflict";
+    /// The client fell behind and missed events; it should re-fetch lists.
+    pub const LAGGED: &str = "lagged";
+}
+
+// ------------------------------------------------------------------ JSON-RPC
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Request {
+    pub jsonrpc: String,
+    pub id: u64,
+    pub method: String,
+    #[serde(default)]
+    pub params: Value,
+}
+
+impl Request {
+    pub fn new(id: u64, method: &str, params: Value) -> Self {
+        Self { jsonrpc: "2.0".into(), id, method: method.into(), params }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RpcError {
+    pub code: i64,
+    pub message: String,
+}
+
+pub mod codes {
+    pub const PARSE_ERROR: i64 = -32700;
+    pub const INVALID_REQUEST: i64 = -32600;
+    pub const METHOD_NOT_FOUND: i64 = -32601;
+    pub const INVALID_PARAMS: i64 = -32602;
+    pub const INTERNAL: i64 = -32603;
+    /// Application errors (unknown agent, bad model…).
+    pub const FAILED: i64 = -32000;
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Response {
+    pub jsonrpc: String,
+    pub id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<RpcError>,
+}
+
+impl Response {
+    pub fn ok(id: u64, result: Value) -> Self {
+        Self { jsonrpc: "2.0".into(), id, result: Some(result), error: None }
+    }
+    pub fn err(id: u64, code: i64, message: impl Into<String>) -> Self {
+        Self { jsonrpc: "2.0".into(), id, result: None, error: Some(RpcError { code, message: message.into() }) }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Notification {
+    pub jsonrpc: String,
+    pub method: String,
+    pub params: EventEnvelope,
+}
+
+impl Notification {
+    pub fn event(e: EventEnvelope) -> Self {
+        Self { jsonrpc: "2.0".into(), method: "event".into(), params: e }
+    }
+}
+
+/// Anything the server sends.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ServerMessage {
+    Response(Response),
+    Notification(Notification),
+}
+
+/// One event, numbered so a reconnecting client can ask for what it missed.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EventEnvelope {
+    pub seq: u64,
+    pub ts: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    pub kind: String,
+    pub data: Value,
+}
+
+// ------------------------------------------------------------------ data
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentStatus {
+    /// Working on a request.
+    Running,
+    /// Waiting for an approval.
+    Waiting,
+    /// Finished its last request; can take another.
+    Done,
+    /// Stopped by the user or a limit.
+    Stopped,
+    /// The last request ended with an error.
+    Failed,
+}
+
+impl AgentStatus {
+    pub fn label(&self) -> &'static str {
+        match self {
+            AgentStatus::Running => "running",
+            AgentStatus::Waiting => "waiting",
+            AgentStatus::Done => "done",
+            AgentStatus::Stopped => "stopped",
+            AgentStatus::Failed => "failed",
+        }
+    }
+    pub fn is_active(&self) -> bool {
+        matches!(self, AgentStatus::Running | AgentStatus::Waiting)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AgentInfo {
+    pub id: String,
+    pub title: String,
+    pub project: String,
+    /// `provider:model`
+    pub model: String,
+    pub mode: String,
+    pub status: AgentStatus,
+    pub created: String,
+    pub updated: String,
+    /// Tool calls made so far.
+    pub steps: u32,
+    pub usage: Usage,
+    /// Estimated cost in USD, when the model's price is known.
+    pub cost: Option<f64>,
+    /// Input tokens of the latest request (how full the context is).
+    pub context_tokens: u64,
+    pub session_id: String,
+    /// Messages waiting to be sent after the current request.
+    pub queued: usize,
+    /// The latest tool calls, newest last: (tool, summary, result summary).
+    pub recent: Vec<RecentStep>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RecentStep {
+    pub tool: String,
+    pub summary: String,
+    pub result: Option<String>,
+    pub is_error: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CreateAgent {
+    /// Project directory (absolute, or relative to the daemon's cwd).
+    pub project: String,
+    /// First message. Optional: an agent can start idle.
+    #[serde(default)]
+    pub prompt: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AgentRef {
+    pub agent_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SendMessage {
+    pub agent_id: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SetModel {
+    pub agent_id: String,
+    pub model: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SetMode {
+    pub agent_id: String,
+    pub mode: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct History {
+    pub messages: Vec<Message>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ApprovalInfo {
+    pub id: String,
+    pub agent_id: String,
+    pub agent_title: String,
+    pub project: String,
+    pub created: String,
+    pub request: ApprovalRequest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answer {
+    AllowOnce,
+    /// Allow, and save a rule in the project's `.pigeon/config.toml`.
+    AllowProject,
+    /// Allow, and save a rule in the global `config.toml`.
+    AllowGlobal,
+    Deny,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AnswerApproval {
+    pub approval_id: String,
+    pub answer: Answer,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Subscribe {
+    /// Send stored events after this sequence number first (reconnect).
+    #[serde(default)]
+    pub after_seq: Option<u64>,
+    /// Only events for this agent (plus approval and daemon events).
+    #[serde(default)]
+    pub agent_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DaemonStatus {
+    pub version: String,
+    pub protocol: u32,
+    pub pid: u32,
+    pub started: String,
+    pub endpoint: String,
+    pub agents: usize,
+    pub running: usize,
+    pub waiting: usize,
+    pub clients: usize,
+    pub spend_today: f64,
+    pub last_seq: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ProjectRef {
+    #[serde(default)]
+    pub project: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RuleChange {
+    /// `None` changes the global config.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// `allow` or `deny`
+    pub effect: String,
+    pub rule: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RuleInfo {
+    pub effect: String,
+    pub rule: String,
+    /// `global` or `project`
+    pub scope: String,
+    pub file: String,
+    pub hits: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SessionSummary {
+    pub id: String,
+    pub path: String,
+    pub title: String,
+    pub turns: usize,
+    pub model: String,
+    pub modified: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProviderSummary {
+    pub name: String,
+    pub label: String,
+    pub key: Option<String>,
+    pub needs_key: bool,
+    pub base_url: String,
+    pub models: Vec<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct LedgerSummary {
+    pub spend_today: f64,
+    pub spend_month: f64,
+    pub model_calls_today: u64,
+    pub tool_calls_today: u64,
+    pub denied_today: u64,
+    /// Commands and paths approved by hand most often in the last 7 days.
+    pub asked_often: Vec<AskedOften>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AskedOften {
+    pub tool: String,
+    pub subject: String,
+    pub count: u64,
+    pub projects: u64,
+}
+
+// ------------------------------------------------------------------ endpoint
+
+/// Where `pigeond` listens. `PIGEON_SOCKET` overrides the default.
+pub fn default_endpoint() -> PathBuf {
+    if let Some(p) = std::env::var_os("PIGEON_SOCKET") {
+        return PathBuf::from(p);
+    }
+    #[cfg(windows)]
+    {
+        let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
+        let user: String = user.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        PathBuf::from(format!(r"\\.\pipe\pigeon-{user}"))
+    }
+    #[cfg(unix)]
+    {
+        let base = match std::env::var_os("XDG_RUNTIME_DIR") {
+            Some(d) if !d.is_empty() => PathBuf::from(d).join("pigeon"),
+            _ => {
+                // SAFETY: getuid has no preconditions.
+                let uid = unsafe { libc::getuid() };
+                std::env::temp_dir().join(format!("pigeon-{uid}"))
+            }
+        };
+        base.join("pigeond.sock")
+    }
+}
+
+/// Encode one message as a line.
+pub fn encode<T: Serialize>(msg: &T) -> String {
+    let mut s = serde_json::to_string(msg).expect("protocol messages serialize");
+    s.push('\n');
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn server_messages_roundtrip() {
+        let r = encode(&Response::ok(3, json!({"a":1})));
+        assert!(matches!(serde_json::from_str::<ServerMessage>(r.trim()).unwrap(), ServerMessage::Response(x) if x.id == 3));
+        let n = encode(&Notification::event(EventEnvelope { seq: 9, ts: "t".into(), agent_id: None, kind: kinds::LAGGED.into(), data: json!({}) }));
+        assert!(matches!(serde_json::from_str::<ServerMessage>(n.trim()).unwrap(), ServerMessage::Notification(x) if x.params.seq == 9));
+        let a: AnswerApproval = serde_json::from_value(json!({"approval_id":"x","answer":"allow_project"})).unwrap();
+        assert_eq!(a.answer, Answer::AllowProject);
+    }
+}

@@ -1,0 +1,259 @@
+//! The local socket server: JSON-RPC requests in, responses and events out.
+
+use std::sync::atomic::Ordering;
+
+use anyhow::{Result, bail};
+use pigeon_protocol::{
+    AgentRef, AnswerApproval, CreateAgent, EventEnvelope, History, Notification, ProjectRef, Request, Response,
+    RuleChange, SendMessage, SetMode, SetModel, Subscribe, codes, encode, kinds, methods,
+};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc;
+
+use crate::Daemon;
+
+fn params<T: DeserializeOwned>(v: Value) -> Result<T, Response> {
+    let v = if v.is_null() { json!({}) } else { v };
+    serde_json::from_value(v).map_err(|e| Response::err(0, codes::INVALID_PARAMS, format!("invalid params: {e}")))
+}
+
+async fn dispatch(d: &Daemon, req: Request, out: &mpsc::UnboundedSender<String>) -> Response {
+    let id = req.id;
+    let res: Result<Value, Response> = async {
+        let fail = |e: anyhow::Error| Response::err(id, codes::FAILED, format!("{e:#}"));
+        let to = |v: anyhow::Result<Value>| v.map_err(fail);
+        Ok(match req.method.as_str() {
+            methods::DAEMON_STATUS => serde_json::to_value(d.status()).unwrap(),
+            methods::DAEMON_SHUTDOWN => {
+                d.0.shutdown.cancel();
+                json!({"ok": true})
+            }
+            methods::AGENTS_LIST => serde_json::to_value(d.list_agents()).unwrap(),
+            methods::AGENTS_CREATE => {
+                let p: CreateAgent = params(req.params)?;
+                to(d.create_agent(p).await.map(|i| serde_json::to_value(i).unwrap()))?
+            }
+            methods::AGENTS_SEND => {
+                let p: SendMessage = params(req.params)?;
+                to(d.send(&p.agent_id, p.text).map(|_| json!({"ok": true})))?
+            }
+            methods::AGENTS_STOP => {
+                let p: AgentRef = params(req.params)?;
+                to(d.stop(&p.agent_id).map(|_| json!({"ok": true})))?
+            }
+            methods::AGENTS_ARCHIVE => {
+                let p: AgentRef = params(req.params)?;
+                to(d.archive(&p.agent_id).map(|_| json!({"ok": true})))?
+            }
+            methods::AGENTS_SET_MODEL => {
+                let p: SetModel = params(req.params)?;
+                to(d.set_model(&p.agent_id, &p.model).map(|i| serde_json::to_value(i).unwrap()))?
+            }
+            methods::AGENTS_SET_MODE => {
+                let p: SetMode = params(req.params)?;
+                to(d.set_mode(&p.agent_id, &p.mode).map(|i| serde_json::to_value(i).unwrap()))?
+            }
+            methods::AGENTS_HISTORY => {
+                let p: AgentRef = params(req.params)?;
+                to(d.history(&p.agent_id).map(|m| serde_json::to_value(History { messages: m }).unwrap()))?
+            }
+            methods::APPROVALS_LIST => serde_json::to_value(d.list_approvals()).unwrap(),
+            methods::APPROVALS_ANSWER => {
+                let p: AnswerApproval = params(req.params)?;
+                to(d.answer(&p.approval_id, p.answer, p.note).map(|_| json!({"ok": true})))?
+            }
+            methods::EVENTS_SUBSCRIBE => {
+                let p: Subscribe = params(req.params)?;
+                subscribe(d, p, out.clone());
+                json!({"last_seq": d.0.bus.last_seq()})
+            }
+            methods::SESSIONS_LIST => {
+                let p: ProjectRef = params(req.params)?;
+                let project = p.project.unwrap_or_else(|| ".".into());
+                to(d.sessions(&project).map(|s| serde_json::to_value(s).unwrap()))?
+            }
+            methods::PROVIDERS_LIST => {
+                let p: ProjectRef = params(req.params)?;
+                to(d.providers(p.project.as_deref()).await.map(|s| serde_json::to_value(s).unwrap()))?
+            }
+            methods::RULES_LIST => {
+                let p: ProjectRef = params(req.params)?;
+                to(d.rules(p.project.as_deref()).map(|s| serde_json::to_value(s).unwrap()))?
+            }
+            methods::RULES_ADD | methods::RULES_REMOVE => {
+                let p: RuleChange = params(req.params)?;
+                let add = req.method == methods::RULES_ADD;
+                to(d.change_rule(p.project.as_deref(), &p.effect, &p.rule, add).map(|c| json!({"changed": c})))?
+            }
+            methods::LEDGER_SUMMARY => serde_json::to_value(d.ledger_summary()).unwrap(),
+            other => return Err(Response::err(id, codes::METHOD_NOT_FOUND, format!("unknown method {other}"))),
+        })
+    }
+    .await;
+    match res {
+        Ok(v) => Response::ok(id, v),
+        Err(mut r) => {
+            r.id = id;
+            r
+        }
+    }
+}
+
+fn wanted(e: &EventEnvelope, agent: &Option<String>) -> bool {
+    match agent {
+        None => true,
+        Some(a) => e.agent_id.as_deref() == Some(a.as_str()) || e.kind.starts_with("approval.") || e.kind == kinds::FILE_CONFLICT,
+    }
+}
+
+fn subscribe(d: &Daemon, p: Subscribe, out: mpsc::UnboundedSender<String>) {
+    let (backlog, mut rx) = d.0.bus.subscribe(p.after_seq);
+    let agent = p.agent_id;
+    tokio::spawn(async move {
+        for e in backlog {
+            if wanted(&e, &agent) && out.send(encode(&Notification::event(e))).is_err() {
+                return;
+            }
+        }
+        loop {
+            match rx.recv().await {
+                Ok(e) => {
+                    if wanted(&e, &agent) && out.send(encode(&Notification::event(e))).is_err() {
+                        return;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                    let e = EventEnvelope {
+                        seq: 0,
+                        ts: chrono::Local::now().to_rfc3339(),
+                        agent_id: None,
+                        kind: kinds::LAGGED.into(),
+                        data: json!({"missed": n}),
+                    };
+                    if out.send(encode(&Notification::event(e))).is_err() {
+                        return;
+                    }
+                }
+                Err(_) => return,
+            }
+        }
+    });
+}
+
+/// Serve one client connection until it closes.
+pub async fn handle<S>(d: Daemon, stream: S)
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
+    d.0.clients.fetch_add(1, Ordering::SeqCst);
+    d.touch();
+    let (r, mut w) = tokio::io::split(stream);
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let writer = tokio::spawn(async move {
+        while let Some(line) = rx.recv().await {
+            if w.write_all(line.as_bytes()).await.is_err() {
+                break;
+            }
+            let _ = w.flush().await;
+        }
+    });
+    let mut lines = BufReader::new(r).lines();
+    loop {
+        let line = tokio::select! {
+            l = lines.next_line() => l,
+            _ = d.0.shutdown.cancelled() => break,
+        };
+        let Ok(Some(line)) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        d.touch();
+        let resp = match serde_json::from_str::<Request>(&line) {
+            Ok(req) => {
+                tracing::debug!(method = %req.method, id = req.id, "request");
+                dispatch(&d, req, &tx).await
+            }
+            Err(e) => Response::err(0, codes::PARSE_ERROR, format!("could not parse request: {e}")),
+        };
+        if tx.send(encode(&resp)).is_err() {
+            break;
+        }
+    }
+    drop(tx);
+    let _ = writer.await;
+    d.0.clients.fetch_sub(1, Ordering::SeqCst);
+    d.touch();
+}
+
+/// Stop when idle for `idle` (no running agents, no pending approvals, no clients).
+pub fn spawn_idle_watch(d: Daemon, idle: std::time::Duration) {
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
+                _ = d.0.shutdown.cancelled() => return,
+            }
+            if d.is_idle() && d.idle_for() >= idle {
+                tracing::info!("idle for {:?}; shutting down", d.idle_for());
+                d.0.shutdown.cancel();
+                return;
+            }
+        }
+    });
+}
+
+/// Listen on `endpoint` until shutdown.
+#[cfg(unix)]
+pub async fn serve(d: Daemon) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = d.0.opts.endpoint.clone();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    if path.exists() {
+        if tokio::net::UnixStream::connect(&path).await.is_ok() {
+            bail!("pigeond is already running at {}", path.display());
+        }
+        std::fs::remove_file(&path)?;
+    }
+    let listener = tokio::net::UnixListener::bind(&path)?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    tracing::info!("listening on {}", path.display());
+    loop {
+        tokio::select! {
+            r = listener.accept() => {
+                let (stream, _) = r?;
+                tokio::spawn(handle(d.clone(), stream));
+            }
+            _ = d.0.shutdown.cancelled() => break,
+        }
+    }
+    let _ = std::fs::remove_file(&path);
+    Ok(())
+}
+
+#[cfg(windows)]
+pub async fn serve(d: Daemon) -> Result<()> {
+    use tokio::net::windows::named_pipe::ServerOptions;
+    let name = d.0.opts.endpoint.display().to_string();
+    let mut server = match ServerOptions::new().first_pipe_instance(true).create(&name) {
+        Ok(s) => s,
+        Err(e) => bail!("pigeond is already running at {name} ({e})"),
+    };
+    tracing::info!("listening on {name}");
+    loop {
+        tokio::select! {
+            r = server.connect() => {
+                r?;
+                let connected = server;
+                server = ServerOptions::new().create(&name)?;
+                tokio::spawn(handle(d.clone(), connected));
+            }
+            _ = d.0.shutdown.cancelled() => break,
+        }
+    }
+    Ok(())
+}

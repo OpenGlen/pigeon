@@ -1,0 +1,38 @@
+[package]
+name = "pigeon-daemon"
+description = "pigeond: runs Pigeon agents in the background for the desktop app and TUI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "pigeond"
+path = "src/main.rs"
+
+[dependencies]
+pigeon-core.workspace = true
+pigeon-providers.workspace = true
+pigeon-tools.workspace = true
+pigeon-config.workspace = true
+pigeon-protocol.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+futures.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracing-appender.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+rusqlite.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile.workspace = true
+pigeon-client.workspace = true

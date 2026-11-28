@@ -1,0 +1,698 @@
+//! `pigeond`: runs agents in the background. The desktop app, the TUI and the
+//! CLI connect over a local socket (see `pigeon-protocol`).
+
+pub mod bus;
+pub mod ledger;
+pub mod server;
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Instant;
+
+use anyhow::{Context, Result, anyhow, bail};
+use async_trait::async_trait;
+use pigeon_config::{Dirs, Runtime, rules};
+use pigeon_core::events::{ApprovalRequest, PermissionHandler};
+use pigeon_core::prompt::{EnvInfo, build_system_prompt};
+use pigeon_core::session::{self, SessionWriter};
+use pigeon_core::tool::FileGuard;
+use pigeon_core::{
+    Agent, AgentConfig, AgentEvent, Effort, Mode, PermissionReply, PermissionState, Provider, StopReason, ToolCtx,
+};
+use pigeon_protocol::{
+    AgentInfo, AgentStatus, Answer, ApprovalInfo, DaemonStatus, LedgerSummary, ProviderSummary, RecentStep, RuleInfo,
+    SessionSummary, kinds,
+};
+use serde_json::{Value, json};
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
+
+use crate::bus::Bus;
+use crate::ledger::Ledger;
+
+/// Builds providers in tests instead of calling real model APIs.
+pub type ProviderFactory = Arc<dyn Fn(&str) -> Arc<dyn Provider> + Send + Sync>;
+
+pub struct Options {
+    pub dirs: Dirs,
+    pub endpoint: PathBuf,
+    /// Exit after this long with no running agents, no pending approvals and no clients.
+    pub idle: Option<std::time::Duration>,
+    pub provider_factory: Option<ProviderFactory>,
+    /// Use an in-memory ledger (tests).
+    pub memory_ledger: bool,
+}
+
+struct Pending {
+    info: ApprovalInfo,
+    reply: oneshot::Sender<PermissionReply>,
+}
+
+struct AgentSlot {
+    info: AgentInfo,
+    agent: Arc<tokio::sync::Mutex<Agent>>,
+    perms: Arc<Mutex<PermissionState>>,
+    project: PathBuf,
+    session_path: PathBuf,
+    cancel: Option<CancellationToken>,
+    queue: VecDeque<String>,
+    busy: bool,
+    runtime: Arc<Runtime>,
+    /// tool call id -> (tool, summary), to describe decisions.
+    calls: HashMap<String, (String, String)>,
+}
+
+pub struct Inner {
+    opts: Options,
+    agents: Mutex<BTreeMap<String, AgentSlot>>,
+    approvals: Mutex<BTreeMap<String, Pending>>,
+    pub bus: Arc<Bus>,
+    ledger: Ledger,
+    file_guard: Arc<FileGuard>,
+    pub clients: AtomicUsize,
+    started: chrono::DateTime<chrono::Local>,
+    last_activity: Mutex<Instant>,
+    pub shutdown: CancellationToken,
+}
+
+#[derive(Clone)]
+pub struct Daemon(pub Arc<Inner>);
+
+impl Inner {
+    pub fn idle_duration(&self) -> Option<std::time::Duration> {
+        self.opts.idle
+    }
+}
+
+fn now() -> String {
+    chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+}
+
+fn status_for(stop: &StopReason) -> AgentStatus {
+    match stop {
+        StopReason::EndTurn | StopReason::MaxTokens | StopReason::ToolUse => AgentStatus::Done,
+        StopReason::Cancelled | StopReason::MaxTurns => AgentStatus::Stopped,
+        StopReason::Refusal | StopReason::Other(_) => AgentStatus::Failed,
+    }
+}
+
+fn title_from(prompt: &str) -> String {
+    let first = prompt.lines().find(|l| !l.trim().is_empty()).unwrap_or("New agent").trim();
+    if first.chars().count() > 70 { format!("{}…", first.chars().take(69).collect::<String>()) } else { first.to_string() }
+}
+
+impl Daemon {
+    pub fn new(opts: Options) -> Result<Self> {
+        let ledger = if opts.memory_ledger { Ledger::in_memory()? } else { Ledger::open(&opts.dirs.data.join("ledger.sqlite"))? };
+        let bus = Arc::new(Bus::default());
+        let file_guard = Arc::new(FileGuard::default());
+        let b2 = bus.clone();
+        file_guard.set_conflict_handler(move |path, first, second| {
+            b2.publish(kinds::FILE_CONFLICT, Some(second), json!({"path": path.display().to_string(), "agents": [first, second]}));
+        });
+        Ok(Self(Arc::new(Inner {
+            opts,
+            agents: Mutex::new(BTreeMap::new()),
+            approvals: Mutex::new(BTreeMap::new()),
+            bus,
+            ledger,
+            file_guard,
+            clients: AtomicUsize::new(0),
+            started: chrono::Local::now(),
+            last_activity: Mutex::new(Instant::now()),
+            shutdown: CancellationToken::new(),
+        })))
+    }
+
+    pub fn inner(&self) -> &Arc<Inner> {
+        &self.0
+    }
+
+    pub fn touch(&self) {
+        *self.0.last_activity.lock().unwrap() = Instant::now();
+    }
+
+    // ------------------------------------------------------------ queries
+
+    pub fn status(&self) -> DaemonStatus {
+        let agents = self.0.agents.lock().unwrap();
+        DaemonStatus {
+            version: env!("CARGO_PKG_VERSION").into(),
+            protocol: pigeon_protocol::PROTOCOL_VERSION,
+            pid: std::process::id(),
+            started: self.0.started.to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
+            endpoint: self.0.opts.endpoint.display().to_string(),
+            agents: agents.len(),
+            running: agents.values().filter(|a| a.info.status == AgentStatus::Running).count(),
+            waiting: agents.values().filter(|a| a.info.status == AgentStatus::Waiting).count(),
+            clients: self.0.clients.load(Ordering::SeqCst),
+            spend_today: self.0.ledger.spend_today(),
+            last_seq: self.0.bus.last_seq(),
+        }
+    }
+
+    pub fn list_agents(&self) -> Vec<AgentInfo> {
+        self.0.agents.lock().unwrap().values().map(|a| a.info.clone()).collect()
+    }
+
+    pub fn agent_info(&self, id: &str) -> Result<AgentInfo> {
+        self.0.agents.lock().unwrap().get(id).map(|a| a.info.clone()).ok_or_else(|| anyhow!("no agent with id {id}"))
+    }
+
+    pub fn list_approvals(&self) -> Vec<ApprovalInfo> {
+        self.0.approvals.lock().unwrap().values().map(|p| p.info.clone()).collect()
+    }
+
+    pub fn ledger_summary(&self) -> LedgerSummary {
+        self.0.ledger.summary()
+    }
+
+    pub fn is_idle(&self) -> bool {
+        let busy = self.0.agents.lock().unwrap().values().any(|a| a.busy || a.info.status.is_active());
+        let pending = !self.0.approvals.lock().unwrap().is_empty();
+        !busy && !pending && self.0.clients.load(Ordering::SeqCst) == 0
+    }
+
+    pub fn idle_for(&self) -> std::time::Duration {
+        self.0.last_activity.lock().unwrap().elapsed()
+    }
+
+    pub fn history(&self, id: &str) -> Result<Vec<pigeon_core::Message>> {
+        let path = self.0.agents.lock().unwrap().get(id).map(|a| a.session_path.clone()).ok_or_else(|| anyhow!("no agent with id {id}"))?;
+        Ok(session::load_messages(&path)?.0)
+    }
+
+    // ------------------------------------------------------------ projects
+
+    fn project_path(project: &str) -> Result<PathBuf> {
+        let p = PathBuf::from(project);
+        let p = if p.is_absolute() { p } else { std::env::current_dir()?.join(p) };
+        let p = p.canonicalize().with_context(|| format!("project folder {} not found", p.display()))?;
+        if !p.is_dir() {
+            bail!("{} is not a folder", p.display());
+        }
+        Ok(p)
+    }
+
+    fn runtime_for(&self, project: &Path) -> Result<Arc<Runtime>> {
+        let loaded = pigeon_config::load(&self.0.opts.dirs, project)?;
+        Ok(Arc::new(Runtime::new(loaded.config, self.0.opts.dirs.clone())))
+    }
+
+    pub fn sessions(&self, project: &str) -> Result<Vec<SessionSummary>> {
+        let p = Self::project_path(project)?;
+        Ok(session::list_sessions(&self.0.opts.dirs.sessions_for(&p))
+            .into_iter()
+            .map(|s| SessionSummary {
+                id: s.id,
+                path: s.path.display().to_string(),
+                title: s.title,
+                turns: s.turns,
+                model: s.model,
+                modified: chrono::DateTime::<chrono::Local>::from(s.modified).to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
+            })
+            .collect())
+    }
+
+    pub async fn providers(&self, project: Option<&str>) -> Result<Vec<ProviderSummary>> {
+        let p = match project {
+            Some(p) => Self::project_path(p)?,
+            None => std::env::current_dir()?,
+        };
+        let rt = self.runtime_for(&p)?;
+        Ok(rt
+            .catalog()
+            .await
+            .into_iter()
+            .map(|e| ProviderSummary {
+                name: e.name,
+                label: e.label,
+                key: e.key,
+                needs_key: e.needs_key,
+                base_url: e.base_url,
+                models: e.models.as_ref().map(|m| m.iter().map(|x| x.id.clone()).collect()).unwrap_or_default(),
+                error: e.models.err(),
+            })
+            .collect())
+    }
+
+    // ------------------------------------------------------------ rules
+
+    fn rules_file(&self, project: Option<&str>) -> Result<PathBuf> {
+        Ok(match project {
+            Some(p) => Self::project_path(p)?.join(".pigeon").join("config.toml"),
+            None => self.0.opts.dirs.config_file(),
+        })
+    }
+
+    pub fn rules(&self, project: Option<&str>) -> Result<Vec<RuleInfo>> {
+        let mut out = Vec::new();
+        let mut push = |file: PathBuf, scope: &str| -> Result<()> {
+            if !file.exists() {
+                return Ok(());
+            }
+            let cfg = pigeon_config::read_file(&file)?;
+            for (effect, list) in [("allow", &cfg.permissions.allow), ("deny", &cfg.permissions.deny)] {
+                for r in list {
+                    out.push(RuleInfo {
+                        effect: effect.into(),
+                        rule: r.clone(),
+                        scope: scope.into(),
+                        file: file.display().to_string(),
+                        hits: self.0.ledger.rule_hits(r),
+                    });
+                }
+            }
+            Ok(())
+        };
+        push(self.0.opts.dirs.config_file(), "global")?;
+        if let Some(p) = project {
+            push(Self::project_path(p)?.join(".pigeon").join("config.toml"), "project")?;
+        }
+        Ok(out)
+    }
+
+    pub fn change_rule(&self, project: Option<&str>, effect: &str, rule: &str, add: bool) -> Result<bool> {
+        rules::check_rule(rule)?;
+        let eff = match effect {
+            "allow" => rules::Effect::Allow,
+            "deny" => rules::Effect::Deny,
+            _ => bail!("effect must be allow or deny"),
+        };
+        let file = self.rules_file(project)?;
+        let changed = if add { rules::add_rule(&file, eff, rule)? } else { rules::remove_rule(&file, eff, rule)? };
+        // Apply to running agents in scope.
+        let scope = project.map(Self::project_path).transpose()?;
+        let parsed = pigeon_core::Rule::parse(rule);
+        for slot in self.0.agents.lock().unwrap().values() {
+            if scope.as_ref().is_some_and(|p| *p != slot.project) {
+                continue;
+            }
+            let mut p = slot.perms.lock().unwrap();
+            let list = if eff == rules::Effect::Allow { &mut p.allow } else { &mut p.deny };
+            list.retain(|r| *r != parsed);
+            if add {
+                list.push(parsed.clone());
+            }
+        }
+        Ok(changed)
+    }
+
+    // ------------------------------------------------------------ agents
+
+    pub async fn create_agent(&self, req: pigeon_protocol::CreateAgent) -> Result<AgentInfo> {
+        let project = Self::project_path(&req.project)?;
+        let runtime = self.runtime_for(&project)?;
+        let cfg = runtime.cfg.clone();
+        let model_name = match req.model.clone().or(cfg.model.clone()) {
+            Some(m) => m,
+            None => pigeon_config::default_model(&cfg, &runtime.http)
+                .await
+                .ok_or_else(|| anyhow!("no model configured; pass a model such as dashscope:qwen-plus or ollama:<model>"))?,
+        };
+        let (provider, model, label, effort) = match &self.0.opts.provider_factory {
+            Some(f) => (f(&model_name), model_name.clone(), model_name.clone(), None),
+            None => {
+                let (p, c) = runtime.provider(&model_name)?;
+                (p, c.model, c.label, c.effort)
+            }
+        };
+        let mode: Mode = req
+            .mode
+            .clone()
+            .or(cfg.mode.clone())
+            .map(|m| m.parse())
+            .transpose()
+            .map_err(|e: String| anyhow!(e))?
+            .unwrap_or_default();
+        let effort = effort.and_then(|e| e.parse::<Effort>().ok());
+
+        let id = uuid::Uuid::now_v7().simple().to_string()[..12].to_string();
+        let executor = Arc::new(pigeon_tools::HostExecutor::new());
+        let mut ctx = ToolCtx::new(project.clone(), executor.clone());
+        ctx.file_guard = self.0.file_guard.clone();
+        ctx.agent_id = id.clone();
+        let mut settings = BTreeMap::new();
+        if let Some(u) = &cfg.web_search.searxng_url {
+            settings.insert("searxng_url".to_string(), u.clone());
+        }
+        ctx.settings = Arc::new(settings);
+        let mut env = EnvInfo::detect(&project);
+        env.shell = executor.shell_name().to_string();
+        let files = pigeon_config::instruction_files(&self.0.opts.dirs, &project);
+        let perms = Arc::new(Mutex::new(PermissionState::new(mode, &cfg.permissions.allow, &cfg.permissions.deny)));
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let config = AgentConfig {
+            model,
+            model_label: label.clone(),
+            system_prompt: build_system_prompt(&env, &files),
+            max_tokens: cfg.max_tokens.unwrap_or(32_000),
+            effort,
+            max_turns: cfg.max_turns.unwrap_or(50),
+            output_limit: cfg.output_limit.unwrap_or(30_000),
+            step: false,
+            interactive: true,
+        };
+        let mut agent = Agent::new(provider, pigeon_tools::default_tools(pigeon_tools::http_client()), perms.clone(), ctx, config, tx);
+        let writer = SessionWriter::create(&self.0.opts.dirs.sessions_for(&project), &project, &label)?;
+        let session_id = writer.id.clone();
+        let session_path = writer.path.clone();
+        agent.set_session(writer);
+        agent.permission_handler = Some(Arc::new(Approvals { agent_id: id.clone(), inner: Arc::downgrade(&self.0) }));
+
+        let title = req.title.clone().unwrap_or_else(|| req.prompt.as_deref().map(title_from).unwrap_or_else(|| "New agent".into()));
+        let info = AgentInfo {
+            id: id.clone(),
+            title,
+            project: project.display().to_string(),
+            model: label,
+            mode: mode.label().into(),
+            status: AgentStatus::Done,
+            created: now(),
+            updated: now(),
+            steps: 0,
+            usage: Default::default(),
+            cost: None,
+            context_tokens: 0,
+            session_id,
+            queued: 0,
+            recent: Vec::new(),
+            last_error: None,
+        };
+        let mut info = info;
+        info.cost = pigeon_config::pricing::cost(&info.model, &info.usage);
+        self.0.agents.lock().unwrap().insert(
+            id.clone(),
+            AgentSlot {
+                info: info.clone(),
+                agent: Arc::new(tokio::sync::Mutex::new(agent)),
+                perms,
+                project,
+                session_path,
+                cancel: None,
+                queue: VecDeque::new(),
+                busy: false,
+                runtime,
+                calls: HashMap::new(),
+            },
+        );
+        self.spawn_forwarder(id.clone(), rx);
+        self.0.bus.publish(kinds::AGENT_CREATED, Some(&id), serde_json::to_value(&info)?);
+        tracing::info!(agent = %id, model = %info.model, project = %info.project, "agent created");
+        if let Some(p) = req.prompt.filter(|p| !p.trim().is_empty()) {
+            self.send(&id, p)?;
+        }
+        self.agent_info(&id)
+    }
+
+    /// Queue a message; it starts right away when the agent is idle.
+    pub fn send(&self, id: &str, text: String) -> Result<()> {
+        {
+            let mut agents = self.0.agents.lock().unwrap();
+            let slot = agents.get_mut(id).ok_or_else(|| anyhow!("no agent with id {id}"))?;
+            slot.queue.push_back(text);
+            slot.info.queued = slot.queue.len().saturating_sub(usize::from(!slot.busy));
+        }
+        self.kick(id);
+        Ok(())
+    }
+
+    fn kick(&self, id: &str) {
+        let agent = {
+            let mut agents = self.0.agents.lock().unwrap();
+            let Some(slot) = agents.get_mut(id) else { return };
+            if slot.busy || slot.queue.is_empty() {
+                return;
+            }
+            slot.busy = true;
+            slot.agent.clone()
+        };
+        let d = self.clone();
+        let id = id.to_string();
+        tokio::spawn(async move {
+            loop {
+                let (prompt, cancel) = {
+                    let mut agents = d.0.agents.lock().unwrap();
+                    let Some(slot) = agents.get_mut(&id) else { return };
+                    match slot.queue.pop_front() {
+                        Some(p) => {
+                            let c = CancellationToken::new();
+                            slot.cancel = Some(c.clone());
+                            slot.info.queued = slot.queue.len();
+                            (p, c)
+                        }
+                        None => {
+                            slot.busy = false;
+                            slot.cancel = None;
+                            return;
+                        }
+                    }
+                };
+                d.set_status(&id, AgentStatus::Running, None);
+                let stop = agent.lock().await.run(prompt, cancel).await;
+                let status = status_for(&stop);
+                if status == AgentStatus::Stopped {
+                    if let Some(slot) = d.0.agents.lock().unwrap().get_mut(&id) {
+                        slot.queue.clear();
+                        slot.info.queued = 0;
+                    }
+                }
+                d.set_status(&id, status, None);
+                d.touch();
+            }
+        });
+    }
+
+    fn set_status(&self, id: &str, status: AgentStatus, error: Option<String>) {
+        let info = {
+            let mut agents = self.0.agents.lock().unwrap();
+            let Some(slot) = agents.get_mut(id) else { return };
+            if slot.info.status == status && error.is_none() {
+                return;
+            }
+            slot.info.status = status;
+            if error.is_some() {
+                slot.info.last_error = error;
+            }
+            slot.info.updated = now();
+            slot.info.clone()
+        };
+        self.0.bus.publish(kinds::AGENT_UPDATED, Some(id), serde_json::to_value(&info).unwrap_or(Value::Null));
+    }
+
+    fn spawn_forwarder(&self, id: String, mut rx: tokio::sync::mpsc::UnboundedReceiver<AgentEvent>) {
+        let d = self.clone();
+        tokio::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                d.on_agent_event(&id, &ev);
+                d.0.bus.publish(kinds::AGENT, Some(&id), ev.to_json());
+            }
+        });
+    }
+
+    fn on_agent_event(&self, id: &str, ev: &AgentEvent) {
+        let mut changed = false;
+        let info = {
+            let mut agents = self.0.agents.lock().unwrap();
+            let Some(slot) = agents.get_mut(id) else { return };
+            let project = slot.info.project.clone();
+            match ev {
+                AgentEvent::ToolCallStarted { id: call, name, summary, .. } => {
+                    slot.calls.insert(call.clone(), (name.clone(), summary.clone()));
+                    slot.info.recent.push(RecentStep { tool: name.clone(), summary: summary.clone(), result: None, is_error: false });
+                    if slot.info.recent.len() > 5 {
+                        slot.info.recent.remove(0);
+                    }
+                    changed = true;
+                }
+                AgentEvent::ToolCallFinished { id: call, name, is_error, summary, .. } => {
+                    slot.info.steps += 1;
+                    let subject = slot.calls.get(call).map(|c| c.1.clone()).unwrap_or_default();
+                    if let Some(step) = slot.info.recent.iter_mut().rev().find(|s| s.tool == *name && s.result.is_none()) {
+                        step.result = summary.clone();
+                        step.is_error = *is_error;
+                    }
+                    self.0.ledger.tool(id, &project, name, &subject, *is_error);
+                    changed = true;
+                }
+                AgentEvent::PermissionDecided { id: call, decision } => {
+                    let (tool, subject) = slot.calls.get(call).cloned().unwrap_or_default();
+                    self.0.ledger.decision(id, &project, &tool, &subject, decision);
+                }
+                AgentEvent::Usage(u) => {
+                    slot.info.usage.add(u);
+                    if u.input > 0 || u.cache_read > 0 {
+                        slot.info.context_tokens = u.input + u.cache_read + u.cache_write;
+                    }
+                    slot.info.cost = pigeon_config::pricing::cost(&slot.info.model, &slot.info.usage);
+                    let call_cost = pigeon_config::pricing::cost(&slot.info.model, u);
+                    self.0.ledger.usage(id, &project, &slot.info.model, u, call_cost);
+                    changed = true;
+                }
+                AgentEvent::Error(e) => {
+                    slot.info.last_error = Some(e.clone());
+                    changed = true;
+                }
+                AgentEvent::TurnFinished { .. } => {
+                    slot.calls.clear();
+                }
+                _ => {}
+            }
+            if changed {
+                slot.info.updated = now();
+            }
+            slot.info.clone()
+        };
+        if changed {
+            self.0.bus.publish(kinds::AGENT_UPDATED, Some(id), serde_json::to_value(&info).unwrap_or(Value::Null));
+        }
+    }
+
+    pub fn stop(&self, id: &str) -> Result<()> {
+        let mut agents = self.0.agents.lock().unwrap();
+        let slot = agents.get_mut(id).ok_or_else(|| anyhow!("no agent with id {id}"))?;
+        slot.queue.clear();
+        slot.info.queued = 0;
+        if let Some(c) = &slot.cancel {
+            c.cancel();
+        }
+        Ok(())
+    }
+
+    pub fn archive(&self, id: &str) -> Result<()> {
+        self.stop(id)?;
+        self.0.agents.lock().unwrap().remove(id);
+        // Drop its pending approvals.
+        let ids: Vec<String> = self.0.approvals.lock().unwrap().iter().filter(|(_, p)| p.info.agent_id == id).map(|(k, _)| k.clone()).collect();
+        for a in ids {
+            let _ = self.answer(&a, Answer::Deny, Some("the agent was archived".into()));
+        }
+        self.0.bus.publish(kinds::AGENT_REMOVED, Some(id), json!({"id": id}));
+        Ok(())
+    }
+
+    pub fn set_model(&self, id: &str, model_name: &str) -> Result<AgentInfo> {
+        let (runtime, agent) = {
+            let agents = self.0.agents.lock().unwrap();
+            let slot = agents.get(id).ok_or_else(|| anyhow!("no agent with id {id}"))?;
+            if slot.busy {
+                bail!("the agent is working; stop it or wait before switching models");
+            }
+            (slot.runtime.clone(), slot.agent.clone())
+        };
+        let (provider, model, label) = match &self.0.opts.provider_factory {
+            Some(f) => (f(model_name), model_name.to_string(), model_name.to_string()),
+            None => {
+                let (p, c) = runtime.provider(model_name)?;
+                (p, c.model, c.label)
+            }
+        };
+        let mut a = agent.try_lock().map_err(|_| anyhow!("the agent is working; try again in a moment"))?;
+        a.set_provider(provider, model, label.clone());
+        drop(a);
+        let info = {
+            let mut agents = self.0.agents.lock().unwrap();
+            let slot = agents.get_mut(id).ok_or_else(|| anyhow!("agent went away"))?;
+            slot.info.model = label;
+            slot.info.cost = pigeon_config::pricing::cost(&slot.info.model, &slot.info.usage);
+            slot.info.updated = now();
+            slot.info.clone()
+        };
+        self.0.bus.publish(kinds::AGENT_UPDATED, Some(id), serde_json::to_value(&info)?);
+        Ok(info)
+    }
+
+    pub fn set_mode(&self, id: &str, mode: &str) -> Result<AgentInfo> {
+        let m: Mode = mode.parse().map_err(|e: String| anyhow!(e))?;
+        let info = {
+            let mut agents = self.0.agents.lock().unwrap();
+            let slot = agents.get_mut(id).ok_or_else(|| anyhow!("no agent with id {id}"))?;
+            slot.perms.lock().unwrap().mode = m;
+            slot.info.mode = m.label().into();
+            slot.info.updated = now();
+            slot.info.clone()
+        };
+        self.0.bus.publish(kinds::AGENT_UPDATED, Some(id), serde_json::to_value(&info)?);
+        Ok(info)
+    }
+
+    // ------------------------------------------------------------ approvals
+
+    pub fn answer(&self, approval_id: &str, answer: Answer, note: Option<String>) -> Result<()> {
+        let pending = self.0.approvals.lock().unwrap().remove(approval_id).ok_or_else(|| anyhow!("no pending approval {approval_id} (already answered?)"))?;
+        let req = &pending.info.request;
+        let mut saved_rule = None;
+        let reply = match answer {
+            Answer::AllowOnce => PermissionReply::AllowOnce,
+            Answer::Deny => PermissionReply::Deny { note: note.clone() },
+            Answer::AllowProject | Answer::AllowGlobal => {
+                if let Some(rule) = PermissionState::session_rule_for(&req.tool, req.kind, &req.subject) {
+                    let rule = rule.to_string();
+                    let project = (answer == Answer::AllowProject).then_some(pending.info.project.as_str());
+                    match self.change_rule(project, "allow", &rule, true) {
+                        Ok(_) => saved_rule = Some(rule),
+                        Err(e) => tracing::warn!("could not save rule {rule}: {e:#}"),
+                    }
+                }
+                PermissionReply::AllowOnce
+            }
+        };
+        let _ = pending.reply.send(reply);
+        self.set_status(&pending.info.agent_id, AgentStatus::Running, None);
+        self.0.bus.publish(
+            kinds::APPROVAL_RESOLVED,
+            Some(&pending.info.agent_id),
+            json!({"id": approval_id, "answer": answer, "note": note, "rule": saved_rule}),
+        );
+        self.touch();
+        Ok(())
+    }
+}
+
+/// Answers permission questions by storing them until a client answers.
+struct Approvals {
+    agent_id: String,
+    inner: Weak<Inner>,
+}
+
+/// Removes an approval if the agent stops waiting (cancelled) before anyone answers.
+struct PendingGuard {
+    inner: Weak<Inner>,
+    id: String,
+    agent_id: String,
+}
+
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        if let Some(inner) = self.inner.upgrade() {
+            if inner.approvals.lock().unwrap().remove(&self.id).is_some() {
+                inner.bus.publish(kinds::APPROVAL_RESOLVED, Some(&self.agent_id), json!({"id": self.id, "answer": "cancelled"}));
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl PermissionHandler for Approvals {
+    async fn ask(&self, req: ApprovalRequest) -> PermissionReply {
+        let Some(inner) = self.inner.upgrade() else {
+            return PermissionReply::Deny { note: Some("the agent service is shutting down".into()) };
+        };
+        let d = Daemon(inner.clone());
+        let (title, project) = match inner.agents.lock().unwrap().get(&self.agent_id) {
+            Some(s) => (s.info.title.clone(), s.info.project.clone()),
+            None => return PermissionReply::Deny { note: Some("unknown agent".into()) },
+        };
+        let id = uuid::Uuid::now_v7().simple().to_string()[..12].to_string();
+        let info = ApprovalInfo { id: id.clone(), agent_id: self.agent_id.clone(), agent_title: title, project, created: now(), request: req };
+        let (tx, rx) = oneshot::channel();
+        inner.approvals.lock().unwrap().insert(id.clone(), Pending { info: info.clone(), reply: tx });
+        d.set_status(&self.agent_id, AgentStatus::Waiting, None);
+        inner.bus.publish(kinds::APPROVAL_ADDED, Some(&self.agent_id), serde_json::to_value(&info).unwrap_or(Value::Null));
+        let _guard = PendingGuard { inner: self.inner.clone(), id, agent_id: self.agent_id.clone() };
+        drop(inner);
+        rx.await.unwrap_or(PermissionReply::Deny { note: None })
+    }
+}

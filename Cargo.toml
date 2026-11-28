@@ -15,8 +15,11 @@ pigeon-providers = { path = "crates/pigeon-providers" }
 pigeon-tools = { path = "crates/pigeon-tools" }
 pigeon-config = { path = "crates/pigeon-config" }
 pigeon-tui = { path = "crates/pigeon-tui" }
+pigeon-protocol = { path = "crates/pigeon-protocol" }
+pigeon-daemon = { path = "crates/pigeon-daemon" }
+pigeon-client = { path = "crates/pigeon-client" }
 
-tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "fs", "signal"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "fs", "signal", "net"] }
 tokio-util = "0.7"
 futures = "0.3"
 async-trait = "0.1"

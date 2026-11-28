@@ -94,10 +94,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         let buf = f.buffer_mut();
         for y in r.y..r.y + r.height {
             for x in r.x..r.x + r.width {
-                if sel.contains(x, y) {
-                    if let Some(c) = buf.cell_mut((x, y)) {
-                        c.set_style(Style::default().add_modifier(Modifier::REVERSED));
-                    }
+                if sel.contains(x, y)
+                    && let Some(c) = buf.cell_mut((x, y))
+                {
+                    c.set_style(Style::default().add_modifier(Modifier::REVERSED));
                 }
             }
         }

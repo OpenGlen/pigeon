@@ -1221,16 +1221,16 @@ impl App {
                 }
             }
             MouseEventKind::Drag(MouseButton::Left) => {
-                if let Some(sel) = &mut self.selection {
-                    if sel.dragging {
-                        let r = match sel.pane {
-                            Pane::Chat => self.chat_text_rect,
-                            Pane::Viewer => self.viewer_text_rect,
-                        };
-                        let x = pos.x.clamp(r.x, r.x + r.width.saturating_sub(1));
-                        let y = pos.y.clamp(r.y, r.y + r.height.saturating_sub(1));
-                        sel.head = (x, y);
-                    }
+                if let Some(sel) = &mut self.selection
+                    && sel.dragging
+                {
+                    let r = match sel.pane {
+                        Pane::Chat => self.chat_text_rect,
+                        Pane::Viewer => self.viewer_text_rect,
+                    };
+                    let x = pos.x.clamp(r.x, r.x + r.width.saturating_sub(1));
+                    let y = pos.y.clamp(r.y, r.y + r.height.saturating_sub(1));
+                    sel.head = (x, y);
                 }
             }
             MouseEventKind::Up(MouseButton::Left) => {

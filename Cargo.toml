@@ -1,0 +1,58 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.88"
+repository = "https://github.com/your-name/pigeon"
+
+[workspace.dependencies]
+pigeon-core = { path = "crates/pigeon-core" }
+pigeon-providers = { path = "crates/pigeon-providers" }
+pigeon-tools = { path = "crates/pigeon-tools" }
+pigeon-config = { path = "crates/pigeon-config" }
+pigeon-tui = { path = "crates/pigeon-tui" }
+
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "fs", "signal"] }
+tokio-util = "0.7"
+futures = "0.3"
+async-trait = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+thiserror = "2"
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls", "http2"] }
+eventsource-stream = "0.2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+tracing-appender = "0.2"
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+directories = "6"
+toml = "1"
+similar = "3"
+ignore = "0.4"
+globset = "0.4"
+grep-searcher = "0.1"
+grep-regex = "0.1"
+grep-matcher = "0.1"
+htmd = "0.6"
+keyring = "4"
+clap = { version = "4.6", features = ["derive", "env"] }
+ratatui = "0.30"
+crossterm = "0.29"
+ratatui-textarea = "0.9"
+pulldown-cmark = { version = "0.13", default-features = false }
+syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
+unicode-width = "0.2"
+rpassword = "7"
+tempfile = "3"
+wiremock = "0.6"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -1,0 +1,30 @@
+//! Pigeon core: the provider-neutral message model, the `Provider`, `Tool` and
+//! `Executor` traits, permission checks, the agent loop and session files.
+//!
+//! Nothing in this crate knows about a specific model API or about the screen.
+
+pub mod agent;
+pub mod events;
+pub mod message;
+pub mod permission;
+pub mod prompt;
+pub mod provider;
+pub mod session;
+pub mod testing;
+pub mod tool;
+
+pub use agent::{Agent, AgentConfig};
+pub use events::{AgentEvent, PermissionAsk, PermissionReply, StepAsk, StepReply};
+pub use message::{Block, Message, Role};
+pub use permission::{Mode, PermissionState, Rule, Verdict};
+pub use provider::{
+    Effort, Event, EventStream, Provider, ProviderRequest, StopReason, ToolSpec, Usage,
+};
+pub use tool::{
+    ExecOutput, ExecSpec, Executor, Preview, Tool, ToolCtx, ToolKind, ToolOutput, ToolRegistry,
+};
+
+/// Rough token estimate used for `/context` and logging (about 4 characters per token).
+pub fn estimate_tokens(chars: usize) -> u64 {
+    (chars as u64).div_ceil(4)
+}

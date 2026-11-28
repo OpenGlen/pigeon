@@ -1,0 +1,449 @@
+# Pigeon design spec
+
+Pigeon is an open, model-agnostic coding and computer agent for the terminal, written in Rust. Version 1 (Phase 1) delivers the agent loop, seven model providers, eight core tools, permission modes, saved sessions and a full TUI. Later phases add skills, sub-agents, MCP, browser control, debugging tools, vision, memory, hooks and a sandbox.
+
+Status: **draft for review**. Nothing is implemented yet.
+
+---
+
+## 1. Goals and non-goals
+
+**Goals for Phase 1**
+- Work with any model: Anthropic, Google Gemini, OpenAI, Ollama, OpenRouter, Alibaba DashScope (Qwen) and OpenCode Zen, plus any OpenAI-compatible endpoint.
+- Run on Linux, macOS and Windows.
+- Make the agent loop observable and testable from day one.
+- Keep the core independent of the UI, so the TUI and headless mode share one engine.
+
+**Not in Phase 1**
+- Skills, sub-agents, MCP, browser control (Phases 2-3).
+- Sandboxed execution. The sandbox design is on hold until the owner describes it. Phase 1 runs tools on the host behind permission modes, through an `Executor` trait so a sandbox can be added without changing tools.
+
+---
+
+## 2. Workspace layout
+
+```
+pigeon/
+├── Cargo.toml              # workspace, shared dependency versions, edition 2024
+├── LICENSE-MIT
+├── LICENSE-APACHE
+├── README.md
+├── docs/DESIGN.md
+└── crates/
+    ├── pigeon-core/        # message model, Provider and Tool traits, agent loop, events, sessions
+    ├── pigeon-providers/   # anthropic, gemini, openai_compat (+ presets)
+    ├── pigeon-tools/       # read_file, write_file, edit_file, glob, grep, shell, web_fetch, web_search
+    ├── pigeon-config/      # config.toml, keychain, instruction files
+    ├── pigeon-tui/         # ratatui front end
+    └── pigeon-cli/         # the `pigeon` binary
+```
+
+Dependency direction: `cli → tui → core`, `cli → providers → core`, `cli → tools → core`, `cli → config`. `core` depends on nothing else in the workspace.
+
+License: MIT OR Apache-2.0.
+
+---
+
+## 3. Message model (provider-neutral)
+
+```rust
+pub enum Role { User, Assistant }
+
+pub struct Message {
+    pub role: Role,
+    pub content: Vec<Block>,
+}
+
+pub enum Block {
+    Text(String),
+    ToolCall   { id: String, name: String, input: serde_json::Value },
+    ToolResult { id: String, output: String, is_error: bool },
+    /// Provider-specific data replayed unchanged on the next request:
+    /// Anthropic thinking blocks, Gemini thought signatures.
+    Opaque { provider: ProviderId, data: serde_json::Value },
+    // Phase 5: Image { media_type, data }
+}
+
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    pub schema: serde_json::Value,   // JSON Schema for the input
+}
+
+pub enum StopReason { EndTurn, ToolUse, MaxTokens, Refusal, Cancelled, Other(String) }
+```
+
+Rules:
+- Each tool call gets exactly one result. All results from one assistant turn go back in **one** user message.
+- `Opaque` blocks are only sent back to the provider that produced them. When the user switches model mid-session, they are dropped from the request (kept in the session file).
+
+---
+
+## 4. Provider layer
+
+```rust
+#[async_trait]
+pub trait Provider: Send + Sync {
+    fn id(&self) -> &ProviderId;
+    async fn stream(&self, req: ProviderRequest) -> Result<BoxStream<'static, Result<Event>>>;
+}
+
+pub struct ProviderRequest {
+    pub model: String,
+    pub system: String,
+    pub messages: Vec<Message>,
+    pub tools: Vec<ToolSpec>,
+    pub max_tokens: u32,
+    pub effort: Option<Effort>,        // mapped per provider where supported
+}
+
+pub enum Event {
+    TextDelta(String),
+    ToolCallStart { index: usize, id: String, name: String },
+    ToolCallArgsDelta { index: usize, json_fragment: String },
+    ToolCallEnd { index: usize },
+    Opaque(serde_json::Value),
+    Usage { input: u64, output: u64, cache_read: u64 },
+    Stop(StopReason),
+}
+```
+
+### 4.1 Adapters
+
+| Concept | Anthropic | Gemini | OpenAI-compatible |
+|---|---|---|---|
+| Endpoint | `POST /v1/messages`, `stream: true` | `:streamGenerateContent?alt=sse` | `POST /chat/completions`, `stream: true` |
+| Auth | `x-api-key`, `anthropic-version: 2026-10-21` | `x-goog-api-key` | `Authorization: Bearer` |
+| System prompt | top-level `system` | `systemInstruction` | first message, `role: "system"` |
+| Tool definition | `{name, description, input_schema}` | `functionDeclarations[]` | `{type: "function", function: {name, description, parameters}}` |
+| Tool call | `tool_use` content block | `functionCall` part | `tool_calls[]`, arguments as a JSON **string**, streamed by `index` |
+| Tool result | `tool_result` block in a user message | `functionResponse` part | separate message `{role: "tool", tool_call_id, content}` |
+| Stop on tools | `stop_reason: "tool_use"` | a `functionCall` part present | `finish_reason: "tool_calls"` |
+| Kept as `Opaque` | thinking blocks | thought signatures | none |
+
+Anthropic specifics: default model `claude-opus-5-5`, adaptive thinking, `output_config.effort`, `cache_control` on the system prompt and tool list, handle `stop_reason: "refusal"`. Forced `tool_choice` is not used (rejected by current models).
+
+### 4.2 Presets for the OpenAI-compatible adapter
+
+| Preset | Base URL | Key env var |
+|---|---|---|
+| `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
+| `ollama` | `http://localhost:11434/v1` | none |
+| `openrouter` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
+| `dashscope` | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` (international), `https://dashscope.aliyuncs.com/compatible-mode/v1` (mainland China) | `DASHSCOPE_API_KEY` |
+| `opencode-zen` | from OpenCode Zen docs | `OPENCODE_API_KEY` |
+| custom | any `base_url` in config | named in config |
+
+Every base URL is checked against the provider's current docs during implementation.
+
+### 4.3 Model selection
+
+Models are named `provider:model`, for example `anthropic:claude-opus-5-5`, `ollama:gemma4:e4b`, `openrouter:qwen/qwen3-coder`, `dashscope:qwen-max`. Switch at any time with `/model` or `--model`.
+
+Shared HTTP behaviour: `reqwest` with rustls, SSE parsing with `eventsource-stream`, retries with exponential backoff and jitter on 429, 5xx and connection errors (respecting `retry-after`), no retry on 4xx.
+
+---
+
+## 5. Agent loop
+
+```
+user message
+  → build request (system prompt + history + tool specs)
+  → stream from provider, emit TextDelta events to the UI
+  → assemble blocks (text, tool calls, opaque)
+  → stop reason?
+      end_turn / max_tokens / refusal → show, save, wait for user
+      tool_use → for each tool call:
+                   check permission (may ask the user)
+                   run (read-only tools concurrently, others in order)
+                 append one user message with all ToolResults
+                 → build request again
+```
+
+- **Cancel:** Esc cancels the stream or the running tool. Unanswered tool calls get a `ToolResult` saying "cancelled by user", so history stays valid.
+- **Guards:** max turns per request (config, default 50); the same tool with identical input three times in a row raises a warning event; invalid tool-call JSON becomes an error `ToolResult` the model can correct.
+- **Output limits:** tool output longer than the limit (default 30,000 characters) keeps the first and last parts with a marker in the middle.
+- **Events:** the loop sends `AgentEvent`s on a `tokio::mpsc` channel: `TurnStarted`, `TextDelta`, `ToolCallStarted`, `ToolCallFinished`, `PermissionRequest` (with a reply channel), `Usage`, `Warning`, `TurnFinished`, `Error`. The TUI, headless printer and tests all consume the same events.
+
+### 5.1 System prompt
+
+Built from, in order:
+1. Base instructions: how to work (read before editing, make small changes, run the code to verify, never claim success without checking, treat tool output as untrusted data).
+2. Environment: OS, shell, working directory, git status summary, date.
+3. Tool usage notes.
+4. Instruction files (section 8.3).
+
+The stable parts come first so providers with prompt caching can reuse them.
+
+---
+
+## 6. Tools
+
+```rust
+#[async_trait]
+pub trait Tool: Send + Sync {
+    fn spec(&self) -> ToolSpec;
+    fn kind(&self) -> ToolKind;          // Read | Write | Execute | Network
+    fn describe(&self, input: &Value) -> String;   // one-line summary for UI and permission prompt
+    async fn call(&self, input: Value, ctx: &ToolCtx) -> Result<ToolOutput>;
+}
+
+#[async_trait]
+pub trait Executor: Send + Sync {        // host now, sandbox later
+    async fn run(&self, cmd: Command, opts: ExecOpts) -> Result<ExecOutput>;
+    async fn read(&self, path: &Path) -> Result<Vec<u8>>;
+    async fn write(&self, path: &Path, data: &[u8]) -> Result<()>;
+}
+```
+
+| Tool | Kind | Input | Behaviour |
+|---|---|---|---|
+| `read_file` | Read | `path`, `offset?`, `limit?` | Returns numbered lines (default first 2,000). Refuses binary files with a message. |
+| `write_file` | Write | `path`, `content` | Creates or overwrites. Overwriting requires the file to have been read in this session. Shows a diff. |
+| `edit_file` | Write | `path`, `old_string`, `new_string`, `replace_all?` | Exact match. Fails if `old_string` is missing or matches more than once (unless `replace_all`). Shows a diff. |
+| `glob` | Read | `pattern`, `path?` | Gitignore-aware (`ignore`, `globset`), newest first, capped. |
+| `grep` | Read | `pattern`, `path?`, `glob?`, `mode` (content / files / count), `context?` | Uses ripgrep's crates (`grep-regex`, `grep-searcher`). |
+| `shell` | Execute | `command`, `timeout_secs?` | bash (or sh) on Linux and macOS, PowerShell on Windows. Working directory persists between calls. Default timeout 120 s, max 600 s. Output capped. |
+| `web_fetch` | Network | `url`, `max_chars?` | Fetches the page, converts HTML to markdown (`htmd`), marks it as untrusted content. |
+| `web_search` | Network | `query`, `max_results?` | Calls the configured SearXNG instance (`/search?format=json`). |
+
+All paths are resolved against the project root. Paths outside it always need permission, in every mode except bypass.
+
+---
+
+## 7. Permissions
+
+### 7.1 Modes (Shift+Tab cycles; shown in the status bar)
+
+| Mode | Read | Write | Execute | Network |
+|---|---|---|---|---|
+| **default** | auto | ask | ask | ask |
+| **accept-edits** | auto | auto | ask | ask |
+| **plan** | auto | blocked | blocked | ask |
+| **bypass** | auto | auto | auto | auto |
+
+- Plan mode tells the model to investigate and propose a plan only. Leaving plan mode is the user's choice.
+- Bypass needs an explicit confirmation when turned on and shows a red status bar.
+
+### 7.2 Prompt choices
+
+- **Allow once**
+- **Allow for this session**: for `shell`, the rule is the command's first word plus subcommand (for example `cargo test`); for files, the tool; for `web_fetch`, the domain.
+- **Deny**, optionally with a note that is returned to the model ("use the test script instead").
+
+### 7.3 Saved rules
+
+```toml
+[permissions]
+allow = ["shell:cargo test*", "shell:git status", "web_fetch:docs.rs"]
+deny  = ["shell:rm -rf*", "shell:git push*"]
+```
+
+Deny rules win over allow rules and over every mode except bypass.
+
+---
+
+## 8. Configuration
+
+### 8.1 Files
+
+- Global: `~/.config/pigeon/config.toml` (platform directory from the `directories` crate; on Windows `%APPDATA%\pigeon\config.toml`, on macOS `~/Library/Application Support/pigeon/config.toml`).
+- Project: `.pigeon/config.toml`, merged over the global file.
+
+```toml
+model = "anthropic:claude-opus-5-5"
+mode  = "default"
+max_turns = 50
+
+[providers.anthropic]
+effort = "high"
+
+[providers.ollama]
+base_url = "http://localhost:11434/v1"
+
+[providers.my-vllm]          # a custom OpenAI-compatible endpoint
+kind = "openai_compat"
+base_url = "http://gpu-box:8000/v1"
+key_env = "MY_VLLM_KEY"
+
+[web_search]
+searxng_url = "http://localhost:8888"
+
+[permissions]
+allow = ["shell:cargo test*"]
+deny  = ["shell:git push*"]
+```
+
+### 8.2 API keys
+
+- `pigeon login <provider>` prompts for the key and stores it in the OS keychain (`keyring` crate: macOS Keychain, Windows Credential Manager, Linux Secret Service).
+- `pigeon logout <provider>` removes it.
+- An environment variable, when set, wins over the keychain.
+- Keys never appear in config files, logs, session files or HTTP captures.
+
+### 8.3 Instruction files
+
+Loaded in this order and concatenated with headers:
+1. `~/.config/pigeon/PIGEON.md` (global)
+2. From the filesystem root down to the working directory, in each directory: `PIGEON.md`, `AGENTS.md`, `CLAUDE.md` when present.
+
+---
+
+## 9. Sessions
+
+- One append-only JSONL file per session: `<data_dir>/pigeon/sessions/<project-hash>/<session-id>.jsonl`.
+- Each line is one record: `meta` (model, cwd, created), `message`, `tool_event` (timing, permission decision), `usage`, `mode_change`, `model_change`.
+- `pigeon --continue` resumes the latest session for this project; `pigeon --resume` opens a picker; `pigeon --resume <id>` opens one directly; `/resume` inside the TUI.
+- A crash loses at most the line being written.
+
+---
+
+## 10. TUI
+
+Built with ratatui and crossterm. Screens and states are shown in the mockups.
+
+### 10.1 Layout
+
+```
+┌ header: pigeon · project · branch ─────────────────────────── model ┐
+│ ╭ Chat ─────────────────────────╮ ╭ Viewer ─────────────────────────╮ │
+│ │ messages, tool calls,         │ │ tabs: File · Diff · Output ·    │ │
+│ │ permission prompts            │ │       Context · Events          │ │
+│ │                               │ │ follows what the agent reads,   │ │
+│ ├ Prompt ───────────────────────┤ │ edits or runs                   │ │
+│ │ 1 │ multi-line editor         │ │                                 │ │
+│ ╰───────────────────────────────╯ ╰─────────────────────────────────╯ │
+└ status bar: mode · context · cost · key hints ────────────────────────┘
+```
+
+- **Left column:** chat on top, prompt editor below. The editor grows with its content up to 12 lines, then scrolls.
+- **Right column (viewer):** shows the file, diff or command output for the most recent tool call. It **follows the agent** by default; pressing `f` pins the current view. Tabs:
+  - **File:** syntax-highlighted file the agent read, scrolled to the lines it read.
+  - **Diff:** the pending or last applied edit, unified or side by side (`d` toggles).
+  - **Output:** live stdout/stderr of the running or last shell command.
+  - **Context:** what the next request will contain (same as `/context`).
+  - **Events:** raw AgentEvent stream (the debug panel).
+- **Split:** default 55 / 45. `Ctrl+←` / `Ctrl+→` resize. Below 100 columns the viewer is hidden and `Ctrl+\` toggles it as a full-width overlay.
+- **Focus:** `Alt+1` chat, `Alt+2` viewer, `Alt+3` editor. The editor has focus by default. The focused panel has an accent border.
+- **Chat details:** markdown rendering (`pulldown-cmark`), code highlighting (`syntect`), streaming text, one line per tool call with state (running, done, error, denied); selecting a tool call opens it in the viewer.
+- **Permission prompts:** shown inline in the chat; the viewer switches to the diff or command being approved.
+- **Overlays:** model picker, slash command palette, session picker, theme picker; drawn centered over a dimmed layout.
+
+### 10.2 Prompt editor
+
+A real multi-line text editor (built on the `tui-textarea` crate), standard keys, no vim mode.
+
+- Line numbers, soft wrap, cursor movement by character, word (`Alt+←/→`), line and page.
+- Selection with `Shift` + arrows; `Ctrl+A` selects all; cut, copy and paste with `Ctrl+X`, `Ctrl+C` (when text is selected), `Ctrl+V`.
+- Undo and redo: `Ctrl+Z`, `Ctrl+Y` (or `Ctrl+Shift+Z`).
+- `Home` / `End` line start and end; `Ctrl+Backspace` deletes a word; `Ctrl+K` deletes to end of line.
+- **Enter** sends. **Shift+Enter** inserts a new line where the terminal reports it (kitty keyboard protocol, Windows Terminal, WezTerm, iTerm2); **Alt+Enter** and **Ctrl+J** always work.
+- Bracketed paste: a paste longer than 10 lines becomes a chip (`[pasted 214 lines]`) that expands on `Enter` over it; the full text is sent.
+- `@` opens fuzzy file completion; the highlighted file previews in the viewer. Chosen files are attached as references.
+- `/` at the start of the prompt opens the command palette.
+- `↑` on the first line and `↓` on the last line browse prompt history (per project).
+- A draft is kept when switching sessions or quitting by accident.
+
+### 10.3 Themes
+
+- Built-in themes: **Pigeon Dark** (default), **Pigeon Light**, **High Contrast**, **Dusk**.
+- Switch with `/theme` (live preview while moving through the list) or `theme = "pigeon-light"` in `config.toml`.
+- Custom themes: `~/.config/pigeon/themes/<name>.toml` with named colors (`bg`, `panel`, `border`, `fg`, `dim`, `accent`, `accent2`, `ok`, `warn`, `error`, `diff_add`, `diff_del`, `selection`) and a syntax-highlighting theme name.
+- Uses true color when the terminal supports it, falls back to 256 colors, and respects `NO_COLOR`.
+- Rounded borders by default; `borders = "plain"` for terminals with poor box-drawing fonts. Nerd Font icons are optional (`icons = "nerd"`), plain symbols otherwise.
+
+### 10.4 Keys
+
+| Key | Action |
+|---|---|
+| Enter | Send |
+| Shift+Enter / Alt+Enter / Ctrl+J | New line |
+| Esc | Cancel the running turn; close an overlay |
+| Shift+Tab | Cycle permission mode |
+| Ctrl+P | Model picker |
+| / | Command palette (at the start of the prompt) |
+| @ | File completion |
+| Alt+1 / Alt+2 / Alt+3 | Focus chat / viewer / editor |
+| Ctrl+← / Ctrl+→ | Resize the split (when chat or viewer is focused) |
+| Ctrl+\ | Show or hide the viewer |
+| f | Viewer: follow the agent or pin the current view |
+| d | Viewer: unified or side-by-side diff |
+| F12 | Viewer: Events tab |
+| PgUp / PgDn | Scroll the focused panel |
+| Ctrl+C twice | Quit (Ctrl+C with a selection copies) |
+
+### 10.5 Slash commands
+
+`/model`, `/mode`, `/theme`, `/resume`, `/clear`, `/context`, `/cost`, `/debug`, `/help`, `/exit`.
+
+---
+
+## 11. CLI
+
+```
+pigeon                          # TUI in the current directory
+pigeon -p "task"                # headless: run until done, print the answer
+pigeon -p "task" --output json          # one JSON object at the end
+pigeon -p "task" --output stream-json   # every AgentEvent as a JSON line
+pigeon --model ollama:gemma4:e4b
+pigeon --mode accept-edits
+pigeon --continue | --resume [id]
+pigeon --step                   # pause before each model call and tool call
+pigeon --debug-http             # save raw requests and SSE streams
+pigeon login <provider> | logout <provider>
+pigeon config                   # print the merged config and where each value came from
+pigeon doctor                   # check keys, provider reachability, SearXNG
+pigeon inspect <session>        # turn-by-turn timeline
+pigeon replay <session>         # show a saved session in the TUI
+```
+
+Headless mode cannot ask questions: a call that would need a prompt is denied (and the model is told why) unless the mode or a saved rule allows it. Example: `pigeon -p "fix the tests" --mode accept-edits` with `allow = ["shell:cargo test*"]`.
+
+Exit codes in headless mode: 0 done, 1 error, 2 refused, 3 max turns reached, 130 cancelled.
+
+---
+
+## 12. Debugging the agent loop
+
+- **Logs:** `tracing` with spans for turn, model call and tool call (ids, provider, latency, tokens, stop reason). Written to `<state_dir>/pigeon/logs/`, never to the screen. Level from `PIGEON_LOG` or `--log-level`.
+- **HTTP capture:** `--debug-http` writes `turn-NNN.request.json` and `turn-NNN.sse` next to the session, with keys and auth headers removed.
+- **Timeline:** `pigeon inspect` and `pigeon replay` read the session file.
+- **`/context`:** shows the next request: system prompt, tool list, message count, estimated tokens.
+- **Debug panel (F12):** live `AgentEvent` stream, turn counter, tool timings.
+- **Step mode:** `--step` pauses before each model call and tool call: continue, skip, edit input, abort.
+- **Tests:** `MockProvider` plays scripted responses; a record/replay provider records a real run once and replays it offline in `cargo test`.
+- **Async:** optional `tokio-console` feature.
+
+---
+
+## 13. Testing
+
+- `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test --workspace`.
+- Loop tests with `MockProvider`: multiple tool calls per turn, tool errors, invalid JSON, max turns, cancel mid-stream and mid-tool.
+- Tool tests in temporary directories: edit uniqueness, gitignore handling, shell timeout, output truncation, paths outside the project.
+- Permission matrix: every mode × tool kind × saved rule.
+- Adapter tests: recorded SSE fixtures per provider, served by `wiremock`, asserting the assembled blocks.
+- End to end: `pigeon -p` against local Ollama ("create hello.rs, compile it, run it"). Paid providers only with the owner's approval.
+- CI file for Linux, macOS and Windows (written, not pushed).
+
+---
+
+## 14. Roadmap
+
+| Phase | Adds |
+|---|---|
+| 1 | This document |
+| 2 | Skills (`skills/*/SKILL.md`, loaded on demand), sub-agents (`agents/*.md`, `task` tool), todo tool, ask-user tool |
+| 3 | MCP client (`rmcp`; stdio and streamable HTTP), deferred tool loading, browser control through Playwright MCP or chrome-devtools-mcp |
+| 4 | Background processes, LSP diagnostics after edits, debugger (DAP) tool |
+| 5 | Images in messages, screenshots, desktop control |
+| 6 | Memory, hooks, automatic compaction, prompt caching tuning, cost tracking |
+| 7 | Sandbox backend for `Executor` (design pending from the owner; microsandbox is the candidate), git worktrees, scheduled runs |
+
+---
+
+## 15. Open questions
+
+1. Sandbox design: waiting for the owner's description.
+2. OpenCode Zen base URL and auth format: to confirm from its docs.
+3. Default model when no config exists: Anthropic if a key is present, otherwise Ollama if it is running, otherwise ask on first start?

@@ -17,6 +17,7 @@ use crate::views::board::project_name;
 enum Tab {
     Skills,
     Subagents,
+    Memory,
 }
 
 pub struct SkillsView {
@@ -142,6 +143,64 @@ impl SkillsView {
         v_flex().gap(px(10.)).children(rows).into_any_element()
     }
 
+    fn memory_list(&self, q: &str, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens();
+        let mems: Vec<serde_json::Value> = self
+            .store
+            .read(cx)
+            .memories
+            .iter()
+            .filter(|m| {
+                matches(
+                    q,
+                    &format!("{} {} {}", m["name"], m["description"], m["body"]),
+                )
+            })
+            .cloned()
+            .collect();
+        if mems.is_empty() {
+            return div()
+                .text_color(t.dim)
+                .child("No memories yet. Agents save them with the memory tool; start a message with # to add one yourself.")
+                .into_any_element();
+        }
+        let rows = mems.into_iter().enumerate().map(|(i, m)| {
+            let s = |k: &str| m[k].as_str().unwrap_or("").to_string();
+            let (name, global) = (s("name"), s("scope") == "global");
+            let project = self.project.clone();
+            let body: String = s("body").chars().take(400).collect();
+            v_flex()
+                .gap(px(6.))
+                .p(px(12.))
+                .rounded(px(10.))
+                .bg(t.s2)
+                .border_1()
+                .border_color(t.line)
+                .child(
+                    h_flex()
+                        .gap(px(10.))
+                        .items_center()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
+                        .child(ui::tag(s("scope")))
+                        .child(ui::tag(s("kind")))
+                        .child(div().flex_1())
+                        .child(
+                            Button::new(SharedString::from(format!("mem-del-{i}")))
+                                .ghost()
+                                .label("Delete")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let (p, n) = (project.clone(), name.clone());
+                                    this.store
+                                        .update(cx, |st, cx| st.delete_memory(p, &n, global, cx));
+                                })),
+                        ),
+                )
+                .child(div().text_size(px(13.)).child(s("description")))
+                .child(div().text_size(px(12.)).text_color(t.muted).child(body))
+        });
+        v_flex().gap(px(10.)).children(rows).into_any_element()
+    }
+
     fn subagents_list(&self, q: &str, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens();
         let defs: Vec<_> = self
@@ -257,6 +316,7 @@ impl Render for SkillsView {
         let body = match self.tab {
             Tab::Skills => self.skills_list(&q, cx),
             Tab::Subagents => self.subagents_list(&q, cx),
+            Tab::Memory => self.memory_list(&q, cx),
         };
         div()
             .id("skills-scroll")
@@ -280,7 +340,8 @@ impl Render for SkillsView {
                             )
                             .child(div().flex_1())
                             .child(tab("tab-skills", "Skills", Tab::Skills, self, cx))
-                            .child(tab("tab-subagents", "Sub-agents", Tab::Subagents, self, cx)),
+                            .child(tab("tab-subagents", "Sub-agents", Tab::Subagents, self, cx))
+                            .child(tab("tab-memory", "Memory", Tab::Memory, self, cx)),
                     )
                     .child(chips)
                     .child(Input::new(&self.search).aria_label("Search skills and sub-agents"))

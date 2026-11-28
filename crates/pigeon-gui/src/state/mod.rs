@@ -52,6 +52,8 @@ pub struct Store {
     /// (agent id, process id) -> recent output
     pub process_tails: HashMap<(String, String), String>,
     pub subagents: Vec<pigeon_core::skills::SubAgentDef>,
+    /// Memories of the selected project and global: {scope, name, kind, description, body}.
+    pub memories: Vec<Value>,
     pub timelines: HashMap<String, Timeline>,
     pub summary: LedgerSummary,
     pub projects: Vec<ProjectSummary>,
@@ -97,6 +99,7 @@ impl Store {
             mcp_logs: HashMap::new(),
             process_tails: HashMap::new(),
             subagents: Vec::new(),
+            memories: Vec::new(),
             timelines: HashMap::new(),
             summary: LedgerSummary::default(),
             projects: Vec::new(),
@@ -935,6 +938,52 @@ impl Store {
             |s, v: Vec<pigeon_core::skills::SubAgentDef>, cx| {
                 s.subagents = v;
                 cx.notify();
+            },
+        );
+        self.call(
+            methods::MEMORY_LIST,
+            json!({"project": project}),
+            cx,
+            |s, v: Vec<Value>, cx| {
+                s.memories = v;
+                cx.notify();
+            },
+        );
+    }
+
+    /// Save a `#` note to a project's memory.
+    pub fn add_memory(&mut self, project: &str, text: &str, cx: &mut Context<Self>) {
+        self.call(
+            methods::MEMORY_ADD,
+            json!({"project": project, "text": text}),
+            cx,
+            |s, v: Value, cx| {
+                s.toast(
+                    format!(
+                        "Saved to project memory as '{}'.",
+                        v["name"].as_str().unwrap_or("")
+                    ),
+                    cx,
+                );
+            },
+        );
+    }
+
+    pub fn delete_memory(
+        &mut self,
+        project: Option<String>,
+        name: &str,
+        global: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let p = project.clone();
+        self.call(
+            methods::MEMORY_DELETE,
+            json!({"project": project, "name": name, "global": global}),
+            cx,
+            move |s, _: Value, cx| {
+                s.toast("Deleted.".to_string(), cx);
+                s.refresh_skills(p.clone(), cx);
             },
         );
     }

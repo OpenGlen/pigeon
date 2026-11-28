@@ -51,6 +51,28 @@ async fn dispatch(
                 to(d.send_with_images(&p.agent_id, p.text, p.images)
                     .map(|_| json!({"ok": true})))?
             }
+            methods::MEMORY_LIST => {
+                let p: Value = params(req.params)?;
+                to(d.memory_list(p["project"].as_str()))?
+            }
+            methods::MEMORY_ADD => {
+                let p: Value = params(req.params)?;
+                to(d.memory_add(
+                    p["project"].as_str(),
+                    p["text"].as_str().unwrap_or(""),
+                    p["global"].as_bool().unwrap_or(false),
+                )
+                .map(|n| json!({"name": n})))?
+            }
+            methods::MEMORY_DELETE => {
+                let p: Value = params(req.params)?;
+                to(d.memory_delete(
+                    p["project"].as_str(),
+                    p["name"].as_str().unwrap_or(""),
+                    p["global"].as_bool().unwrap_or(false),
+                )
+                .map(|_| json!({"ok": true})))?
+            }
             methods::AGENTS_COMPACT => {
                 let p: Value = params(req.params)?;
                 let id = p["agent_id"].as_str().unwrap_or("").to_string();

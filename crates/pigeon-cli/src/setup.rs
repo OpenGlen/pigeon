@@ -166,10 +166,17 @@ pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> 
     env.shell = executor.shell_name().to_string();
     let files = pigeon_config::instruction_files(&dirs, &cwd);
     let skills = pigeon_config::skills::discover(&dirs, &cwd, &cfg.skills.disabled);
-    let system_prompt = build_system_prompt(&env, &files, &skills);
+    let mut system_prompt = build_system_prompt(&env, &files, &skills);
 
     let mut tools = pigeon_tools::default_tools(pigeon_tools::http_client());
     pigeon_tools::add_skills(&mut tools, &mut ctx, skills);
+    let (mem_project, mem_global) = pigeon_config::memory_stores(&dirs, &cwd);
+    system_prompt.push_str(&pigeon_tools::memory::add_memory(
+        &mut tools,
+        &mut ctx,
+        mem_project,
+        mem_global,
+    ));
     if let Some(hub) = pigeon_lsp::LspHub::from_config(&cfg, &cwd) {
         pigeon_lsp::attach(&mut tools, &mut ctx, hub);
     }

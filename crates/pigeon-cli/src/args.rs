@@ -101,6 +101,11 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: Option<McpCmd>,
     },
+    /// The agent's memories (this project's and global)
+    Memory {
+        #[command(subcommand)]
+        cmd: Option<MemoryCmd>,
+    },
     /// Skills available in this directory
     Skills {
         #[command(subcommand)]
@@ -246,6 +251,30 @@ pub enum SkillsCmd {
     Disable { name: String },
     /// Switch a skill back on
     Enable { name: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum MemoryCmd {
+    /// List memories (the default)
+    List,
+    /// Print a memory
+    Show {
+        name: String,
+        #[arg(long)]
+        global: bool,
+    },
+    /// Save a note (like `#` in the TUI)
+    Add {
+        text: String,
+        #[arg(long)]
+        global: bool,
+    },
+    /// Delete a memory
+    Rm {
+        name: String,
+        #[arg(long)]
+        global: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]

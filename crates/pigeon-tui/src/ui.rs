@@ -1515,6 +1515,39 @@ fn overlay(f: &mut Frame, app: &App, area: Rect) {
                 Some(*sel),
             )
         }
+        Overlay::Remember { text, sel } => {
+            let opts = [
+                (
+                    "Project memory",
+                    "this project only; the agent sees it in new sessions",
+                ),
+                ("Global memory", "every project"),
+                ("PIGEON.md", "appended to this project's instruction file"),
+            ];
+            let mut l = vec![
+                Line::from(Span::styled(
+                    format!("“{}”", text.chars().take(70).collect::<String>()),
+                    norm,
+                )),
+                Line::default(),
+            ];
+            l.extend(opts.iter().enumerate().map(|(i, (m, d))| {
+                let on = i == *sel;
+                Line::from(vec![
+                    Span::styled(
+                        format!("{} {m:<16}", if on { "❯" } else { " " }),
+                        if on { sel_st } else { norm },
+                    ),
+                    Span::styled(*d, dim),
+                ])
+            }));
+            (
+                "Remember",
+                l,
+                "↑↓ choose · Enter save · Esc cancel",
+                Some(*sel + 2),
+            )
+        }
         Overlay::BypassConfirm { sel } => {
             let mut l = vec![
                 Line::from(Span::styled(

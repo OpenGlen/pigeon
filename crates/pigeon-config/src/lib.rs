@@ -394,17 +394,13 @@ fn merge(base: &mut Config, o: Config) {
 /// CLAUDE.md in every directory from the filesystem root down to `cwd`.
 pub fn instruction_files(dirs: &Dirs, cwd: &Path) -> Vec<InstructionFile> {
     let mut out = Vec::new();
-    let mut push = |p: PathBuf| {
-        if let Ok(c) = std::fs::read_to_string(&p)
-            && !c.trim().is_empty()
-        {
-            out.push(InstructionFile {
-                path: p,
-                content: c,
-            });
-        }
-    };
+    let mut seen = std::collections::HashSet::new();
+    let mut push = |p: PathBuf| add_instruction_file(&p, 0, &mut seen, &mut out);
     push(dirs.config.join("PIGEON.md"));
+    // Claude Code's global instructions, like its project CLAUDE.md files.
+    if let Some(home) = std::env::var_os("HOME") {
+        push(PathBuf::from(home).join(".claude/CLAUDE.md"));
+    }
     let mut chain: Vec<&Path> = cwd.ancestors().collect();
     chain.reverse();
     for d in chain {
@@ -413,6 +409,81 @@ pub fn instruction_files(dirs: &Dirs, cwd: &Path) -> Vec<InstructionFile> {
         }
     }
     out
+}
+
+/// Add a file and the files it imports with `@path` (relative to the file,
+/// `~/` for home), up to 5 levels deep; each file once.
+fn add_instruction_file(
+    p: &Path,
+    depth: usize,
+    seen: &mut std::collections::HashSet<PathBuf>,
+    out: &mut Vec<InstructionFile>,
+) {
+    let key = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    if depth > 5 || !seen.insert(key) {
+        return;
+    }
+    let Ok(c) = std::fs::read_to_string(p) else {
+        return;
+    };
+    if c.trim().is_empty() {
+        return;
+    }
+    let base = p.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut imports = Vec::new();
+    let mut in_code = false;
+    for line in c.lines() {
+        if line.trim_start().starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code {
+            continue;
+        }
+        for w in line.split_whitespace() {
+            let Some(rest) = w.strip_prefix('@') else {
+                continue;
+            };
+            let rest = rest.trim_end_matches([',', '.', ')', ';', ':']);
+            if rest.is_empty() || rest.contains("://") {
+                continue;
+            }
+            let path = match rest.strip_prefix("~/") {
+                Some(r) => std::env::var_os("HOME").map(|h| PathBuf::from(h).join(r)),
+                None if rest.starts_with('/') => Some(PathBuf::from(rest)),
+                None => Some(base.join(rest)),
+            };
+            if let Some(path) = path.filter(|p| p.is_file()) {
+                imports.push(path);
+            }
+        }
+    }
+    out.push(InstructionFile {
+        path: p.to_path_buf(),
+        content: c,
+    });
+    for i in imports {
+        add_instruction_file(&i, depth + 1, seen, out);
+    }
+}
+
+/// The agent's memory folders: (this project's, global).
+pub fn memory_stores(
+    dirs: &Dirs,
+    cwd: &Path,
+) -> (
+    pigeon_core::memory::MemoryStore,
+    pigeon_core::memory::MemoryStore,
+) {
+    (
+        pigeon_core::memory::MemoryStore::new(
+            dirs.data
+                .join("memory")
+                .join(pigeon_core::session::project_key(cwd)),
+            "project",
+        ),
+        pigeon_core::memory::MemoryStore::new(dirs.config.join("memory"), "global"),
+    )
 }
 
 /// A resolved model choice.
@@ -704,5 +775,43 @@ base_url = "http://gpu:8000/v1"
         assert_eq!(f.len(), 2);
         assert_eq!(f[0].content, "outer");
         assert_eq!(f[1].content, "inner");
+    }
+
+    #[test]
+    fn instruction_imports() {
+        let t = tempfile::tempdir().unwrap();
+        let proj = t.path().join("proj");
+        std::fs::create_dir_all(proj.join("docs")).unwrap();
+        std::fs::write(
+            proj.join("PIGEON.md"),
+            "Rules.\nSee @docs/style.md and @missing.md.\n```\n@docs/ignored.md\n```\n",
+        )
+        .unwrap();
+        std::fs::write(
+            proj.join("docs/style.md"),
+            "Use tabs. Back to @../PIGEON.md\n",
+        )
+        .unwrap();
+        std::fs::write(proj.join("docs/ignored.md"), "never loaded").unwrap();
+        let dirs = Dirs {
+            config: t.path().join("cfg"),
+            data: t.path().join("data"),
+            state: t.path().join("state"),
+        };
+        let files = instruction_files(&dirs, &proj);
+        let names: Vec<String> = files
+            .iter()
+            .map(|f| f.path.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        assert!(
+            names.ends_with(&["PIGEON.md".to_string(), "style.md".to_string()]),
+            "{names:?}"
+        );
+        assert_eq!(
+            names.iter().filter(|n| *n == "PIGEON.md").count(),
+            1,
+            "the loop back is ignored"
+        );
+        assert!(!names.contains(&"ignored.md".to_string()));
     }
 }

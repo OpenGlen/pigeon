@@ -4,6 +4,7 @@ pub mod ask;
 pub mod edit;
 pub mod executor;
 pub mod fs;
+pub mod memory;
 pub mod processes;
 pub mod search;
 pub mod shell;

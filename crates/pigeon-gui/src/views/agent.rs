@@ -189,6 +189,25 @@ impl AgentView {
             return;
         }
         let id = self.id.clone();
+        // `# note` saves a project memory instead of sending a message.
+        if let Some(note) = text.trim_start().strip_prefix('#')
+            && !note.starts_with('#')
+            && !note.trim().is_empty()
+            && self.attachments.is_empty()
+        {
+            let project = self
+                .store
+                .read(cx)
+                .agent(&id)
+                .map(|a| a.project.clone())
+                .unwrap_or_default();
+            let note = note.trim().to_string();
+            self.store
+                .update(cx, |s, cx| s.add_memory(&project, &note, cx));
+            self.composer
+                .update(cx, |s, cx| s.set_value("", window, cx));
+            return;
+        }
         let images = std::mem::take(&mut self.attachments);
         self.store
             .update(cx, |s, cx| s.send_with_images(&id, text, images, cx));

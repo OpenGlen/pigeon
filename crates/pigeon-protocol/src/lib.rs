@@ -59,6 +59,12 @@ pub mod methods {
     pub const DEBUG_STOP: &str = "debug.stop";
     /// Summarize older messages now (`instructions` optional).
     pub const AGENTS_COMPACT: &str = "agents.compact";
+    /// Memories of a project and global: `{project}` → `[{scope, name, kind, description, body}]`.
+    pub const MEMORY_LIST: &str = "memory.list";
+    /// `{project, text, global}`: save a note (like `#`).
+    pub const MEMORY_ADD: &str = "memory.add";
+    /// `{project, name, global}`.
+    pub const MEMORY_DELETE: &str = "memory.delete";
     /// Stop computer use now (stops the agent's turn).
     pub const COMPUTER_STOP: &str = "computer.stop";
 }

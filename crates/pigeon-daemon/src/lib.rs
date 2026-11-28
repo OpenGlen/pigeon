@@ -985,9 +985,16 @@ impl Daemon {
         let files = pigeon_config::instruction_files(&self.0.opts.dirs, &project);
         let skills =
             pigeon_config::skills::discover(&self.0.opts.dirs, &project, &cfg.skills.disabled);
-        let system_prompt = build_system_prompt(&env, &files, &skills);
+        let mut system_prompt = build_system_prompt(&env, &files, &skills);
         let mut tools = pigeon_tools::default_tools(pigeon_tools::http_client());
         pigeon_tools::add_skills(&mut tools, &mut ctx, skills);
+        let (mem_project, mem_global) = pigeon_config::memory_stores(&self.0.opts.dirs, &project);
+        system_prompt.push_str(&pigeon_tools::memory::add_memory(
+            &mut tools,
+            &mut ctx,
+            mem_project,
+            mem_global,
+        ));
         if let Some(hub) = pigeon_lsp::LspHub::from_config(&cfg, &project) {
             pigeon_lsp::attach(&mut tools, &mut ctx, hub);
         }
@@ -1585,6 +1592,49 @@ impl Daemon {
             d.state = "ended".into();
         }
         Ok(())
+    }
+
+    fn memory_stores(
+        &self,
+        project: Option<&str>,
+    ) -> Result<(
+        pigeon_core::memory::MemoryStore,
+        pigeon_core::memory::MemoryStore,
+    )> {
+        let cwd = match project {
+            Some(p) => Self::project_path(p)?,
+            None => std::env::current_dir()?,
+        };
+        Ok(pigeon_config::memory_stores(&self.0.opts.dirs, &cwd))
+    }
+
+    pub fn memory_list(&self, project: Option<&str>) -> Result<Value> {
+        let (p, g) = self.memory_stores(project)?;
+        let mut out = Vec::new();
+        for st in [&p, &g] {
+            for m in st.list() {
+                out.push(json!({"scope": st.scope, "name": m.name, "kind": m.kind, "description": m.description, "body": m.body}));
+            }
+        }
+        Ok(Value::Array(out))
+    }
+
+    pub fn memory_add(&self, project: Option<&str>, text: &str, global: bool) -> Result<String> {
+        let (p, g) = self.memory_stores(project)?;
+        let st = if global { g } else { p };
+        let name = pigeon_core::memory::slug(text);
+        let desc: String = text.chars().take(120).collect();
+        st.save(&name, &desc, if global { "user" } else { "project" }, text)?;
+        Ok(name)
+    }
+
+    pub fn memory_delete(&self, project: Option<&str>, name: &str, global: bool) -> Result<()> {
+        let (p, g) = self.memory_stores(project)?;
+        if global {
+            g.delete(name)
+        } else {
+            p.delete(name)
+        }
     }
 
     /// Summarize the agent's older messages now (only while it's idle).

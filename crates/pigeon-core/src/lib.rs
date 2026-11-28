@@ -18,6 +18,7 @@ pub mod tool;
 
 pub mod compact;
 pub mod image;
+pub mod memory;
 pub use agent::{Agent, AgentConfig};
 pub use events::{
     AgentEvent, PermissionAsk, PermissionReply, Question, QuestionAsk, QuestionOption,

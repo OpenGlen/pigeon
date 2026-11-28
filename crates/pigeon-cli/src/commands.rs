@@ -249,6 +249,44 @@ mod chrono_like {
     }
 }
 
+pub fn memory(dirs: &Dirs, cwd: &Path, cmd: &Option<crate::args::MemoryCmd>) -> Result<()> {
+    use crate::args::MemoryCmd;
+    let (project, global) = pigeon_config::memory_stores(dirs, cwd);
+    let pick = |g: bool| if g { &global } else { &project };
+    match cmd.as_ref().unwrap_or(&MemoryCmd::List) {
+        MemoryCmd::List => {
+            for st in [&project, &global] {
+                let all = st.list();
+                println!(
+                    "{} memory — {} ({} saved)",
+                    st.scope,
+                    st.dir.display(),
+                    all.len()
+                );
+                for m in all {
+                    println!("  {:<28} {:<9} {}", m.name, m.kind, m.description);
+                }
+            }
+        }
+        MemoryCmd::Show { name, global } => match pick(*global).get(name) {
+            Some(m) => println!("{} ({}) — {}\n\n{}", m.name, m.kind, m.description, m.body),
+            None => anyhow::bail!("no {} memory named '{name}'", pick(*global).scope),
+        },
+        MemoryCmd::Add { text, global } => {
+            let st = pick(*global);
+            let name = pigeon_core::memory::slug(text);
+            let desc: String = text.chars().take(120).collect();
+            st.save(&name, &desc, if *global { "user" } else { "project" }, text)?;
+            println!("Saved to {} memory as '{name}'.", st.scope);
+        }
+        MemoryCmd::Rm { name, global } => {
+            pick(*global).delete(name)?;
+            println!("Deleted.");
+        }
+    }
+    Ok(())
+}
+
 pub fn skills(dirs: &Dirs, cwd: &Path, cmd: &Option<crate::args::SkillsCmd>) -> Result<()> {
     use crate::args::SkillsCmd;
     let cfg = pigeon_config::load(dirs, cwd)?.config;

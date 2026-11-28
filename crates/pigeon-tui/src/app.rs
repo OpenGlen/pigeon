@@ -173,10 +173,25 @@ pub struct ModelRow {
 
 pub enum Overlay {
     Models(ModelPicker),
-    Resume { list: Vec<SessionInfo>, sel: usize },
-    Themes { sel: usize, before: String },
-    Modes { sel: usize },
-    BypassConfirm { sel: usize },
+    Resume {
+        list: Vec<SessionInfo>,
+        sel: usize,
+    },
+    Themes {
+        sel: usize,
+        before: String,
+    },
+    Modes {
+        sel: usize,
+    },
+    BypassConfirm {
+        sel: usize,
+    },
+    /// `# note`: where to save it.
+    Remember {
+        text: String,
+        sel: usize,
+    },
     Help,
 }
 
@@ -214,6 +229,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (
         "/compact",
         "summarize older messages to free context; /compact <what to keep>",
+    ),
+    (
+        "/memory",
+        "list saved memories (add one by starting a message with #)",
     ),
     ("/help", "keys and commands"),
     ("/exit", "quit"),
@@ -1397,6 +1416,19 @@ impl App {
             }
             "/clear" => self.clear(),
             "/compact" => self.compact_command(arg),
+            "/memory" => {
+                let (project, global) = pigeon_config::memory_stores(&self.runtime.dirs, &self.cwd);
+                let mut text = String::new();
+                for st in [&project, &global] {
+                    let all = st.list();
+                    text.push_str(&format!("{} memory ({} saved, {}):\n", st.scope, all.len(), st.dir.display()));
+                    for m in all {
+                        text.push_str(&format!("  {} — {}\n", m.name, m.description));
+                    }
+                }
+                text.push_str("Add one with `# note`; manage them with `pigeon memory`.");
+                self.notice(Level::Info, text);
+            }
             "/mcp" => self.mcp_command(arg),
             "/tasks" => self.tasks_command(arg),
             "/debug" => self.debug_command(arg),
@@ -1440,6 +1472,48 @@ impl App {
             "/help" => self.overlay = Some(Overlay::Help),
             "/exit" | "/quit" => self.should_quit = true,
             _ => self.toast(format!("Unknown command {name}. Type / to see the list.")),
+        }
+    }
+
+    /// Save a `#` note: 0 project memory, 1 global memory, 2 the project's PIGEON.md.
+    fn remember(&mut self, text: &str, where_: usize) {
+        let saved = match where_ {
+            2 => {
+                let path = self.cwd.join("PIGEON.md");
+                let old = std::fs::read_to_string(&path).unwrap_or_default();
+                let sep = if old.is_empty() || old.ends_with('\n') {
+                    ""
+                } else {
+                    "\n"
+                };
+                std::fs::write(&path, format!("{old}{sep}- {text}\n"))
+                    .map(|_| format!("Added to {}.", path.display()))
+                    .map_err(anyhow::Error::from)
+            }
+            _ => {
+                let (project, global) = pigeon_config::memory_stores(&self.runtime.dirs, &self.cwd);
+                let (st, kind) = if where_ == 1 {
+                    (global, "user")
+                } else {
+                    (project, "project")
+                };
+                let name = pigeon_core::memory::slug(text);
+                let desc: String = text.chars().take(120).collect();
+                st.save(&name, &desc, kind, text)
+                    .map(|_| format!("Saved to {} memory as '{name}'.", st.scope))
+            }
+        };
+        match saved {
+            Ok(msg) => {
+                // The running conversation learns it too (appended, cache-friendly).
+                if let Ok(mut a) = self.agent.try_lock() {
+                    a.messages.push(pigeon_core::Message::user_text(format!(
+                        "(The user saved this note to memory: {text})"
+                    )));
+                }
+                self.toast(msg);
+            }
+            Err(e) => self.toast(format!("Couldn't save the note: {e:#}")),
         }
     }
 
@@ -2249,6 +2323,17 @@ impl App {
             }
             return;
         }
+        // `# note` saves a memory (no model call).
+        if let Some(note) = raw.trim_start().strip_prefix('#')
+            && !note.starts_with('#')
+            && !note.trim().is_empty()
+        {
+            let text = note.trim().to_string();
+            self.editor.take();
+            self.popup = None;
+            self.overlay = Some(Overlay::Remember { text, sel: 0 });
+            return;
+        }
         if raw.trim_start().starts_with('/') && !raw.contains('\n') {
             let cmd = raw.trim().to_string();
             self.editor.take();
@@ -2795,6 +2880,17 @@ impl App {
                         self.overlay = None;
                         self.set_mode(m);
                     }
+                }
+                KeyCode::Esc => self.overlay = None,
+                _ => {}
+            },
+            Overlay::Remember { text, sel } => match k.code {
+                KeyCode::Up => *sel = sel.saturating_sub(1),
+                KeyCode::Down => *sel = (*sel + 1).min(2),
+                KeyCode::Enter => {
+                    let (text, where_) = (text.clone(), *sel);
+                    self.overlay = None;
+                    self.remember(&text, where_);
                 }
                 KeyCode::Esc => self.overlay = None,
                 _ => {}

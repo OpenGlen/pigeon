@@ -46,6 +46,8 @@ pub struct AgentConfig {
     pub compaction: crate::compact::CompactSettings,
     /// A sub-agent (its Stop hook event is SubagentStop).
     pub subagent: bool,
+    /// Token limits.
+    pub budget: crate::budget::Budget,
 }
 
 impl Default for AgentConfig {
@@ -65,6 +67,7 @@ impl Default for AgentConfig {
             context_window: 128_000,
             compaction: crate::compact::CompactSettings::default(),
             subagent: false,
+            budget: crate::budget::Budget::default(),
         }
     }
 }
@@ -92,6 +95,10 @@ pub struct Agent {
     compact_failed_at: Option<usize>,
     /// The user's hooks (commands run on events).
     pub hooks: Option<Arc<dyn crate::hooks::Hooks>>,
+    /// Where model usage is logged (daily budget, reports).
+    pub usage_sink: Option<Arc<dyn crate::budget::UsageSink>>,
+    /// Budget warnings already given (80% of the agent's, of the day's).
+    budget_warned: (bool, bool),
     /// Who answers `ask_user` questions; `None` means emit events (TUI).
     pub prompter: Option<Arc<dyn crate::events::UserPrompter>>,
     /// Lets the `task` tool give sub-agents their own model.
@@ -136,6 +143,8 @@ impl Agent {
             quiet: false,
             compact_failed_at: None,
             hooks: None,
+            usage_sink: None,
+            budget_warned: (false, false),
         }
     }
 
@@ -234,6 +243,49 @@ impl Agent {
     pub async fn session_end(&self, reason: &str) {
         self.hook("SessionEnd", None, json!({"reason": reason}))
             .await;
+    }
+
+    /// If a budget is used up, the message to stop with; warns once at 80%.
+    fn budget_check(&mut self) -> Option<String> {
+        use crate::budget::{human, weighted};
+        let b = self.config.budget.clone();
+        let mine = weighted(&self.usage);
+        if let Some(limit) = b.per_agent {
+            if mine >= limit {
+                return Some(format!(
+                    "Token budget reached: this agent used {} of its {} tokens. Raise it with /budget <tokens> (or [budget] per_agent in config).",
+                    human(mine),
+                    human(limit)
+                ));
+            }
+            if !self.budget_warned.0 && mine * 10 >= limit * 8 {
+                self.budget_warned.0 = true;
+                self.emit(AgentEvent::Warning(format!(
+                    "This agent has used {} of its {} token budget.",
+                    human(mine),
+                    human(limit)
+                )));
+            }
+        }
+        if let (Some(limit), Some(sink)) = (b.daily, &self.usage_sink) {
+            let today = sink.today();
+            if today >= limit {
+                return Some(format!(
+                    "Daily token budget reached: {} of {} used today by all agents. Raise [budget] daily in config.",
+                    human(today),
+                    human(limit)
+                ));
+            }
+            if !self.budget_warned.1 && today * 10 >= limit * 8 {
+                self.budget_warned.1 = true;
+                self.emit(AgentEvent::Warning(format!(
+                    "{} of today's {} token budget is used.",
+                    human(today),
+                    human(limit)
+                )));
+            }
+        }
+        None
     }
 
     /// Where this agent's events go (for work started outside a turn).
@@ -577,6 +629,10 @@ impl Agent {
                 return self.finish(StopReason::Cancelled, started);
             }
 
+            if let Some(msg) = self.budget_check() {
+                self.emit(AgentEvent::Error(msg));
+                return self.finish(StopReason::Other("budget".into()), started);
+            }
             if self.needs_compaction() {
                 if let Err(e) = self.compact(None, true, &cancel).await {
                     self.compact_failed_at = Some(self.messages.len());
@@ -767,6 +823,9 @@ impl Agent {
                             Event::TextDelta { text } if !self.quiet => self.emit(AgentEvent::TextDelta(text.clone())),
                             Event::Usage { usage } => {
                                 self.usage.add(usage);
+                                if let Some(sink) = &self.usage_sink {
+                                    sink.record(&self.config.model_label, self.session_id().unwrap_or(""), usage);
+                                }
                                 if usage.input > 0 {
                                     self.last_input_tokens = usage.input + usage.cache_read + usage.cache_write;
                                 }
@@ -1105,6 +1164,7 @@ impl Agent {
                 session_path: self.session_path().map(|p| p.to_path_buf()),
                 events: self.events.clone(),
                 hooks: self.hooks.clone(),
+                usage_sink: self.usage_sink.clone(),
             }));
         }
         ctx.services = Some(services.clone());

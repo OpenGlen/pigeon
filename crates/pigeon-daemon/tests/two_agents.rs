@@ -218,7 +218,15 @@ async fn two_agents_with_approvals_over_the_socket() {
         .unwrap();
     next_matching(&mut events, |e| is_status(e, &writer.id, AgentStatus::Done)).await;
 
-    let agents: Vec<AgentInfo> = client.call(methods::AGENTS_LIST, json!({})).await.unwrap();
+    // Both agents finish (the reader may report Done a moment after the writer).
+    let mut agents: Vec<AgentInfo> = Vec::new();
+    for _ in 0..50 {
+        agents = client.call(methods::AGENTS_LIST, json!({})).await.unwrap();
+        if agents.iter().all(|a| a.status == AgentStatus::Done) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     for a in &agents {
         assert_eq!(a.status, AgentStatus::Done, "{} is {:?}", a.title, a.status);
         assert_eq!(a.steps, 1);
@@ -247,13 +255,26 @@ async fn two_agents_with_approvals_over_the_socket() {
         e.kind == kinds::AGENT
             && e.agent_id.as_deref() == Some(reader.id.as_str())
             && e.data["type"] == "assistant_message"
+            // Earlier answers may still be on their way.
+            && e.data["message"]["content"][0]["text"] == "second answer"
     })
     .await;
     assert_eq!(e.data["message"]["content"][0]["text"], "second answer");
-    let history: pigeon_protocol::History = client
+    // The event can arrive just before the message is stored.
+    let mut history: pigeon_protocol::History = client
         .call(methods::AGENTS_HISTORY, json!({"agent_id": reader.id}))
         .await
         .unwrap();
+    for _ in 0..50 {
+        if history.messages.len() >= 5 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        history = client
+            .call(methods::AGENTS_HISTORY, json!({"agent_id": reader.id}))
+            .await
+            .unwrap();
+    }
     assert!(history.messages.len() >= 5);
 
     // A second client can replay everything it missed.

@@ -80,6 +80,7 @@ pub enum Route {
     Projects,
     Skills,
     Mcp,
+    Usage,
     Settings,
 }
 
@@ -92,6 +93,7 @@ impl Route {
             Route::Projects => "Projects",
             Route::Skills => "Skills",
             Route::Mcp => "MCP servers",
+            Route::Usage => "Usage",
             Route::Settings => "Settings",
         }
     }
@@ -109,6 +111,7 @@ pub struct Shell {
     replay: Option<Entity<ReplayView>>,
     settings: Entity<SettingsView>,
     skills: Entity<SkillsView>,
+    usage: Entity<crate::views::usage::UsageView>,
     mcp: Entity<McpView>,
     palette: Option<Entity<PaletteView>>,
 }
@@ -120,6 +123,7 @@ impl Shell {
         let approvals = cx.new(|cx| ApprovalsView::new(store.clone(), cx));
         let settings = cx.new(|cx| SettingsView::new(store.clone(), window, cx));
         let skills = cx.new(|cx| SkillsView::new(store.clone(), window, cx));
+        let usage = cx.new(|cx| crate::views::usage::UsageView::new(store.clone(), cx));
         let mcp = cx.new(|cx| McpView::new(store.clone(), cx));
         let projects = cx.new(|cx| HistoryView::new(store.clone(), false, cx));
         let sessions = cx.new(|cx| HistoryView::new(store.clone(), true, cx));
@@ -226,6 +230,7 @@ impl Shell {
             replay: None,
             settings,
             skills,
+            usage,
             mcp,
             palette: None,
         }
@@ -254,6 +259,7 @@ impl Shell {
             Route::Settings => self.settings.update(cx, |v, cx| v.refresh(cx)),
             Route::Skills => self.skills.update(cx, |v, cx| v.refresh(cx)),
             Route::Mcp => self.mcp.update(cx, |v, cx| v.refresh(cx)),
+            Route::Usage => self.usage.update(cx, |v, cx| v.refresh(cx)),
             _ => {}
         }
         self.route = route;
@@ -645,6 +651,7 @@ impl Shell {
             .child(self.nav(Route::Approvals, IconName::Inbox, badge, cx))
             .child(self.nav(Route::Sessions, IconName::BookOpen, None, cx))
             .child(self.nav(Route::Projects, IconName::FolderOpen, None, cx))
+            .child(self.nav(Route::Usage, IconName::ChartPie, None, cx))
             .child(ui::section("Extend"))
             .child(self.nav(Route::Skills, IconName::Star, None, cx))
             .child(self.nav(Route::Mcp, IconName::Network, None, cx));
@@ -711,7 +718,10 @@ impl Shell {
                     .child(ui::dot(Status::Waiting))
                     .child(format!("{} waiting", store.waiting())),
             )
-            .child(format!("Spend today ${:.2}", store.summary.spend_today))
+            .child(format!(
+                "Tokens today {}",
+                pigeon_core::budget::human(store.summary.tokens_today)
+            ))
             .child(div().flex_1())
             .child(right)
     }
@@ -780,6 +790,7 @@ impl Render for Shell {
             Route::Settings => self.settings.clone().into_any_element(),
             Route::Skills => self.skills.clone().into_any_element(),
             Route::Mcp => self.mcp.clone().into_any_element(),
+            Route::Usage => self.usage.clone().into_any_element(),
             Route::Approvals => div()
                 .size_full()
                 .key_context("Approvals")

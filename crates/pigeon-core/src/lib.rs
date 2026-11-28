@@ -16,6 +16,7 @@ pub mod skills;
 pub mod testing;
 pub mod tool;
 
+pub mod budget;
 pub mod compact;
 pub mod hooks;
 pub mod image;

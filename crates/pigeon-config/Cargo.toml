@@ -17,6 +17,7 @@ toml_edit.workspace = true
 directories.workspace = true
 keyring.workspace = true
 tracing.workspace = true
+chrono.workspace = true
 futures.workspace = true
 async-trait.workspace = true
 tokio.workspace = true

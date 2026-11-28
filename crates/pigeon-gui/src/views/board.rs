@@ -240,10 +240,10 @@ impl BoardView {
                             .child(s.result.clone().unwrap_or_else(|| "…".into())),
                     )
             });
-        let cost = a
-            .cost
-            .map(|c| format!("${c:.2}"))
-            .unwrap_or_else(|| "–".into());
+        let cost = format!(
+            "{} tokens",
+            pigeon_core::budget::human(pigeon_core::budget::weighted(&a.usage))
+        );
         let mut card = v_flex()
             .id(SharedString::from(format!("card-{}", a.id)))
             .w(relative(0.32))
@@ -472,7 +472,10 @@ impl BoardView {
                 .child(ui::section_inline("Today"))
                 .child(stat("Model calls", summary.model_calls_today.to_string()))
                 .child(stat("Tool calls", summary.tool_calls_today.to_string()))
-                .child(stat("Spend", format!("${:.2}", summary.spend_today)))
+                .child(stat(
+                    "Tokens",
+                    pigeon_core::budget::human(summary.tokens_today),
+                ))
                 .child(stat("Denied calls", summary.denied_today.to_string())),
         )
     }
@@ -602,7 +605,7 @@ impl Render for BoardView {
             let (title, text) = if connected {
                 (
                     "No agents yet",
-                    "Start an agent to work on a task. Every agent shows up here with its status, latest steps and cost.",
+                    "Start an agent to work on a task. Every agent shows up here with its status, latest steps and tokens used.",
                 )
             } else {
                 (

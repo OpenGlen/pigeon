@@ -219,6 +219,7 @@ pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> 
         vision: runtime.vision(&label).await,
         keep_images: cfg.images.keep_recent.unwrap_or(5),
         subagent: false,
+        budget: cfg.budget.budget(),
         context_window: runtime.context_window(&label).await,
         compaction: {
             let (auto, threshold, keep_recent_turns) = pigeon_config::compaction(&cfg);
@@ -241,6 +242,7 @@ pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> 
     }));
     agent.messages = history;
     agent.set_session(session);
+    agent.usage_sink = Some(Arc::new(pigeon_config::usage::FileUsage::new(&dirs, &cwd)));
     // The user's hooks; a project's own hooks wait until trusted.
     let hookset =
         pigeon_hooks::HookSet::load(&dirs, &cwd, cfg.hooks.import_claude.unwrap_or(false));

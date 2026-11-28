@@ -9,8 +9,7 @@ use ratatui::widgets::{
 };
 
 use crate::app::{
-    App, Focus, Item, Level, Overlay, PopupKind, TABS, Tab, ToolState, context_window,
-    human_tokens, price,
+    App, Focus, Item, Level, Overlay, PopupKind, TABS, Tab, ToolState, context_window, human_tokens,
 };
 use crate::render::{clip, highlight, markdown, width, wrap};
 use crate::theme::Theme;
@@ -288,18 +287,13 @@ fn status(f: &mut Frame, app: &App, r: Rect) {
         }
     }
     spans.push(sep.clone());
-    if let Some((i, o, c)) = price(&app.model_label) {
-        let u = &app.usage;
-        let cost = (u.input as f64 * i
-            + u.output as f64 * o
-            + u.cache_read as f64 * c
-            + u.cache_write as f64 * i * 1.25)
-            / 1e6;
-        spans.push(seg(if i == 0.0 {
-            " local ".into()
-        } else {
-            format!(" ${cost:.2} ")
-        }));
+    // Tokens this session (dollar amounts are hidden for now).
+    let used = pigeon_core::budget::weighted(&app.usage);
+    if used > 0 {
+        spans.push(seg(format!(
+            " {} tokens ",
+            pigeon_core::budget::human(used)
+        )));
         spans.push(sep.clone());
     }
     if app.busy {

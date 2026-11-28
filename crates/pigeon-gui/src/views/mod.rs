@@ -8,3 +8,4 @@ pub mod question;
 pub mod settings;
 pub mod shell;
 pub mod skills;
+pub mod usage;

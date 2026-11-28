@@ -249,6 +249,54 @@ mod chrono_like {
     }
 }
 
+pub fn usage(dirs: &Dirs, by: &str, days: u32) -> Result<()> {
+    use pigeon_core::budget::human;
+    if !["day", "project", "model", "session", "agent"].contains(&by) {
+        anyhow::bail!("--by is day, project, model or session");
+    }
+    let rows = pigeon_config::usage::report(&pigeon_config::usage::usage_dir(dirs), days, by);
+    if rows.is_empty() {
+        println!("No usage in the last {days} day(s).");
+        return Ok(());
+    }
+    let max = rows.iter().map(|r| r.tokens).max().unwrap_or(1).max(1);
+    let width = rows
+        .iter()
+        .map(|r| r.key.chars().count())
+        .max()
+        .unwrap_or(10)
+        .min(48);
+    println!(
+        "{:<width$}  {:>8}  {:>8}  {:>8}  {:>6}  {:>5}",
+        by, "tokens", "input", "output", "cached", "calls"
+    );
+    for r in &rows {
+        let input = r.usage.input + r.usage.cache_read + r.usage.cache_write;
+        let cached = (r.usage.cache_read * 100).checked_div(input).unwrap_or(0);
+        let key: String = r
+            .key
+            .chars()
+            .rev()
+            .take(width)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let bar = "█".repeat(((r.tokens * 20) / max) as usize);
+        println!(
+            "{key:<width$}  {:>8}  {:>8}  {:>8}  {:>5}%  {:>5}  {bar}",
+            human(r.tokens),
+            human(input),
+            human(r.usage.output),
+            cached,
+            r.calls
+        );
+    }
+    let total: u64 = rows.iter().map(|r| r.tokens).sum();
+    println!("total {} tokens (cache reads count a tenth)", human(total));
+    Ok(())
+}
+
 pub async fn hooks(dirs: &Dirs, cwd: &Path, cmd: &Option<crate::args::HooksCmd>) -> Result<i32> {
     use crate::args::HooksCmd;
     use pigeon_core::hooks::Hooks;

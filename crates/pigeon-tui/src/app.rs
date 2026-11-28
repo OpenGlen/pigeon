@@ -217,7 +217,11 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "start a fresh conversation (the current one stays saved)",
     ),
     ("/context", "show what the next request will contain"),
-    ("/cost", "tokens and estimated cost for this session"),
+    ("/cost", "tokens used in this session"),
+    (
+        "/budget",
+        "token budgets; /budget <tokens> sets this agent's for the session",
+    ),
     ("/copy", "copy the last reply"),
     ("/events", "open the Events tab"),
     (
@@ -360,7 +364,7 @@ fn ago(t: std::time::SystemTime) -> String {
     }
 }
 
-pub use pigeon_config::pricing::{context_window, price};
+pub use pigeon_config::pricing::context_window;
 
 pub fn human_tokens(n: u64) -> String {
     if n >= 1_000_000 {
@@ -1464,28 +1468,21 @@ impl App {
                     self.viewer.context = Some(a.context_breakdown());
                 }
             }
-            "/cost" => {
-                let u = &self.usage;
-                let cost = price(&self.model_label)
-                    .map(|(i, o, c)| {
-                        format!(
-                            "${:.4}",
-                            (u.input as f64 * i
-                                + u.output as f64 * o
-                                + u.cache_read as f64 * c
-                                + u.cache_write as f64 * i * 1.25)
-                                / 1e6
-                        )
-                    })
-                    .unwrap_or_else(|| "unknown for this provider".into());
+            "/cost" | "/usage" => {
+                let u = self.usage.clone();
+                let total_in = u.input + u.cache_read + u.cache_write;
+                let cached = (u.cache_read * 100).checked_div(total_in).unwrap_or(0);
                 self.notice(
                     Level::Info,
                     format!(
-                        "This session: {} input, {} output, {} cache read, {} cache write tokens. Estimated cost: {cost} (based on the current model's list price).",
-                        u.input, u.output, u.cache_read, u.cache_write
+                        "This session: {} input ({cached}% read from the prompt cache), {} output tokens; {} towards budgets. `pigeon usage` shows totals by day, project and model.",
+                        human_tokens(total_in),
+                        human_tokens(u.output),
+                        human_tokens(pigeon_core::budget::weighted(&u))
                     ),
                 );
             }
+            "/budget" => self.budget_command(arg),
             "/copy" => match self.last_reply() {
                 Some(t) => self.copy_text(&t),
                 None => self.toast("There is no reply to copy yet."),
@@ -1540,6 +1537,42 @@ impl App {
             }
             Err(e) => self.toast(format!("Couldn't save the note: {e:#}")),
         }
+    }
+
+    fn budget_command(&mut self, arg: &str) {
+        let Ok(mut a) = self.agent.try_lock() else {
+            self.toast("Wait for the current request to finish (or Esc) first.");
+            return;
+        };
+        let arg = arg.trim();
+        if !arg.is_empty() {
+            match pigeon_core::budget::parse_tokens(arg) {
+                Some(0) | None if arg != "off" => {
+                    drop(a);
+                    self.toast("Give a number of tokens, e.g. /budget 5M (or /budget off).");
+                    return;
+                }
+                n => a.config.budget.per_agent = n.filter(|n| *n > 0),
+            }
+        }
+        let used = pigeon_core::budget::weighted(&a.usage);
+        let today = a.usage_sink.as_ref().map(|s| s.today()).unwrap_or(0);
+        let b = a.config.budget.clone();
+        drop(a);
+        let lim = |l: Option<u64>| {
+            l.map(pigeon_core::budget::human)
+                .unwrap_or_else(|| "no limit".into())
+        };
+        self.notice(
+            Level::Info,
+            format!(
+                "This agent: {} of {}. Today, all agents: {} of {}. Set limits with [budget] per_agent / daily in config; /budget <tokens> changes this agent's for the session.",
+                human_tokens(used),
+                lim(b.per_agent),
+                human_tokens(today),
+                lim(b.daily)
+            ),
+        );
     }
 
     fn compact_command(&mut self, arg: &str) {

@@ -34,6 +34,8 @@ pub struct ParentHandle {
     pub events: mpsc::UnboundedSender<AgentEvent>,
     /// The user's hooks (sub-agents run them too).
     pub hooks: Option<Arc<dyn crate::hooks::Hooks>>,
+    /// Where usage is logged (sub-agents' calls count too).
+    pub usage_sink: Option<Arc<dyn crate::budget::UsageSink>>,
 }
 
 /// Set on the `ToolCtx` of each call by the agent loop.

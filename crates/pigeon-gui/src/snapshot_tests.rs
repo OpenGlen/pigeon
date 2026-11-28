@@ -119,3 +119,65 @@ fn snapshot_board_badges() {
             .into()
     });
 }
+
+fn row(key: &str, tokens: u64, cached: u64) -> pigeon_config::usage::Row {
+    pigeon_config::usage::Row {
+        key: key.into(),
+        calls: tokens / 3000 + 1,
+        usage: pigeon_core::Usage {
+            input: tokens - cached / 10,
+            output: tokens / 20,
+            cache_read: cached,
+            cache_write: 0,
+        },
+        tokens,
+    }
+}
+
+#[test]
+#[ignore = "renders with the GPU; run with --ignored"]
+fn snapshot_usage() {
+    render("usage", 1240.0, 780.0, |_window, cx| {
+        let store = cx.new(|_| {
+            let mut s = Store::offline();
+            s.usage_by_day = (20..=28)
+                .map(|d| {
+                    row(
+                        &format!("2026-11-{d}"),
+                        (d as u64 * 7919) % 90_000 + 5_000,
+                        40_000,
+                    )
+                })
+                .collect();
+            s.usage_by_project = vec![
+                row("/home/user/work/shop", 310_000, 900_000),
+                row("/home/user/work/blog", 82_000, 100_000),
+            ];
+            s.usage_by_model = vec![
+                row("anthropic:claude-opus-5-5", 260_000, 800_000),
+                row("dashscope:qwen-plus", 132_000, 1_000),
+            ];
+            s
+        });
+        cx.new(|cx| crate::views::usage::UsageView::new(store, cx))
+            .into()
+    });
+}
+
+#[test]
+#[ignore = "renders with the GPU; run with --ignored"]
+fn snapshot_memory() {
+    render("memory", 1240.0, 600.0, |window, cx| {
+        let store = cx.new(|_| {
+            let mut s = Store::offline();
+            s.memories = vec![
+                json!({"scope": "project", "name": "deploy-day", "kind": "project", "description": "Deploys happen on Thursdays after 5pm", "body": "Deploys happen Thursday 5pm.\n**Why:** the ops rota."}),
+                json!({"scope": "global", "name": "british-english", "kind": "user", "description": "Always answer in British English", "body": "Always answer in British English."}),
+            ];
+            s
+        });
+        let v = cx.new(|cx| crate::views::skills::SkillsView::new(store, window, cx));
+        v.update(cx, |v, _| v.show_memory());
+        v.into()
+    });
+}

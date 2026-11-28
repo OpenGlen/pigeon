@@ -42,6 +42,7 @@ async fn real_main(args: Args) -> Result<i32> {
         Some(Cmd::Skills { cmd }) => return commands::skills(&dirs, &cwd, cmd).map(|_| 0),
         Some(Cmd::Memory { cmd }) => return commands::memory(&dirs, &cwd, cmd).map(|_| 0),
         Some(Cmd::Hooks { cmd }) => return commands::hooks(&dirs, &cwd, cmd).await,
+        Some(Cmd::Usage { by, days }) => return commands::usage(&dirs, by, *days).map(|_| 0),
         Some(Cmd::Subagents) => return commands::subagents(&dirs, &cwd).map(|_| 0),
         Some(Cmd::Mcp { cmd }) => return mcp::run(cmd, &dirs, &cwd).await,
         Some(Cmd::Lsp { cmd }) => return commands::lsp(cmd, &dirs, &cwd).map(|_| 0),

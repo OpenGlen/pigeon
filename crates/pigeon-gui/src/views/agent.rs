@@ -1165,7 +1165,10 @@ impl Render for AgentView {
                 info.model,
                 info.steps,
                 human(info.context_tokens),
-                info.cost.map(|c| format!(" · ${c:.2}")).unwrap_or_default()
+                format!(
+                    " · {} tokens",
+                    pigeon_core::budget::human(pigeon_core::budget::weighted(&info.usage))
+                )
             )))
             .children((!active && info.context_tokens > 0).then(|| {
                 let id = self.id.clone();

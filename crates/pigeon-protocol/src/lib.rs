@@ -59,6 +59,8 @@ pub mod methods {
     pub const DEBUG_STOP: &str = "debug.stop";
     /// Summarize older messages now (`instructions` optional).
     pub const AGENTS_COMPACT: &str = "agents.compact";
+    /// `{days, by}` (by: day, project, model, session) → usage rows.
+    pub const USAGE_REPORT: &str = "usage.report";
     /// Memories of a project and global: `{project}` → `[{scope, name, kind, description, body}]`.
     pub const MEMORY_LIST: &str = "memory.list";
     /// `{project, text, global}`: save a note (like `#`).
@@ -612,6 +614,9 @@ pub struct LedgerSummary {
     pub model_calls_today: u64,
     pub tool_calls_today: u64,
     pub denied_today: u64,
+    /// Budget-weighted tokens used today by every Pigeon process.
+    #[serde(default)]
+    pub tokens_today: u64,
     /// Commands and paths approved by hand most often in the last 7 days.
     pub asked_often: Vec<AskedOften>,
 }

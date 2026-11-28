@@ -272,6 +272,7 @@ async fn run_child(
         tx,
     );
     child.hooks = parent.hooks.clone();
+    child.usage_sink = parent.usage_sink.clone();
     child.tool_sources = parent
         .tool_sources
         .iter()

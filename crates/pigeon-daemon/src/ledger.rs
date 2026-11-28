@@ -183,6 +183,7 @@ impl Ledger {
             model_calls_today,
             tool_calls_today,
             denied_today,
+            tokens_today: 0,
             asked_often,
         }
     }

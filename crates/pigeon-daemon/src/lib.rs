@@ -315,7 +315,24 @@ impl Daemon {
     }
 
     pub fn ledger_summary(&self) -> LedgerSummary {
-        self.0.ledger.summary()
+        let mut s = self.0.ledger.summary();
+        s.tokens_today = pigeon_config::usage::report(
+            &pigeon_config::usage::usage_dir(&self.0.opts.dirs),
+            1,
+            "day",
+        )
+        .iter()
+        .map(|r| r.tokens)
+        .sum();
+        s
+    }
+
+    pub fn usage_report(&self, days: u32, by: &str) -> Vec<pigeon_config::usage::Row> {
+        pigeon_config::usage::report(
+            &pigeon_config::usage::usage_dir(&self.0.opts.dirs),
+            days,
+            by,
+        )
     }
 
     pub fn is_idle(&self) -> bool {
@@ -1032,6 +1049,7 @@ impl Daemon {
             vision,
             keep_images: cfg.images.keep_recent.unwrap_or(5),
             subagent: false,
+            budget: cfg.budget.budget(),
             context_window: if self.0.opts.provider_factory.is_some() {
                 128_000
             } else {
@@ -1059,6 +1077,10 @@ impl Daemon {
         let session_id = writer.id.clone();
         let session_path = writer.path.clone();
         agent.set_session(writer);
+        agent.usage_sink = Some(Arc::new(pigeon_config::usage::FileUsage::new(
+            &self.0.opts.dirs,
+            &project,
+        )));
         // The user's hooks; a project's own hooks wait until trusted.
         let hookset = pigeon_hooks::HookSet::load(
             &self.0.opts.dirs,

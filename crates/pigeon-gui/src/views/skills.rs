@@ -36,8 +36,9 @@ fn matches(q: &str, hay: &str) -> bool {
 impl SkillsView {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
-        let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search skills and sub-agents"));
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search skills, sub-agents and memories")
+        });
         cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
         Self {
@@ -143,6 +144,11 @@ impl SkillsView {
         v_flex().gap(px(10.)).children(rows).into_any_element()
     }
 
+    #[cfg(test)]
+    pub fn show_memory(&mut self) {
+        self.tab = Tab::Memory;
+    }
+
     fn memory_list(&self, q: &str, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens();
         let mems: Vec<serde_json::Value> = self
@@ -182,7 +188,7 @@ impl SkillsView {
                         .items_center()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
                         .child(ui::tag(s("scope")))
-                        .child(ui::tag(s("kind")))
+                        .children((s("kind") != s("scope")).then(|| ui::tag(s("kind"))))
                         .child(div().flex_1())
                         .child(
                             Button::new(SharedString::from(format!("mem-del-{i}")))
@@ -344,7 +350,10 @@ impl Render for SkillsView {
                             .child(tab("tab-memory", "Memory", Tab::Memory, self, cx)),
                     )
                     .child(chips)
-                    .child(Input::new(&self.search).aria_label("Search skills and sub-agents"))
+                    .child(
+                        Input::new(&self.search)
+                            .aria_label("Search skills, sub-agents and memories"),
+                    )
                     .child(body),
             )
     }

@@ -8,6 +8,7 @@ pub mod rules;
 pub mod runtime;
 pub mod skills;
 pub mod subagents;
+pub mod usage;
 
 pub use runtime::{NoProvider, ProviderEntry, Runtime};
 
@@ -52,6 +53,30 @@ pub struct Config {
     /// `[hooks] import_claude` and `[[hooks.<Event>]]` groups (read by pigeon-hooks,
     /// which also keeps track of which file each came from).
     pub hooks: HooksConfig,
+    pub budget: BudgetConfig,
+}
+
+/// Token budgets, e.g. `per_agent = "2M"`, `daily = "20M"` (or numbers).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BudgetConfig {
+    pub per_agent: Option<toml::Value>,
+    pub daily: Option<toml::Value>,
+}
+
+impl BudgetConfig {
+    pub fn budget(&self) -> pigeon_core::budget::Budget {
+        let parse = |v: &Option<toml::Value>| match v {
+            Some(toml::Value::Integer(n)) if *n > 0 => Some(*n as u64),
+            Some(toml::Value::Float(f)) if *f > 0.0 => Some(*f as u64),
+            Some(toml::Value::String(s)) => pigeon_core::budget::parse_tokens(s).filter(|n| *n > 0),
+            _ => None,
+        };
+        pigeon_core::budget::Budget {
+            per_agent: parse(&self.per_agent),
+            daily: parse(&self.daily),
+        }
+    }
 }
 
 /// Hooks as in Claude Code: event name → groups of `{matcher, hooks}`.
@@ -387,6 +412,12 @@ fn merge(base: &mut Config, o: Config) {
     }
     if o.images.max_edge.is_some() {
         base.images.max_edge = o.images.max_edge;
+    }
+    if o.budget.per_agent.is_some() {
+        base.budget.per_agent = o.budget.per_agent;
+    }
+    if o.budget.daily.is_some() {
+        base.budget.daily = o.budget.daily;
     }
     if o.hooks.import_claude.is_some() {
         base.hooks.import_claude = o.hooks.import_claude;

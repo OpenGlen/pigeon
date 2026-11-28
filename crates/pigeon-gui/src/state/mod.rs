@@ -52,6 +52,9 @@ pub struct Store {
     /// (agent id, process id) -> recent output
     pub process_tails: HashMap<(String, String), String>,
     pub subagents: Vec<pigeon_core::skills::SubAgentDef>,
+    pub usage_by_day: Vec<pigeon_config::usage::Row>,
+    pub usage_by_project: Vec<pigeon_config::usage::Row>,
+    pub usage_by_model: Vec<pigeon_config::usage::Row>,
     /// Memories of the selected project and global: {scope, name, kind, description, body}.
     pub memories: Vec<Value>,
     pub timelines: HashMap<String, Timeline>,
@@ -100,6 +103,9 @@ impl Store {
             process_tails: HashMap::new(),
             subagents: Vec::new(),
             memories: Vec::new(),
+            usage_by_day: Vec::new(),
+            usage_by_project: Vec::new(),
+            usage_by_model: Vec::new(),
             timelines: HashMap::new(),
             summary: LedgerSummary::default(),
             projects: Vec::new(),
@@ -949,6 +955,25 @@ impl Store {
                 cx.notify();
             },
         );
+    }
+
+    /// Usage of the last `days` days, by day, project and model.
+    pub fn refresh_usage(&mut self, days: u32, cx: &mut Context<Self>) {
+        for by in ["day", "project", "model"] {
+            self.call(
+                methods::USAGE_REPORT,
+                json!({"days": days, "by": by}),
+                cx,
+                move |s, v: Vec<pigeon_config::usage::Row>, cx| {
+                    match by {
+                        "day" => s.usage_by_day = v,
+                        "project" => s.usage_by_project = v,
+                        _ => s.usage_by_model = v,
+                    }
+                    cx.notify();
+                },
+            );
+        }
     }
 
     /// Save a `#` note to a project's memory.

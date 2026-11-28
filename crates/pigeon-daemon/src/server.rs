@@ -73,6 +73,12 @@ async fn dispatch(
                 )
                 .map(|_| json!({"ok": true})))?
             }
+            methods::USAGE_REPORT => {
+                let p: Value = params(req.params)?;
+                let days = p["days"].as_u64().unwrap_or(7).clamp(1, 366) as u32;
+                serde_json::to_value(d.usage_report(days, p["by"].as_str().unwrap_or("day")))
+                    .unwrap()
+            }
             methods::AGENTS_COMPACT => {
                 let p: Value = params(req.params)?;
                 let id = p["agent_id"].as_str().unwrap_or("").to_string();

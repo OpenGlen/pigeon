@@ -101,6 +101,15 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: Option<McpCmd>,
     },
+    /// Tokens used, by day, project, model or session
+    Usage {
+        /// day, project, model or session
+        #[arg(long, default_value = "day")]
+        by: String,
+        /// How many days back (today included)
+        #[arg(long, default_value_t = 7)]
+        days: u32,
+    },
     /// Hooks: your commands run on agent events (Claude Code compatible)
     Hooks {
         #[command(subcommand)]

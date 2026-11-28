@@ -118,7 +118,13 @@ pub async fn daemon(cmd: &DaemonCmd, dirs: &pigeon_config::Dirs) -> Result<i32> 
                     s.agents, s.running, s.waiting
                 );
                 println!("clients  {}", s.clients.saturating_sub(1));
-                println!("spend    ${:.2} today", s.spend_today);
+                let dirs = pigeon_config::Dirs::detect()?;
+                let today: u64 =
+                    pigeon_config::usage::report(&pigeon_config::usage::usage_dir(&dirs), 1, "day")
+                        .iter()
+                        .map(|r| r.tokens)
+                        .sum();
+                println!("tokens   {} today", pigeon_core::budget::human(today));
                 Ok(0)
             }
             Err(_) => {
@@ -175,10 +181,10 @@ fn print_agents(agents: &[AgentInfo]) {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let cost = a
-            .cost
-            .map(|c| format!("${c:.3}"))
-            .unwrap_or_else(|| "-".into());
+        let cost = format!(
+            "{} tokens",
+            pigeon_core::budget::human(pigeon_core::budget::weighted(&a.usage))
+        );
         println!(
             "{}  {}  {:<40} {}{} · {} · {} steps · {}{}",
             &a.id[..8.min(a.id.len())],

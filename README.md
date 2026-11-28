@@ -200,6 +200,35 @@ It works on Linux (X11, and Wayland through the desktop's screenshot portal and 
 - **macOS:** your terminal needs Screen Recording and Accessibility permission.
 - **Linux on Wayland:** typing is limited to US-layout characters, and your user needs access to `/dev/uinput`. Pigeon tells you the one-line udev rule if it's missing.
 
+## Long sessions, memory, hooks and budgets
+
+**Compaction.** Near the model's context limit (85% by default), Pigeon has the model summarize the older part of the conversation and continues from the summary; the full history stays in the session file. Run `/compact` yourself, optionally with what to keep (`/compact keep the error messages`). Pigeon finds each model's context window from the provider; set it yourself with `[models."ollama:my-model"] context_window = 32768`. Settings: `[compaction] auto`, `threshold`, `keep_recent_turns`.
+
+**Memory.** Agents remember things across sessions: your preferences, corrections, project facts. They save them with the `memory` tool into a folder per project and a global one, and see the list in every new session. Start a message with `#` to save a note yourself (`# deploys happen on Thursdays`); Pigeon asks whether it goes to this project's memory, your global memory or PIGEON.md. `/memory` and `pigeon memory list|show|add|rm` manage them; the desktop app has a Memory tab. Instruction files can include others with `@path/to/file.md`, and Claude Code's `~/.claude/CLAUDE.md` is read too.
+
+**Hooks.** Run your own commands on agent events, in Claude Code's format (same events, JSON input, exit code 2 to block, JSON output):
+
+```toml
+[[hooks.PreToolUse]]
+matcher = "Bash"          # Claude Code's tool names work, as do Pigeon's (shell)
+hooks = [{ type = "command", command = "~/bin/check-command.sh" }]
+
+[[hooks.Stop]]           # exit 2 sends the agent back with the message on stderr
+hooks = [{ type = "command", command = "cargo test -q >/dev/null 2>&1 || { echo 'Tests fail; fix them before finishing.' >&2; exit 2; }" }]
+```
+
+Events: PreToolUse, PostToolUse, UserPromptSubmit, Stop, SubagentStop, PreCompact, SessionStart, SessionEnd, Notification. Hooks that come with a project (`.pigeon/config.toml`, `.pigeon/hooks.json`) run only after you check them and run `pigeon hooks trust` there. Your Claude Code hooks (`~/.claude/settings.json`, `.claude/settings.json`) run too if you set `[hooks] import_claude = true`. `pigeon hooks list` shows every hook and where it comes from; `pigeon hooks test PreToolUse --tool shell --input 'rm -rf /'` tries one.
+
+**Token budgets and usage.** Limit how many tokens agents use:
+
+```toml
+[budget]
+per_agent = "2M"     # one agent (one session)
+daily = "20M"        # all agents together, per day
+```
+
+Pigeon warns at 80% and stops at the limit (`/budget 5M` raises this agent's for the session). Cache reads count a tenth. `pigeon usage --by day|project|model|session` reports what was used; the desktop app has a Usage screen. Costs in dollars are hidden for now; the TUI and desktop show tokens.
+
 ## Permission modes
 
 `Shift+Tab` cycles default → accept-edits → plan.

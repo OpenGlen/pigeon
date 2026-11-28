@@ -27,6 +27,16 @@ pub fn parse(input: &Value) -> Result<Vec<Todo>, String> {
         if todo.content.trim().is_empty() {
             return Err(format!("item {} has no content", i + 1));
         }
+        if todo
+            .subtasks
+            .iter()
+            .any(|s| s.content.trim().is_empty() || !s.subtasks.is_empty())
+        {
+            return Err(format!(
+                "item {}: sub-items need content and can't have their own sub-items",
+                i + 1
+            ));
+        }
         out.push(todo);
     }
     if out
@@ -44,15 +54,15 @@ pub fn render(todos: &[Todo]) -> String {
     if todos.is_empty() {
         return "The task list is empty.".into();
     }
-    todos
-        .iter()
-        .map(|t| {
+    pigeon_core::todo_rows(todos)
+        .into_iter()
+        .map(|(depth, t)| {
             let mark = match t.status {
                 TodoStatus::Done => "[x]",
                 TodoStatus::InProgress => "[>]",
                 TodoStatus::Pending => "[ ]",
             };
-            format!("{mark} {}", t.content)
+            format!("{}{mark} {}", "  ".repeat(depth), t.content)
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -65,7 +75,8 @@ impl Tool for TodoWrite {
             name: "todo_write".into(),
             description: "Keep a task list the user can see. Use it for work with three or more steps: \
                 write the plan first, mark one item in_progress before starting it and done as soon as it is \
-                finished. Each call replaces the whole list."
+                finished. Give an item `subtasks` (its concrete steps: files, functions, tests) when it has more than one. \
+                Each call replaces the whole list."
                 .into(),
             schema: json!({
                 "type": "object",
@@ -76,7 +87,20 @@ impl Tool for TodoWrite {
                             "type": "object",
                             "properties": {
                                 "content": {"type": "string", "description": "What to do, as a short imperative"},
-                                "status": {"type": "string", "enum": ["pending", "in_progress", "done"]}
+                                "status": {"type": "string", "enum": ["pending", "in_progress", "done"]},
+                                "subtasks": {
+                                    "type": "array",
+                                    "description": "Sub-checklist: the concrete steps of this item",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "content": {"type": "string"},
+                                            "status": {"type": "string", "enum": ["pending", "in_progress", "done"]}
+                                        },
+                                        "required": ["content", "status"],
+                                        "additionalProperties": false
+                                    }
+                                }
                             },
                             "required": ["content", "status"],
                             "additionalProperties": false
@@ -141,5 +165,8 @@ mod tests {
         assert!(parse(&json!({"items": [{"content": "a", "status": "later"}]})).is_err());
         assert!(parse(&json!({})).is_err());
         assert_eq!(render(&t), "[x] a\n[>] b");
+        let t = parse(&json!({"items": [{"content": "a", "status": "pending", "subtasks": [{"content": "a1", "status": "done"}]}]})).unwrap();
+        assert_eq!(render(&t), "[ ] a\n  [x] a1");
+        assert!(parse(&json!({"items": [{"content": "a", "status": "pending", "subtasks": [{"content": "", "status": "done"}]}]})).is_err());
     }
 }

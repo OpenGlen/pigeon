@@ -359,6 +359,20 @@ async fn run_child(
     } else {
         answer
     };
+    // The plan sub-agent's checklist becomes this session's plan list.
+    if def.name == "plan" {
+        let todos = pigeon_core::checklist_from_markdown(&text);
+        if !todos.is_empty()
+            && let Some(s) = &ctx.services
+        {
+            s.emit(pigeon_core::AgentEvent::Todos(todos.clone()));
+            s.record(pigeon_core::session::Record::Todos { todos });
+            text.push_str(
+                "\n\n(Pigeon put this checklist in the session's task list. Keep it current with todo_write, \
+                 including the subtasks, as you work.)",
+            );
+        }
+    }
     if let Some(n) = note {
         text = format!("Note: {n}\n\n{text}");
     }

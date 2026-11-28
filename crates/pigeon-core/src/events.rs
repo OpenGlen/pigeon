@@ -616,10 +616,10 @@ mod json_tests {
                 variables: vec![("x".into(), "1".into())],
                 exit_code: None,
             }),
-            AgentEvent::Todos(vec![crate::services::Todo {
-                content: "a".into(),
-                status: crate::services::TodoStatus::InProgress,
-            }]),
+            AgentEvent::Todos(vec![crate::services::Todo::new(
+                "a",
+                crate::services::TodoStatus::InProgress,
+            )]),
         ];
         for e in evs {
             let j = e.to_json();

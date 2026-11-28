@@ -32,7 +32,10 @@ pub use permission::{DesktopPolicy, DesktopRule, Mode, PermissionState, Rule, Ve
 pub use provider::{
     Effort, Event, EventStream, Provider, ProviderRequest, StopReason, ToolSpec, Usage,
 };
-pub use services::{AgentServices, ModelResolver, ParentHandle, Todo, TodoStatus, todo_progress};
+pub use services::{
+    AgentServices, ModelResolver, ParentHandle, Todo, TodoStatus, checklist_from_markdown,
+    todo_progress, todo_rows,
+};
 pub use tool::{
     CodeIntel, ComputerInfo, DebugInfo, DiagItem, ExecOutput, ExecSpec, Executor, Preview,
     StopHook, Tool, ToolCtx, ToolKind, ToolOutput, ToolRegistry, ToolSource,

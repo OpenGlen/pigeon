@@ -1279,29 +1279,37 @@ pub fn plan_list(todos: &[pigeon_core::Todo]) -> AnyElement {
     v_flex()
         .gap(px(6.))
         .p(px(12.))
-        .children(todos.iter().map(|td| {
-            let (mark, color, mark_color) = match td.status {
-                TodoStatus::Done => ("✓", t.dim, t.green),
-                TodoStatus::InProgress => ("▸", t.text, t.blue),
-                TodoStatus::Pending => ("○", t.muted, t.dim),
-            };
-            let mut text = div()
-                .flex_1()
-                .min_w_0()
-                .text_color(color)
-                .child(td.content.clone());
-            if td.status == TodoStatus::Done {
-                text = text.line_through();
-            }
-            if td.status == TodoStatus::InProgress {
-                text = text.font_weight(FontWeight::MEDIUM);
-            }
-            h_flex()
-                .gap(px(10.))
-                .items_start()
-                .child(div().w(px(14.)).text_color(mark_color).child(mark))
-                .child(text)
-        }))
+        .children(
+            pigeon_core::todo_rows(todos)
+                .into_iter()
+                .map(|(depth, td)| {
+                    let (mark, color, mark_color) = match td.status {
+                        TodoStatus::Done => ("✓", t.dim, t.green),
+                        TodoStatus::InProgress => ("▸", t.text, t.blue),
+                        TodoStatus::Pending => ("○", t.muted, t.dim),
+                    };
+                    let mut text = div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(color)
+                        .child(td.content.clone());
+                    if td.status == TodoStatus::Done {
+                        text = text.line_through();
+                    }
+                    if td.status == TodoStatus::InProgress {
+                        text = text.font_weight(FontWeight::MEDIUM);
+                    }
+                    if depth > 0 {
+                        text = text.text_size(px(12.5));
+                    }
+                    h_flex()
+                        .gap(px(10.))
+                        .items_start()
+                        .pl(px(depth as f32 * 22.))
+                        .child(div().w(px(14.)).text_color(mark_color).child(mark))
+                        .child(text)
+                }),
+        )
         .into_any_element()
 }
 

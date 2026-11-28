@@ -1173,9 +1173,9 @@ fn viewer(f: &mut Frame, app: &mut App, r: Rect) {
                         Style::default().fg(t.dim),
                     ))]
                 } else {
-                    app.todos
-                        .iter()
-                        .map(|td| {
+                    pigeon_core::todo_rows(&app.todos)
+                        .into_iter()
+                        .map(|(depth, td)| {
                             use pigeon_core::TodoStatus;
                             let (mark, style) = match td.status {
                                 TodoStatus::Done => (
@@ -1195,6 +1195,7 @@ fn viewer(f: &mut Frame, app: &mut App, r: Rect) {
                                 _ => style,
                             };
                             Line::from(vec![
+                                Span::raw("  ".repeat(depth)),
                                 Span::styled(mark, mark_style),
                                 Span::styled(td.content.clone(), style),
                             ])

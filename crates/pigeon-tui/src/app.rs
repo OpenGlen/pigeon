@@ -337,15 +337,15 @@ pub struct App {
 
 pub fn plan_text(todos: &[pigeon_core::Todo]) -> String {
     use pigeon_core::TodoStatus;
-    todos
-        .iter()
-        .map(|t| {
+    pigeon_core::todo_rows(todos)
+        .into_iter()
+        .map(|(depth, t)| {
             let mark = match t.status {
                 TodoStatus::Done => "✓",
                 TodoStatus::InProgress => "▸",
                 TodoStatus::Pending => "○",
             };
-            format!("{mark} {}", t.content)
+            format!("{}{mark} {}", "  ".repeat(depth), t.content)
         })
         .collect::<Vec<_>>()
         .join("\n")

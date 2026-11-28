@@ -86,9 +86,9 @@ pub fn builtins() -> Vec<SubAgentDef> {
         ),
         mk(
             "plan",
-            "Read-only: studies the code and returns a step-by-step implementation plan.",
+            "Read-only: studies the code and returns an implementation plan as a checklist with sub-checklists; it becomes the session's plan list.",
             ro(),
-            "You can only read and search. Return a numbered implementation plan: the files to change, what to change in each, risks, and how to verify. Do not write code.",
+            "You can only read and search. Always return the plan as a Markdown checklist: one top-level `- [ ] ` line per step, in order, and under every step an indented sub-checklist (`  - [ ] `) of its concrete changes: the files, functions and tests involved. Make the last step verification, with its own sub-checklist of checks to run. After the checklist, add a short **Risks** section. Do not write code.",
         ),
     ]
 }

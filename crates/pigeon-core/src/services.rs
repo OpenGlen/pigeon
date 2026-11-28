@@ -126,6 +126,66 @@ pub enum TodoStatus {
 pub struct Todo {
     pub content: String,
     pub status: TodoStatus,
+    /// A sub-checklist: the concrete steps of this item.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subtasks: Vec<Todo>,
+}
+
+impl Todo {
+    pub fn new(content: impl Into<String>, status: TodoStatus) -> Self {
+        Todo {
+            content: content.into(),
+            status,
+            subtasks: Vec::new(),
+        }
+    }
+}
+
+/// Every item with its depth (0 = top level), in display order.
+pub fn todo_rows(todos: &[Todo]) -> Vec<(usize, &Todo)> {
+    fn walk<'a>(items: &'a [Todo], depth: usize, out: &mut Vec<(usize, &'a Todo)>) {
+        for t in items {
+            out.push((depth, t));
+            walk(&t.subtasks, depth + 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(todos, 0, &mut out);
+    out
+}
+
+/// A Markdown checklist (`- [ ] step`, indented `- [ ] sub-step`, `[x]` for
+/// done) as a task list. Lines that aren't checklist items are skipped; an
+/// indented item belongs to the item above it.
+pub fn checklist_from_markdown(text: &str) -> Vec<Todo> {
+    let mut out: Vec<Todo> = Vec::new();
+    for line in text.lines() {
+        let indent = line.len() - line.trim_start().len();
+        let rest = line.trim_start();
+        let Some(rest) = rest.strip_prefix("- ").or_else(|| rest.strip_prefix("* ")) else {
+            continue;
+        };
+        let (status, content) = if let Some(c) = rest.strip_prefix("[ ] ") {
+            (TodoStatus::Pending, c)
+        } else if let Some(c) = rest
+            .strip_prefix("[x] ")
+            .or_else(|| rest.strip_prefix("[X] "))
+        {
+            (TodoStatus::Done, c)
+        } else {
+            continue;
+        };
+        let content = content.trim();
+        if content.is_empty() {
+            continue;
+        }
+        let item = Todo::new(content, status);
+        match out.last_mut() {
+            Some(parent) if indent > 0 => parent.subtasks.push(item),
+            _ => out.push(item),
+        }
+    }
+    out
 }
 
 /// (done, total, the item in progress)
@@ -139,4 +199,28 @@ pub fn todo_progress(todos: &[Todo]) -> (usize, usize, Option<String>) {
         .find(|t| t.status == TodoStatus::InProgress)
         .map(|t| t.content.clone());
     (done, todos.len(), current)
+}
+
+#[cfg(test)]
+mod checklist_tests {
+    use super::*;
+
+    #[test]
+    fn markdown_checklist_with_sub_items() {
+        let md = "Plan:\n\n- [ ] Add the flag\n  - [ ] args.rs: `--verbose`\n  - [x] main.rs: pass it on\n- [ ] Verify\n    - [ ] cargo test\nNotes\n* [X] done one\n- not a task\n";
+        let t = checklist_from_markdown(md);
+        assert_eq!(t.len(), 3);
+        assert_eq!(t[0].content, "Add the flag");
+        assert_eq!(t[0].subtasks.len(), 2);
+        assert_eq!(t[0].subtasks[1].status, TodoStatus::Done);
+        assert_eq!(t[1].subtasks[0].content, "cargo test");
+        assert_eq!(t[2].status, TodoStatus::Done);
+        let rows = todo_rows(&t);
+        assert_eq!(rows.len(), 6);
+        assert_eq!(rows[1].0, 1);
+        // Old lists without sub-items still load.
+        let old: Todo = serde_json::from_str(r#"{"content":"a","status":"pending"}"#).unwrap();
+        assert!(old.subtasks.is_empty());
+        assert!(!serde_json::to_string(&old).unwrap().contains("subtasks"));
+    }
 }

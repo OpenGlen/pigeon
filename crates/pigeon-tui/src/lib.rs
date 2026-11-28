@@ -3,7 +3,9 @@
 mod app;
 mod clipboard;
 mod editor;
+pub mod remote;
 mod render;
+pub use remote::Remote;
 pub mod theme;
 mod ui;
 
@@ -38,6 +40,10 @@ pub struct TuiInit {
     pub read_only: bool,
     pub cwd: PathBuf,
     pub dirs: pigeon_config::Dirs,
+    /// Attach to an agent in pigeond (`pigeon --attach`).
+    pub remote: Option<Remote>,
+    /// Attached agent is working right now.
+    pub remote_busy: bool,
 }
 
 fn restore(enhanced: bool) {
@@ -64,6 +70,18 @@ pub async fn run(init: TuiInit) -> Result<()> {
         init.read_only,
         init.needs_model,
     );
+    if let Some(r) = init.remote {
+        app.busy = init.remote_busy;
+        app.notice(
+            app::Level::Info,
+            match r.id() {
+                Some(id) => format!("Attached to agent {id} in pigeond. Quitting leaves it running."),
+                None => "Attached to pigeond. Your first message starts a new agent there; it keeps running if you quit.".into(),
+            },
+        );
+        remote::start(&r).await?;
+        app.remote = Some(r);
+    }
     if init.open_resume_picker {
         app.run_command("/resume");
     }
@@ -141,11 +159,21 @@ pub async fn run(init: TuiInit) -> Result<()> {
         Ok(())
     }
     .await;
-    app.interrupt();
+    let attached = app.remote.as_ref().map(|r| r.id());
+    if attached.is_none() {
+        app.interrupt();
+    }
     app.editor.save_draft();
     restore(enhanced);
     let _ = std::panic::take_hook();
-    if let Some(id) = Some(app.session_id.clone()).filter(|s| !s.is_empty()) {
+    if let Some(id) = attached {
+        match id {
+            Some(id) => println!(
+                "Detached. The agent keeps running in pigeond. Reattach with: pigeon --attach {id}"
+            ),
+            None => println!("Detached."),
+        }
+    } else if let Some(id) = Some(app.session_id.clone()).filter(|s| !s.is_empty()) {
         println!(
             "Session saved. Resume with: pigeon --resume {}",
             &id[..13.min(id.len())]

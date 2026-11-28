@@ -54,12 +54,79 @@ async fn real_main(args: Args) -> Result<i32> {
         None => {}
     }
 
+    if let Some(id) = args.attach.clone() {
+        return attach(&args, dirs, cwd, &id).await;
+    }
     if let Some(task) = args.print.clone() {
         let built = setup::build(&args, dirs, cwd, false).await?;
         return headless::run(built, task, args.output).await;
     }
     let built = setup::build(&args, dirs.clone(), cwd.clone(), true).await?;
     run_tui(built, dirs, cwd, false, &args).await
+}
+
+/// `pigeon --attach [AGENT]`: the TUI on an agent in pigeond.
+async fn attach(
+    args: &Args,
+    dirs: pigeon_config::Dirs,
+    cwd: std::path::PathBuf,
+    id: &str,
+) -> Result<i32> {
+    use pigeon_protocol::{AgentInfo, AgentStatus, History, methods};
+    use serde_json::json;
+    let client = std::sync::Arc::new(
+        pigeon_client::Client::connect_or_start(&pigeon_protocol::default_endpoint()).await?,
+    );
+    let (info, history) = if id.is_empty() {
+        (None, Vec::new())
+    } else {
+        let full = remote::resolve_agent(&client, id).await?;
+        let agents: Vec<AgentInfo> = client.call(methods::AGENTS_LIST, json!({})).await?;
+        let info = agents
+            .into_iter()
+            .find(|a| a.id == full)
+            .ok_or_else(|| anyhow::anyhow!("agent {full} went away"))?;
+        let h: History = client
+            .call(methods::AGENTS_HISTORY, json!({"agent_id": full}))
+            .await?;
+        (Some(info), h.messages)
+    };
+    let project = info
+        .as_ref()
+        .map(|i| std::path::PathBuf::from(&i.project))
+        .unwrap_or(cwd);
+    let label = info
+        .as_ref()
+        .map(|i| i.model.clone())
+        .or(args.model.clone())
+        .unwrap_or_else(|| "default model (pigeond)".into());
+    let mode = info.as_ref().map(|i| i.mode.clone()).or(args.mode.clone());
+    let built = setup::placeholder(&dirs, &project, &label, history, mode.as_deref())?;
+    let remote = pigeon_tui::Remote {
+        client,
+        agent_id: std::sync::Arc::new(std::sync::Mutex::new(info.as_ref().map(|i| i.id.clone()))),
+        project: project.display().to_string(),
+        model: args.model.clone(),
+        mode: args.mode.clone(),
+        tx: built.tx,
+    };
+    let init = pigeon_tui::TuiInit {
+        agent: built.agent,
+        events: built.events,
+        runtime: built.runtime,
+        needs_model: false,
+        resumed: info.is_some(),
+        open_resume_picker: false,
+        read_only: false,
+        cwd: project,
+        dirs,
+        remote: Some(remote),
+        remote_busy: info
+            .as_ref()
+            .is_some_and(|i| matches!(i.status, AgentStatus::Running | AgentStatus::Waiting)),
+    };
+    pigeon_tui::run(init).await?;
+    Ok(0)
 }
 
 fn args_for_replay(a: &Args) -> Args {
@@ -71,6 +138,7 @@ fn args_for_replay(a: &Args) -> Args {
         effort: None,
         continue_: false,
         resume: None,
+        attach: None,
         max_turns: None,
         step: false,
         debug_http: false,
@@ -99,6 +167,8 @@ async fn run_tui(
         read_only,
         cwd,
         dirs,
+        remote: None,
+        remote_busy: false,
     };
     pigeon_tui::run(init).await?;
     Ok(0)

@@ -10,6 +10,8 @@ rust-version.workspace = true
 pigeon-core.workspace = true
 pigeon-providers.workspace = true
 pigeon-config.workspace = true
+pigeon-protocol.workspace = true
+pigeon-client.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 futures.workspace = true
@@ -29,3 +31,7 @@ ignore.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 arboard = { version = "3", default-features = false }
+
+[dev-dependencies]
+pigeon-daemon.workspace = true
+tempfile.workspace = true

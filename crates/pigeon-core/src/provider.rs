@@ -78,6 +78,19 @@ pub enum StopReason {
 }
 
 impl StopReason {
+    /// Inverse of [`StopReason::label`].
+    pub fn from_label(s: &str) -> Self {
+        match s {
+            "end_turn" => StopReason::EndTurn,
+            "tool_use" => StopReason::ToolUse,
+            "max_tokens" => StopReason::MaxTokens,
+            "refusal" => StopReason::Refusal,
+            "cancelled" => StopReason::Cancelled,
+            "max_turns" => StopReason::MaxTurns,
+            other => StopReason::Other(other.to_string()),
+        }
+    }
+
     pub fn label(&self) -> String {
         match self {
             StopReason::EndTurn => "end_turn".into(),

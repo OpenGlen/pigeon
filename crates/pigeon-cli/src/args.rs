@@ -38,6 +38,10 @@ pub struct Args {
     #[arg(short = 'r', long, num_args = 0..=1, default_missing_value = "", value_name = "ID")]
     pub resume: Option<String>,
 
+    /// Open the TUI on an agent running in pigeond (a new one when no id is given)
+    #[arg(short = 'a', long, num_args = 0..=1, default_missing_value = "", value_name = "AGENT", conflicts_with_all = ["resume", "continue_", "print"])]
+    pub attach: Option<String>,
+
     /// Stop after this many model calls per request
     #[arg(long)]
     pub max_turns: Option<u32>,

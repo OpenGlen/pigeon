@@ -165,7 +165,7 @@ Each phase ends with a commit and something you can run.
 | **G2 Agents board + workspace** ✓ (not yet checked by eye) | Board with live cards and approvals rail; agent workspace with timeline, inline approvals, composer, viewer tabs | You start two agents from the GUI, approve their edits, and watch both stream |
 | **G3 Approvals, projects, sessions** ✓ (not yet checked by eye) | Approvals inbox; projects and recent sessions; resume and read-only replay | Approvals from several agents are cleared from the inbox with the keyboard |
 | **G4 Settings, palette, model picker** ✓ (not yet checked by eye) | Providers and keys (with connection test), models, permissions (rules, usage counts, "asked often"), keyboard, logs; Ctrl K and Ctrl M | Settings changes are saved to config/keychain and take effect without restarting |
-| **G5 TUI client mode** | `pigeon --attach` connects the TUI to `pigeond` and shows or controls the same agents | The same agent is visible and answerable from both the GUI and the TUI |
+| **G5 TUI client mode** ✓ | `pigeon --attach` connects the TUI to `pigeond` and shows or controls the same agents | The same agent is visible and answerable from both the GUI and the TUI |
 | **G6 Polish and packaging** | Light theme and the TUI themes; notifications; accessibility check (keyboard-only, screen reader labels); packages: `.deb` + AppImage (Linux), `.dmg` (macOS), `.msi` (Windows) | Installable builds for all three platforms, built by CI |
 | **Later, with Phases 2–3** | MCP servers screen, Skills screen, per-tool MCP permissions | — |
 
@@ -225,3 +225,12 @@ Each phase ends with a commit and something you can run.
 - Ctrl K palette: commands, agents, sessions (replay) and "resume as agent"; every typed word must match. Ctrl M model picker: models from all providers; changes the open agent's model, or the default model on other screens; a typed `provider:model` not in the list is accepted.
 - Zoom (asked for during G4): Ctrl = / Ctrl + / Ctrl − / Ctrl 0, 60–200% in 10% steps, saved between runs (`<state>/desktop-zoom`). All app sizes go through a scaled `px()`; the widget library's text size and the root font size follow it.
 - New shortcuts: Ctrl 3 sessions, Ctrl 4 projects, Ctrl , settings.
+
+## 16. G5 results (2026-11-28)
+
+- `pigeon --attach [AGENT]` (`-a`) opens the TUI on an agent in `pigeond` (short ids work); with no id, the first message starts a new agent in the current folder there. Starts the service if needed.
+- The TUI is unchanged inside: service events are turned back into its normal events (`AgentEvent::from_json`, the inverse of `to_json`, with a round-trip test). An approval from the service becomes the usual prompt; answers go back as allow once / always allow in this project / deny. Esc stops the agent's current turn; mode and model changes go to the service.
+- Answered elsewhere (desktop app or `pigeon approvals answer`): the TUI's prompt closes when the decision arrives.
+- Quitting the TUI leaves the agent running and prints the reattach command. `/clear` and `/resume` are not available while attached.
+- Tests: bridge tests against a real `pigeond` with mock models (new agent + approval from the TUI; attach to a waiting agent, answer elsewhere). Live check in tmux with DashScope `qwen-plus`: agent started with the CLI, attached, approved in the TUI, a second approval answered from the CLI closed the TUI prompt, detached with the agent still listed.
+- Limits: a message sent to the agent from another window doesn't appear in the attached TUI's chat until you reattach (its reply and tool steps do).

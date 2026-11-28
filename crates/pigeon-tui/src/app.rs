@@ -248,6 +248,8 @@ pub struct App {
     pub read_only: bool,
     pub files: Vec<String>,
     pub needs_model: bool,
+    /// Attached to an agent in pigeond instead of running one here.
+    pub remote: Option<crate::remote::Remote>,
 }
 
 fn ago(t: std::time::SystemTime) -> String {
@@ -408,6 +410,7 @@ impl App {
             read_only,
             files: list_files(&cwd),
             needs_model,
+            remote: None,
         };
         if read_only {
             app.notice(Level::Info, "Replay: this session is read-only.".into());
@@ -439,6 +442,9 @@ impl App {
 
     pub fn set_mode(&mut self, m: Mode) {
         self.perms.lock().unwrap().mode = m;
+        if let Some(r) = &mut self.remote {
+            r.set_mode(m.label());
+        }
         if let Ok(mut a) = self.agent.try_lock() {
             a.record_mode(m);
         }
@@ -509,6 +515,13 @@ impl App {
     }
 
     fn launch(&mut self, prompt: String) {
+        if let Some(r) = &self.remote {
+            r.send(prompt);
+            self.busy = true;
+            self.streaming = false;
+            self.turn_started = Some(Instant::now());
+            return;
+        }
         let agent = self.agent.clone();
         let cancel = CancellationToken::new();
         self.cancel = Some(cancel.clone());
@@ -522,6 +535,13 @@ impl App {
     }
 
     pub fn interrupt(&mut self) {
+        if let Some(r) = &self.remote {
+            if self.busy {
+                r.stop();
+            }
+            self.queue.clear();
+            return;
+        }
         if let Some(c) = &self.cancel {
             c.cancel();
         }
@@ -631,6 +651,10 @@ impl App {
                 self.chat_scroll = 0;
             }
             AgentEvent::PermissionDecided { id, decision } => {
+                // Answered here or in another window (attach mode): close the prompt.
+                if self.ask.as_ref().is_some_and(|a| a.ask.call_id == id) {
+                    self.ask = None;
+                }
                 if let Some(t) = self.tool_mut(&id) {
                     if decision.starts_with("denied") {
                         t.state = ToolState::Denied;
@@ -928,6 +952,22 @@ impl App {
     }
 
     pub fn switch_model(&mut self, name: &str) {
+        if let Some(r) = &mut self.remote {
+            r.set_model(name);
+            self.model_label = name.to_string();
+            self.model_id = name
+                .split_once(':')
+                .map(|(_, m)| m.to_string())
+                .unwrap_or_default();
+            self.needs_model = false;
+            self.overlay = None;
+            self.toast(format!("Model: {name}"));
+            if let Some(next) = self.queue.pop_front() {
+                self.chat_scroll = 0;
+                self.launch(next);
+            }
+            return;
+        }
         let Ok(mut a) = self.agent.try_lock() else {
             self.toast("Wait for the current request to finish (or Esc) before switching models.");
             return;
@@ -988,6 +1028,9 @@ impl App {
                     sel,
                     before: self.theme_id.clone(),
                 });
+            }
+            "/resume" | "/clear" if self.remote.is_some() => {
+                self.toast("Not available while attached. Use `pigeon agents new` or the desktop app's Sessions.")
             }
             "/resume" => {
                 let list = session::list_sessions(&self.dirs.sessions_for(&self.cwd));
@@ -1844,6 +1887,16 @@ impl App {
         let Some(st) = &self.ask else {
             return Default::default();
         };
+        if self.remote.is_some() {
+            return [
+                "Yes".into(),
+                format!(
+                    "Yes, and always allow `{}` in this project",
+                    st.ask.summary.chars().take(40).collect::<String>()
+                ),
+                "No, and tell Pigeon what to do instead".into(),
+            ];
+        }
         let second = match st.ask.kind {
             ToolKind::Write => "Yes, and accept all edits this session".to_string(),
             ToolKind::Execute => {

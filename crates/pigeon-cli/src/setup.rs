@@ -196,3 +196,62 @@ pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> 
         resumed: resume_path.is_some(),
     })
 }
+
+/// What attach mode gives the TUI: an agent that never runs here (the real one
+/// is in pigeond) holding the remote history, plus the event channel the
+/// bridge writes into.
+pub struct Placeholder {
+    pub agent: Agent,
+    pub events: mpsc::UnboundedReceiver<AgentEvent>,
+    pub tx: mpsc::UnboundedSender<AgentEvent>,
+    pub runtime: Arc<Runtime>,
+}
+
+pub fn placeholder(
+    dirs: &Dirs,
+    cwd: &Path,
+    label: &str,
+    history: Vec<pigeon_core::Message>,
+    mode: Option<&str>,
+) -> Result<Placeholder> {
+    let loaded = pigeon_config::load(dirs, cwd)?;
+    let cfg = loaded.config.clone();
+    let runtime = Arc::new(Runtime::new(cfg.clone(), dirs.clone()));
+    let mode: Mode = mode.and_then(|m| m.parse().ok()).unwrap_or_default();
+    let perms = Arc::new(Mutex::new(PermissionState::new(
+        mode,
+        &cfg.permissions.allow,
+        &cfg.permissions.deny,
+    )));
+    let ctx = ToolCtx::new(cwd.to_path_buf(), Arc::new(HostExecutor::new()));
+    let (tx, rx) = mpsc::unbounded_channel();
+    let config = AgentConfig {
+        model: label
+            .split_once(':')
+            .map(|(_, m)| m.to_string())
+            .unwrap_or_default(),
+        model_label: label.to_string(),
+        system_prompt: String::new(),
+        max_tokens: 0,
+        effort: None,
+        max_turns: 0,
+        output_limit: 0,
+        step: false,
+        interactive: true,
+    };
+    let mut agent = Agent::new(
+        Arc::new(NoProvider),
+        pigeon_core::ToolRegistry::default(),
+        perms,
+        ctx,
+        config,
+        tx.clone(),
+    );
+    agent.messages = history;
+    Ok(Placeholder {
+        agent,
+        events: rx,
+        tx,
+        runtime,
+    })
+}

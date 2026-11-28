@@ -188,3 +188,7 @@ Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-M
 ### Desktop shortcuts
 
 Ctrl K command palette · Ctrl M model picker · Ctrl N new agent · Ctrl 1–4 agents / approvals / sessions / projects · Ctrl , settings · Ctrl . stop agent · Ctrl = / Ctrl − / Ctrl 0 zoom · Ctrl Q quit.
+
+### Attach the TUI to the service
+
+`pigeon --attach` starts a new agent in `pigeond` from the TUI; `pigeon --attach <id>` opens an existing one (see `pigeon agents`). Approvals can be answered in the TUI, the desktop app or with `pigeon approvals answer`. Quitting the TUI leaves the agent running.

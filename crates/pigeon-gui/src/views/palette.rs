@@ -138,12 +138,12 @@ impl PaletteView {
                     action: Action::SetModel { agent, .. },
                     ..
                 }) = self.items.first()
-                {
-                    cx.emit(PaletteEvent::Pick(Action::SetModel {
-                        agent: agent.clone(),
-                        model: typed,
-                    }));
-                }
+            {
+                cx.emit(PaletteEvent::Pick(Action::SetModel {
+                    agent: agent.clone(),
+                    model: typed,
+                }));
+            }
         }
     }
 

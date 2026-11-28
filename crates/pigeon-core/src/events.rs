@@ -236,6 +236,65 @@ impl AgentEvent {
         }
     }
 
+    /// Rebuild an event from [`AgentEvent::to_json`] (e.g. events relayed by
+    /// `pigeond`). Permission requests and step pauses carry reply channels, so
+    /// they can't be rebuilt and give `None`, as do unknown types.
+    pub fn from_json(v: &Value) -> Option<AgentEvent> {
+        let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
+        Some(match v.get("type")?.as_str()? {
+            "turn_started" => AgentEvent::TurnStarted {
+                turn: n("turn") as u32,
+            },
+            "request_sent" => AgentEvent::RequestSent {
+                turn: n("turn") as u32,
+                provider: s("provider"),
+                model: s("model"),
+                messages: n("messages") as usize,
+                tools: n("tools") as usize,
+                est_tokens: n("est_tokens"),
+            },
+            "text_delta" => AgentEvent::TextDelta(s("text")),
+            "assistant_message" => AgentEvent::AssistantMessage(
+                serde_json::from_value(v.get("message")?.clone()).ok()?,
+            ),
+            "tool_call_started" => AgentEvent::ToolCallStarted {
+                id: s("id"),
+                name: s("name"),
+                summary: s("summary"),
+                input: v.get("input").cloned().unwrap_or(Value::Null),
+            },
+            "tool_output" => AgentEvent::ToolOutput {
+                id: s("id"),
+                chunk: s("chunk"),
+            },
+            "permission_decided" => AgentEvent::PermissionDecided {
+                id: s("id"),
+                decision: s("decision"),
+            },
+            "tool_call_finished" => AgentEvent::ToolCallFinished {
+                id: s("id"),
+                name: s("name"),
+                is_error: v.get("is_error").and_then(Value::as_bool).unwrap_or(false),
+                duration_ms: n("ms") as u128,
+                summary: v.get("summary").and_then(Value::as_str).map(String::from),
+                output: s("output"),
+                preview: v
+                    .get("preview")
+                    .cloned()
+                    .and_then(|p| serde_json::from_value(p).ok()),
+            },
+            "usage" => AgentEvent::Usage(serde_json::from_value(v.get("usage")?.clone()).ok()?),
+            "warning" => AgentEvent::Warning(s("message")),
+            "error" => AgentEvent::Error(s("message")),
+            "turn_finished" => AgentEvent::TurnFinished {
+                stop: StopReason::from_label(&s("stop")),
+                duration_ms: n("ms") as u128,
+            },
+            _ => return None,
+        })
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             AgentEvent::TurnStarted { .. } => "TurnStarted",
@@ -253,5 +312,63 @@ impl AgentEvent {
             AgentEvent::TurnFinished { .. } => "TurnFinished",
             AgentEvent::Error(_) => "Error",
         }
+    }
+}
+
+#[cfg(test)]
+mod json_tests {
+    use super::*;
+
+    #[test]
+    fn events_survive_json() {
+        let evs = vec![
+            AgentEvent::TurnStarted { turn: 2 },
+            AgentEvent::TextDelta("hi".into()),
+            AgentEvent::AssistantMessage(Message::user_text("x")),
+            AgentEvent::ToolCallStarted {
+                id: "t".into(),
+                name: "shell".into(),
+                summary: "ls".into(),
+                input: json!({"command":"ls"}),
+            },
+            AgentEvent::ToolOutput {
+                id: "t".into(),
+                chunk: "a\n".into(),
+            },
+            AgentEvent::PermissionDecided {
+                id: "t".into(),
+                decision: "allowed once".into(),
+            },
+            AgentEvent::ToolCallFinished {
+                id: "t".into(),
+                name: "shell".into(),
+                is_error: true,
+                duration_ms: 12,
+                summary: Some("exit 1".into()),
+                output: "boom".into(),
+                preview: Some(Preview::Command {
+                    command: "ls".into(),
+                    cwd: "/".into(),
+                }),
+            },
+            AgentEvent::Usage(Usage {
+                input: 1,
+                output: 2,
+                cache_read: 3,
+                cache_write: 4,
+            }),
+            AgentEvent::Warning("w".into()),
+            AgentEvent::Error("e".into()),
+            AgentEvent::TurnFinished {
+                stop: StopReason::Cancelled,
+                duration_ms: 5,
+            },
+        ];
+        for e in evs {
+            let j = e.to_json();
+            let back = AgentEvent::from_json(&j).unwrap_or_else(|| panic!("{j}"));
+            assert_eq!(back.to_json(), j);
+        }
+        assert!(AgentEvent::from_json(&json!({"type":"permission_request"})).is_none());
     }
 }

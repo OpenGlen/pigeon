@@ -66,7 +66,7 @@ async fn connect(start: bool) -> Result<Client> {
     }
 }
 
-async fn resolve_agent(c: &Client, prefix: &str) -> Result<String> {
+pub async fn resolve_agent(c: &Client, prefix: &str) -> Result<String> {
     let agents: Vec<AgentInfo> = c.call(methods::AGENTS_LIST, json!({})).await?;
     let hits: Vec<&AgentInfo> = agents.iter().filter(|a| a.id.starts_with(prefix)).collect();
     match hits.as_slice() {

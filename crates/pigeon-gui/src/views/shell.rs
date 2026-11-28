@@ -1,18 +1,54 @@
 //! The window frame: title bar, sidebar, status bar and the routed page.
 
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Disableable, TitleBar, h_flex, v_flex};
-use gpui_kit::{
-    Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
-};
+use std::time::Duration;
 
+use gpui_kit::component::{Icon, IconName, TitleBar, h_flex, v_flex};
+use gpui_kit::{
+    AnyElement, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
+    actions, div, px,
+};
+use pigeon_protocol::Answer;
+
+use crate::state::{Conn, Store, StoreEvent};
 use crate::theme::tokens;
 use crate::ui::{self, Status};
+use crate::views::agent::AgentView;
+use crate::views::approvals::ApprovalsView;
+use crate::views::board::{BoardEvent, BoardView, project_name};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+actions!(
+    pigeon,
+    [
+        NewAgent,
+        GoAgents,
+        GoApprovals,
+        StopAgent,
+        NextApproval,
+        PrevApproval,
+        AllowApproval,
+        DenyApproval
+    ]
+);
+
+pub fn bind_keys(cx: &mut gpui_kit::App) {
+    use gpui_kit::KeyBinding;
+    cx.bind_keys([
+        KeyBinding::new("ctrl-n", NewAgent, None),
+        KeyBinding::new("ctrl-1", GoAgents, None),
+        KeyBinding::new("ctrl-2", GoApprovals, None),
+        KeyBinding::new("ctrl-.", StopAgent, None),
+        KeyBinding::new("j", NextApproval, Some("Approvals")),
+        KeyBinding::new("k", PrevApproval, Some("Approvals")),
+        KeyBinding::new("a", AllowApproval, Some("Approvals")),
+        KeyBinding::new("d", DenyApproval, Some("Approvals")),
+    ]);
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
     Agents,
+    Agent(String),
     Approvals,
     Sessions,
     Projects,
@@ -24,7 +60,7 @@ pub enum Route {
 impl Route {
     fn title(&self) -> &'static str {
         match self {
-            Route::Agents => "Agents",
+            Route::Agents | Route::Agent(_) => "Agents",
             Route::Approvals => "Approvals",
             Route::Sessions => "Sessions",
             Route::Projects => "Projects",
@@ -36,32 +72,241 @@ impl Route {
 }
 
 pub struct Shell {
+    store: Entity<Store>,
     route: Route,
+    board: Entity<BoardView>,
+    agent: Option<Entity<AgentView>>,
+    approvals: Entity<ApprovalsView>,
+    approvals_focus: FocusHandle,
 }
 
 impl Shell {
-    pub fn new(_cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let store = cx.new(Store::new);
+        let board = cx.new(|cx| BoardView::new(store.clone(), window, cx));
+        let approvals = cx.new(|cx| ApprovalsView::new(store.clone(), cx));
+        cx.subscribe_in(
+            &board,
+            window,
+            |this, _, ev: &BoardEvent, window, cx| match ev {
+                BoardEvent::Open(id) => this.open_agent(id.clone(), window, cx),
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &store,
+            window,
+            |this, _, ev: &StoreEvent, window, cx| match ev {
+                StoreEvent::Created(id) => this.open_agent(id.clone(), window, cx),
+            },
+        )
+        .detach();
+        cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        // Expire toasts.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let ok = this.update(cx, |this, cx| {
+                    this.store.update(cx, |s, cx| {
+                        if s.toast
+                            .as_ref()
+                            .is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(4))
+                        {
+                            s.toast = None;
+                            cx.notify();
+                        }
+                    });
+                });
+                if ok.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
         Self {
+            store,
             route: Route::Agents,
+            board,
+            agent: None,
+            approvals,
+            approvals_focus: cx.focus_handle(),
         }
+    }
+
+    fn open_agent(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent.as_ref().is_none_or(|a| a.read(cx).id != id) {
+            let store = self.store.clone();
+            let id2 = id.clone();
+            self.agent = Some(cx.new(|cx| AgentView::new(store, id2, window, cx)));
+        }
+        self.route = Route::Agent(id);
+        if let Some(a) = &self.agent {
+            a.update(cx, |a, cx| a.focus_composer(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn go(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        if route == Route::Approvals {
+            window.focus(&self.approvals_focus, cx);
+        }
+        self.route = route;
+        cx.notify();
     }
 
     fn nav(
         &self,
         route: Route,
-        icon: &'static str,
-        trailing: Option<gpui_kit::AnyElement>,
+        icon: IconName,
+        trailing: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let selected = self.route == route;
-        ui::nav_row(icon, route.title(), selected, trailing)
-            .id(SharedString::from(format!("nav-{:?}", route)))
+        let t = tokens();
+        let selected = match (&self.route, &route) {
+            (Route::Agent(_), Route::Agents) => true,
+            (a, b) => a == b,
+        };
+        let r = route.clone();
+        let mut row = h_flex()
+            .id(SharedString::from(format!("nav-{}", route.title())))
+            .gap(px(10.))
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(7.))
             .cursor_pointer()
-            .hover(|s| s.bg(tokens().s3))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.route = route;
-                cx.notify();
-            }))
+            .text_color(if selected { t.text } else { t.muted })
+            .hover(|s| s.bg(t.s3))
+            .on_click(cx.listener(move |this, _, window, cx| this.go(r.clone(), window, cx)))
+            .child(
+                Icon::new(icon)
+                    .size(px(15.))
+                    .text_color(if selected { t.text } else { t.dim }),
+            )
+            .child(route.title());
+        if selected {
+            row = row.bg(t.s4);
+        }
+        if let Some(tr) = trailing {
+            row = row.child(div().ml_auto().child(tr));
+        }
+        row
+    }
+
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens();
+        let store = self.store.read(cx);
+        let n_agents = store.agents.len();
+        let n_approvals = store.approvals.len();
+        let mut projects: Vec<(String, Status)> = Vec::new();
+        for a in &store.agents {
+            let name = project_name(&a.project);
+            let st = crate::views::board::status_of(a.status);
+            match projects.iter_mut().find(|(n, _)| *n == name) {
+                Some((_, s)) => {
+                    if st == Status::Waiting || (st == Status::Running && *s != Status::Waiting) {
+                        *s = st;
+                    }
+                }
+                None => projects.push((name, st)),
+            }
+        }
+        let badge = (n_approvals > 0).then(|| {
+            div()
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.canvas)
+                .bg(t.yellow)
+                .rounded_full()
+                .px(px(6.))
+                .child(n_approvals.to_string())
+                .into_any_element()
+        });
+        let mut side = v_flex()
+            .w(px(210.))
+            .h_full()
+            .flex_none()
+            .bg(t.s1)
+            .border_r_1()
+            .border_color(t.line)
+            .px(px(8.))
+            .py(px(10.))
+            .gap(px(2.))
+            .child(self.nav(
+                Route::Agents,
+                IconName::LayoutDashboard,
+                Some(ui::count(n_agents)),
+                cx,
+            ))
+            .child(self.nav(Route::Approvals, IconName::Inbox, badge, cx))
+            .child(self.nav(Route::Sessions, IconName::BookOpen, None, cx))
+            .child(self.nav(Route::Projects, IconName::FolderOpen, None, cx))
+            .child(ui::section("Extend"))
+            .child(self.nav(Route::Skills, IconName::Star, None, cx))
+            .child(self.nav(Route::Mcp, IconName::Network, None, cx));
+        if !projects.is_empty() {
+            side = side.child(ui::section("Projects"));
+            for (name, st) in projects.into_iter().take(8) {
+                side = side.child(
+                    h_flex()
+                        .gap(px(10.))
+                        .px(px(10.))
+                        .py(px(5.))
+                        .text_color(t.muted)
+                        .child(ui::dot(st))
+                        .child(name),
+                );
+            }
+        }
+        side.child(div().flex_1())
+            .child(self.nav(Route::Settings, IconName::Settings, None, cx))
+    }
+
+    fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens();
+        let store = self.store.read(cx);
+        let (conn_status, conn_text) = match &store.conn {
+            Conn::Connected => (Status::Done, "Connected".to_string()),
+            Conn::Connecting => (Status::Idle, "Connecting to the agent service…".to_string()),
+            Conn::Failed(e) => (
+                Status::Stopped,
+                e.lines().next().unwrap_or("").chars().take(90).collect(),
+            ),
+        };
+        let right: AnyElement = match &store.toast {
+            Some((m, _)) => div().text_color(t.text).child(m.clone()).into_any_element(),
+            None => div().child("Ctrl N new agent · Ctrl 1 agents · Ctrl 2 approvals · Ctrl . stop · Ctrl Q quit").into_any_element(),
+        };
+        h_flex()
+            .h(px(28.))
+            .flex_none()
+            .px(px(12.))
+            .gap(px(16.))
+            .bg(t.s1)
+            .border_t_1()
+            .border_color(t.line)
+            .text_size(px(12.))
+            .text_color(t.dim)
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .child(ui::dot(conn_status))
+                    .child(conn_text),
+            )
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .child(ui::dot(Status::Running))
+                    .child(format!("{} running", store.running())),
+            )
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .child(ui::dot(Status::Waiting))
+                    .child(format!("{} waiting", store.waiting())),
+            )
+            .child(format!("Spend today ${:.2}", store.summary.spend_today))
+            .child(div().flex_1())
+            .child(right)
     }
 
     fn title_bar(&self) -> impl IntoElement {
@@ -98,103 +343,38 @@ impl Shell {
                         .border_color(t.line)
                         .text_color(t.dim)
                         .text_size(px(12.5))
-                        .child("⌕  Search agents, files, commands")
+                        .child(Icon::new(IconName::Search).size(px(13.)).text_color(t.dim))
+                        .child("Search agents, files, commands")
                         .child(div().ml_auto().child(ui::kbd("Ctrl K"))),
                 )
                 .child(div().flex_1()),
         )
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens();
-        v_flex()
-            .w(px(210.))
-            .h_full()
-            .flex_none()
-            .bg(t.s1)
-            .border_r_1()
-            .border_color(t.line)
-            .px(px(8.))
-            .py(px(10.))
-            .gap(px(2.))
-            .child(self.nav(Route::Agents, "▦", Some(ui::count(0)), cx))
-            .child(self.nav(Route::Approvals, "◔", None, cx))
-            .child(self.nav(Route::Sessions, "☰", None, cx))
-            .child(self.nav(Route::Projects, "▣", None, cx))
-            .child(ui::section("Extend"))
-            .child(self.nav(Route::Skills, "✦", None, cx))
-            .child(self.nav(Route::Mcp, "⇄", None, cx))
-            .child(div().flex_1())
-            .child(self.nav(Route::Settings, "⚙", None, cx))
-    }
-
-    fn status_bar(&self) -> impl IntoElement {
-        let t = tokens();
-        h_flex()
-            .h(px(28.))
-            .flex_none()
-            .px(px(12.))
-            .gap(px(16.))
-            .bg(t.s1)
-            .border_t_1()
-            .border_color(t.line)
-            .text_size(px(12.))
-            .text_color(t.dim)
-            .child(
-                h_flex()
-                    .gap(px(6.))
-                    .child(ui::dot(Status::Idle))
-                    .child("Not connected to the agent service"),
-            )
-            .child(div().flex_1())
-            .child("Ctrl K commands · Ctrl N new agent · Ctrl Q quit")
-    }
-
-    fn page(&self) -> impl IntoElement {
+    fn placeholder(&self) -> AnyElement {
         let t = tokens();
         let (title, body): (&'static str, &'static str) = match self.route {
-            Route::Agents => (
-                "No agents yet",
-                "Start an agent to work on a task. Every agent shows up here with its status, latest steps and cost.",
-            ),
-            Route::Approvals => (
-                "Nothing to approve",
-                "When an agent wants to edit a file or run a command that no rule covers, the request waits here.",
-            ),
             Route::Sessions => (
-                "No sessions yet",
-                "Finished and past conversations appear here, ready to resume or replay.",
+                "Sessions arrive in the next update",
+                "Past conversations, ready to resume or replay. Until then: `pigeon sessions` and `pigeon --resume`.",
             ),
-            Route::Projects => ("No projects yet", "Open a folder to start working in it."),
+            Route::Projects => (
+                "Projects arrive in the next update",
+                "Open a folder and see which projects have agents running. For now, pick the folder in the New agent form.",
+            ),
             Route::Skills => (
                 "Skills are coming",
-                "Reusable instructions that agents load when a task matches. This screen arrives with skill support.",
+                "Reusable instructions agents load when a task matches. This screen arrives with skill support.",
             ),
             Route::Mcp => (
                 "MCP servers are coming",
                 "Connect tools such as a browser or GitHub. This screen arrives with MCP support.",
             ),
             Route::Settings => (
-                "Settings",
-                "Providers and keys, models, permissions, appearance and keyboard shortcuts.",
+                "Settings arrive in a later update",
+                "Providers and keys, models, permission rules, appearance and shortcuts. Until then: config.toml and `pigeon login`.",
             ),
-        };
-        let action = match self.route {
-            Route::Agents => Some(
-                Button::new("new-agent")
-                    .primary()
-                    .label("New agent")
-                    .disabled(true)
-                    .into_any_element(),
-            ),
-            Route::Projects => Some(
-                Button::new("open-folder")
-                    .primary()
-                    .label("Open folder")
-                    .disabled(true)
-                    .into_any_element(),
-            ),
-            _ => None,
+            _ => ("", ""),
         };
         v_flex()
             .flex_1()
@@ -205,7 +385,6 @@ impl Shell {
                     div()
                         .text_size(px(16.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.text)
                         .child(self.route.title()),
                 ),
             )
@@ -215,28 +394,75 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(ui::empty_state(title, body, action)),
+                    .child(ui::empty_state(title, body, None)),
             )
+            .into_any_element()
     }
 }
 
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens();
+        let page: AnyElement = match &self.route {
+            Route::Agents => self.board.clone().into_any_element(),
+            Route::Agent(_) => match &self.agent {
+                Some(a) => a.clone().into_any_element(),
+                None => self.board.clone().into_any_element(),
+            },
+            Route::Approvals => div()
+                .size_full()
+                .key_context("Approvals")
+                .track_focus(&self.approvals_focus)
+                .child(self.approvals.clone())
+                .into_any_element(),
+            _ => self.placeholder(),
+        };
         v_flex()
             .size_full()
             .bg(t.canvas)
             .text_color(t.text)
             .font_family(crate::theme::UI_FONT)
             .text_size(px(13.))
+            .on_action(cx.listener(|this, _: &NewAgent, window, cx| {
+                this.route = Route::Agents;
+                this.board.update(cx, |b, cx| b.open_form(window, cx));
+                cx.notify();
+            }))
+            .on_action(
+                cx.listener(|this, _: &GoAgents, window, cx| this.go(Route::Agents, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &GoApprovals, window, cx| {
+                this.go(Route::Approvals, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &StopAgent, _, cx| {
+                if let Some(a) = &this.agent
+                    && matches!(this.route, Route::Agent(_))
+                {
+                    a.update(cx, |a, cx| a.stop(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NextApproval, _, cx| {
+                this.approvals.update(cx, |v, cx| v.move_selection(1, cx))
+            }))
+            .on_action(cx.listener(|this, _: &PrevApproval, _, cx| {
+                this.approvals.update(cx, |v, cx| v.move_selection(-1, cx))
+            }))
+            .on_action(cx.listener(|this, _: &AllowApproval, _, cx| {
+                this.approvals
+                    .update(cx, |v, cx| v.answer_selected(Answer::AllowOnce, cx))
+            }))
+            .on_action(cx.listener(|this, _: &DenyApproval, _, cx| {
+                this.approvals
+                    .update(cx, |v, cx| v.answer_selected(Answer::Deny, cx))
+            }))
             .child(self.title_bar())
             .child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
                     .child(self.sidebar(cx))
-                    .child(self.page()),
+                    .child(div().flex_1().min_w_0().h_full().child(page)),
             )
-            .child(self.status_bar())
+            .child(self.status_bar(cx))
     }
 }

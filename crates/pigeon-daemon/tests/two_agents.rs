@@ -361,3 +361,26 @@ async fn final_answer_arrives_before_done() {
         env.daemon.0.shutdown.cancel();
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_a_subscribed_client_is_noticed() {
+    let env = start().await;
+    let watcher = Client::connect(&env.endpoint).await.unwrap();
+    let _events = watcher.subscribe(Subscribe::default()).await.unwrap();
+    let probe = Client::connect(&env.endpoint).await.unwrap();
+    let s: DaemonStatus = probe.call(methods::DAEMON_STATUS, json!({})).await.unwrap();
+    assert_eq!(s.clients, 2);
+    drop(_events);
+    drop(watcher);
+    let mut clients = 2;
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let s: DaemonStatus = probe.call(methods::DAEMON_STATUS, json!({})).await.unwrap();
+        clients = s.clients;
+        if clients == 1 {
+            break;
+        }
+    }
+    assert_eq!(clients, 1, "the closed subscriber is still counted");
+    env.daemon.0.shutdown.cancel();
+}

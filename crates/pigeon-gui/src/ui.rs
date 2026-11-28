@@ -153,3 +153,28 @@ pub fn empty_state(title: &'static str, body: &'static str, action: Option<AnyEl
     }
     v
 }
+
+/// Uppercase label used inside rows (no padding of its own).
+pub fn section_inline(text: impl Into<SharedString>) -> Div {
+    let t = tokens();
+    div()
+        .text_size(px(11.))
+        .text_color(t.dim)
+        .child(text.into().to_uppercase())
+}
+
+/// Monospace text in a dark box (commands, paths).
+pub fn code_block(text: &str) -> Div {
+    let t = tokens();
+    div()
+        .font_family(MONO_FONT)
+        .text_size(px(11.5))
+        .bg(t.s1)
+        .border_1()
+        .border_color(t.line)
+        .rounded(px(7.))
+        .p(px(8.))
+        .text_color(t.text)
+        .overflow_hidden()
+        .child(text.to_string())
+}

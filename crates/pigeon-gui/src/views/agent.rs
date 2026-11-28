@@ -1,0 +1,688 @@
+//! One agent up close: timeline, inline approval, composer, and a viewer for
+//! the diff, command output or file behind the selected step.
+
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::text::TextView;
+use gpui_kit::component::{IconName, h_flex, v_flex};
+use gpui_kit::{
+    AnyElement, AppContext, Context, Entity, Focusable, FontWeight, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, px,
+};
+use pigeon_core::Preview;
+use pigeon_protocol::{AgentStatus, Answer};
+
+use crate::state::Store;
+use crate::state::timeline::{Item, ToolEntry, ToolState};
+use crate::theme::{MONO_FONT, tokens};
+use crate::ui::{self, Status};
+use crate::views::board::{human, project_name, status_label, status_of, verb};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Diff,
+    Output,
+    File,
+}
+
+pub struct AgentView {
+    store: Entity<Store>,
+    pub id: String,
+    composer: Entity<TextareaState>,
+    scroll: ScrollHandle,
+    tab: Tab,
+    selected: Option<String>,
+    last_len: usize,
+}
+
+impl AgentView {
+    pub fn new(
+        store: Entity<Store>,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        store.update(cx, |s, cx| s.ensure_timeline(&id, cx));
+        let composer = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Send the agent a message… (Enter sends, Shift+Enter new line)")
+                .auto_grow(1, 8)
+                .submit_on_enter(true)
+        });
+        cx.subscribe_in(&composer, window, |this, _, ev: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { shift: false, .. } = ev {
+                this.send(window, cx);
+            }
+        })
+        .detach();
+        cx.observe(&store, |this, store, cx| {
+            let len = store
+                .read(cx)
+                .timelines
+                .get(&this.id)
+                .map(|t| t.items.len())
+                .unwrap_or(0);
+            if len != this.last_len {
+                this.last_len = len;
+                this.scroll.scroll_to_bottom();
+            }
+            cx.notify();
+        })
+        .detach();
+        let scroll = ScrollHandle::new();
+        scroll.scroll_to_bottom();
+        Self {
+            store,
+            id,
+            composer,
+            scroll,
+            tab: Tab::Diff,
+            selected: None,
+            last_len: 0,
+        }
+    }
+
+    pub fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let fh = self.composer.read(cx).focus_handle(cx);
+        window.focus(&fh, cx);
+    }
+
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.composer.read(cx).value().to_string();
+        if text.trim().is_empty() {
+            return;
+        }
+        let id = self.id.clone();
+        self.store.update(cx, |s, cx| s.send(&id, text, cx));
+        self.composer
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.scroll.scroll_to_bottom();
+    }
+
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        let id = self.id.clone();
+        self.store.update(cx, |s, cx| s.stop(&id, cx));
+    }
+
+    fn tool_row(&self, tl: &ToolEntry, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens();
+        let selected = self.selected.as_deref() == Some(tl.id.as_str());
+        let (dot, meta_color): (Status, Hsla) = match tl.state {
+            ToolState::Running => (Status::Running, t.blue),
+            ToolState::Done => (Status::Done, t.dim),
+            ToolState::Error | ToolState::Denied => (Status::Stopped, t.red),
+        };
+        let meta = match (tl.state, &tl.result) {
+            (ToolState::Running, _) => "running…".to_string(),
+            (_, Some(r)) => match tl.ms {
+                Some(ms) if ms >= 1000 => format!("{r} · {:.1} s", ms as f64 / 1000.0),
+                Some(ms) => format!("{r} · {ms} ms"),
+                None => r.clone(),
+            },
+            (_, None) => String::new(),
+        };
+        let id = tl.id.clone();
+        let name = tl.name.clone();
+        h_flex()
+            .id(SharedString::from(format!("tool-{}", tl.id)))
+            .gap(px(10.))
+            .px(px(10.))
+            .py(px(5.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(if selected { t.line2 } else { t.line })
+            .bg(if selected { t.s3 } else { t.s1 })
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.selected = Some(id.clone());
+                this.tab = if name == "shell"
+                    || name.starts_with("web_")
+                    || name == "glob"
+                    || name == "grep"
+                {
+                    Tab::Output
+                } else if name == "read_file" {
+                    Tab::File
+                } else {
+                    Tab::Diff
+                };
+                cx.notify();
+            }))
+            .child(ui::dot(dot))
+            .child(
+                div()
+                    .font_family(MONO_FONT)
+                    .text_size(px(12.))
+                    .child(tl.name.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .font_family(MONO_FONT)
+                    .text_size(px(12.))
+                    .text_color(t.muted)
+                    .child(tl.summary.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.5))
+                    .text_color(meta_color)
+                    .child(meta),
+            )
+            .into_any_element()
+    }
+
+    fn approval_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = tokens();
+        let p = self.store.read(cx).pending_for(&self.id)?.clone();
+        let mk = |label: &'static str,
+                  answer: Answer,
+                  primary: bool,
+                  danger: bool,
+                  id: String,
+                  cx: &mut Context<Self>| {
+            let mut b = Button::new(SharedString::from(format!("{label}-{id}"))).label(label);
+            if primary {
+                b = b.primary();
+            }
+            if danger {
+                b = b.danger();
+            }
+            b.on_click(cx.listener(move |this, _, _, cx| {
+                let id = id.clone();
+                this.store
+                    .update(cx, |s, cx| s.answer(&id, answer, None, cx));
+            }))
+        };
+        let scope_label = if p.request.kind == pigeon_core::ToolKind::Write {
+            "Allow edits in this project"
+        } else {
+            "Always allow in this project"
+        };
+        Some(
+            v_flex()
+                .gap(px(10.))
+                .p(px(12.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(t.yellow.opacity(0.4))
+                .bg(t.yellow.opacity(0.05))
+                .child(div().font_weight(FontWeight::MEDIUM).child(format!(
+                    "{} {}?",
+                    verb(&p.request.tool),
+                    p.request.summary
+                )))
+                .child(if p.request.outside_project {
+                    div()
+                        .text_size(px(12.))
+                        .text_color(t.yellow)
+                        .child("This is outside the project folder.")
+                } else {
+                    div()
+                })
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .flex_wrap()
+                        .child(mk(
+                            "Allow once",
+                            Answer::AllowOnce,
+                            true,
+                            false,
+                            p.id.clone(),
+                            cx,
+                        ))
+                        .child(mk(
+                            scope_label,
+                            Answer::AllowProject,
+                            false,
+                            false,
+                            p.id.clone(),
+                            cx,
+                        ))
+                        .child(mk("Deny", Answer::Deny, false, true, p.id.clone(), cx)),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn viewer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens();
+        let store = self.store.read(cx);
+        let timeline = store.timelines.get(&self.id);
+        let pending_preview = store
+            .pending_for(&self.id)
+            .and_then(|p| p.request.preview.clone());
+        let entry: Option<ToolEntry> = timeline.and_then(|tl| match &self.selected {
+            Some(id) => tl.tool(id).cloned(),
+            None => tl.latest_with_preview().cloned(),
+        });
+        let tabs = [
+            (Tab::Diff, "Diff"),
+            (Tab::Output, "Output"),
+            (Tab::File, "File"),
+        ];
+        let tab_bar = h_flex()
+            .gap(px(2.))
+            .px(px(10.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(t.line)
+            .children(tabs.into_iter().map(|(tab, label)| {
+                let on = tab == self.tab;
+                div()
+                    .id(SharedString::from(format!("vtab-{label}")))
+                    .px(px(10.))
+                    .py(px(3.))
+                    .rounded(px(6.))
+                    .text_size(px(12.5))
+                    .cursor_pointer()
+                    .bg(if on { t.s4 } else { t.s1 })
+                    .text_color(if on { t.text } else { t.dim })
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.tab = tab;
+                        cx.notify();
+                    }))
+            }));
+        // What to show: a pending approval's preview first, then the selected or latest step.
+        let (head, body): (String, AnyElement) = match self.tab {
+            Tab::Diff => {
+                let diff = pending_preview
+                    .clone()
+                    .or_else(|| entry.as_ref().and_then(|e| e.preview.clone()));
+                match diff {
+                    Some(Preview::Diff {
+                        path,
+                        unified,
+                        added,
+                        removed,
+                    }) => {
+                        let state = if pending_preview.is_some() {
+                            "pending"
+                        } else {
+                            "applied"
+                        };
+                        (
+                            format!("{path}  +{added} −{removed}  {state}"),
+                            diff_view(&unified),
+                        )
+                    }
+                    _ => (
+                        "no changes yet".into(),
+                        muted("Edits appear here as diffs, before you approve them."),
+                    ),
+                }
+            }
+            Tab::Output => match (&pending_preview, &entry) {
+                (Some(Preview::Command { command, cwd }), _) => (
+                    format!("$ {command}"),
+                    mono_text(&format!("cwd  {cwd}\n\nnot run yet")),
+                ),
+                (_, Some(e)) if !e.output.is_empty() => {
+                    (format!("{} {}", e.name, e.summary), mono_text(&e.output))
+                }
+                _ => (
+                    "no output yet".into(),
+                    muted("Command output and tool results appear here."),
+                ),
+            },
+            Tab::File => match entry.as_ref().and_then(|e| e.preview.clone()) {
+                Some(Preview::File {
+                    path,
+                    start_line,
+                    text,
+                }) => (path, numbered(&text, start_line)),
+                _ => (
+                    "no file yet".into(),
+                    muted("Files the agent reads appear here."),
+                ),
+            },
+        };
+        v_flex()
+            .w(px(440.))
+            .h_full()
+            .flex_none()
+            .bg(t.s1)
+            .border_l_1()
+            .border_color(t.line)
+            .child(tab_bar)
+            .child(
+                h_flex()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .border_b_1()
+                    .border_color(t.line)
+                    .text_size(px(12.))
+                    .child(
+                        div()
+                            .font_family(MONO_FONT)
+                            .text_color(t.text)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(head),
+                    ),
+            )
+            .child(
+                div()
+                    .id("viewer-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+    }
+}
+
+fn muted(text: &'static str) -> AnyElement {
+    let t = tokens();
+    div()
+        .p(px(12.))
+        .text_size(px(12.5))
+        .text_color(t.dim)
+        .child(text)
+        .into_any_element()
+}
+
+fn mono_text(text: &str) -> AnyElement {
+    let t = tokens();
+    let shown: String = text.chars().take(60_000).collect();
+    v_flex()
+        .p(px(12.))
+        .font_family(MONO_FONT)
+        .text_size(px(12.))
+        .text_color(t.text)
+        .children(
+            shown
+                .lines()
+                .map(|l| div().whitespace_nowrap().child(l.replace('\t', "    ")))
+                .collect::<Vec<_>>(),
+        )
+        .into_any_element()
+}
+
+fn numbered(text: &str, start: usize) -> AnyElement {
+    let t = tokens();
+    v_flex()
+        .py(px(6.))
+        .font_family(MONO_FONT)
+        .text_size(px(12.))
+        .children(text.lines().enumerate().take(3000).map(|(i, l)| {
+            h_flex()
+                .child(
+                    div()
+                        .w(px(46.))
+                        .flex_none()
+                        .pr(px(10.))
+                        .text_color(t.dim)
+                        .text_right()
+                        .child((start + i).to_string()),
+                )
+                .child(
+                    div()
+                        .whitespace_nowrap()
+                        .text_color(t.text)
+                        .child(l.replace('\t', "    ")),
+                )
+        }))
+        .into_any_element()
+}
+
+fn diff_view(unified: &str) -> AnyElement {
+    let t = tokens();
+    let add_bg: Hsla = gpui_kit::rgb(0x0f2a1d).into();
+    let add_fg: Hsla = gpui_kit::rgb(0x9ff0c6).into();
+    let del_bg: Hsla = gpui_kit::rgb(0x2e1214).into();
+    let del_fg: Hsla = gpui_kit::rgb(0xffb3b3).into();
+    let hunk: Hsla = gpui_kit::rgb(0xb892e2).into();
+    let (mut old, mut new) = (0usize, 0usize);
+    let mut rows = Vec::new();
+    for l in unified.lines() {
+        if l.starts_with("---") || l.starts_with("+++") {
+            continue;
+        }
+        if let Some(rest) = l.strip_prefix("@@") {
+            let nums: Vec<usize> = rest
+                .split(|c: char| !c.is_ascii_digit())
+                .filter_map(|s| s.parse().ok())
+                .collect();
+            old = nums.first().copied().unwrap_or(1);
+            new = nums.get(2).copied().or(nums.get(1).copied()).unwrap_or(1);
+            rows.push(
+                div()
+                    .px(px(12.))
+                    .text_color(hunk)
+                    .child(l.to_string())
+                    .into_any_element(),
+            );
+            continue;
+        }
+        let (sign, body) = l.split_at(l.chars().next().map(|c| c.len_utf8()).unwrap_or(0));
+        let (num, bg, fg, mark) = match sign {
+            "+" => {
+                new += 1;
+                (new - 1, Some(add_bg), add_fg, "+")
+            }
+            "-" => {
+                old += 1;
+                (old - 1, Some(del_bg), del_fg, "−")
+            }
+            _ => {
+                old += 1;
+                new += 1;
+                (new - 1, None, t.text, " ")
+            }
+        };
+        let mut row = h_flex()
+            .child(
+                div()
+                    .w(px(40.))
+                    .flex_none()
+                    .pr(px(8.))
+                    .text_right()
+                    .text_color(t.dim)
+                    .child(num.to_string()),
+            )
+            .child(div().w(px(16.)).flex_none().text_color(fg).child(mark))
+            .child(
+                div()
+                    .whitespace_nowrap()
+                    .text_color(fg)
+                    .child(body.replace('\t', "    ")),
+            );
+        if let Some(bg) = bg {
+            row = row.bg(bg);
+        }
+        rows.push(row.into_any_element());
+    }
+    v_flex()
+        .py(px(6.))
+        .font_family(MONO_FONT)
+        .text_size(px(12.))
+        .children(rows)
+        .into_any_element()
+}
+
+impl Render for AgentView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens();
+        let store = self.store.read(cx);
+        let Some(info) = store.agent(&self.id).cloned() else {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(ui::empty_state(
+                    "This agent is gone",
+                    "It was archived or the agent service restarted. Its session is still saved.",
+                    None,
+                ))
+                .into_any_element();
+        };
+        let items: Vec<Item> = store
+            .timelines
+            .get(&self.id)
+            .map(|t| t.items.clone())
+            .unwrap_or_default();
+        let loaded = store.timelines.get(&self.id).is_some_and(|t| t.loaded);
+        let mut tl = v_flex().gap(px(10.)).px(px(22.)).py(px(8.));
+        if !loaded {
+            tl = tl.child(div().text_color(t.dim).child("Loading the conversation…"));
+        }
+        for (i, item) in items.iter().enumerate() {
+            tl = tl.child(match item {
+                Item::User(text) => div()
+                    .max_w(px(640.))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .rounded(px(10.))
+                    .bg(t.s3)
+                    .border_1()
+                    .border_color(t.line)
+                    .child(text.clone())
+                    .into_any_element(),
+                Item::Assistant(text) => div()
+                    .max_w(px(680.))
+                    .child(
+                        TextView::markdown(
+                            SharedString::from(format!("md-{}-{i}", self.id)),
+                            text.clone(),
+                        )
+                        .selectable(true),
+                    )
+                    .into_any_element(),
+                Item::Tool(e) => self.tool_row(e, cx),
+                Item::Notice { error, text } => div()
+                    .text_size(px(12.5))
+                    .text_color(if *error { t.red } else { t.muted })
+                    .child(text.clone())
+                    .into_any_element(),
+            });
+        }
+        if let Some(card) = self.approval_card(cx) {
+            tl = tl.child(card);
+        }
+        if info.status == AgentStatus::Running {
+            tl = tl.child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(t.dim)
+                    .child("working…"),
+            );
+        }
+        let active = info.status.is_active();
+        let header = h_flex()
+            .px(px(18.))
+            .pt(px(14.))
+            .pb(px(10.))
+            .gap(px(10.))
+            .child(ui::dot(status_of(info.status)))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(status_of(info.status).color(&t))
+                    .child(status_label(info.status)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(info.title.clone()),
+            )
+            .child(div().text_size(px(12.)).text_color(t.dim).child(format!(
+                "{} · {} · {} steps · {} ctx{}",
+                project_name(&info.project),
+                info.model,
+                info.steps,
+                human(info.context_tokens),
+                info.cost.map(|c| format!(" · ${c:.2}")).unwrap_or_default()
+            )))
+            .child(if active {
+                Button::new("stop-agent")
+                    .icon(IconName::Square)
+                    .label("Stop")
+                    .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
+                    .into_any_element()
+            } else {
+                let id = self.id.clone();
+                Button::new("archive-agent")
+                    .label("Archive")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let id = id.clone();
+                        this.store.update(cx, |s, cx| s.archive(&id, cx));
+                    }))
+                    .into_any_element()
+            });
+        let composer = v_flex()
+            .mx(px(18.))
+            .mb(px(14.))
+            .mt(px(6.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(t.line2)
+            .bg(t.s2)
+            .child(
+                div()
+                    .p(px(6.))
+                    .child(Textarea::new(&self.composer).bordered(false)),
+            )
+            .child(
+                h_flex()
+                    .gap(px(8.))
+                    .px(px(10.))
+                    .py(px(7.))
+                    .border_t_1()
+                    .border_color(t.line)
+                    .child(ui::tag(info.model.clone()))
+                    .child(ui::tag(info.mode.clone()))
+                    .child(div().flex_1())
+                    .child(div().text_size(px(12.)).text_color(t.dim).child(if active {
+                        "Sent after the current step"
+                    } else {
+                        ""
+                    }))
+                    .child(
+                        Button::new("send")
+                            .primary()
+                            .label("Send")
+                            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                    ),
+            );
+        h_flex()
+            .size_full()
+            .min_h_0()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .bg(t.canvas)
+                    .child(header)
+                    .child(
+                        div()
+                            .id("timeline")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .child(tl),
+                    )
+                    .child(composer),
+            )
+            .child(self.viewer(cx))
+            .into_any_element()
+    }
+}

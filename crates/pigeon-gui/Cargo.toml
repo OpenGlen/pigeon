@@ -22,3 +22,11 @@ x11 = ["gpui-kit/x11"]
 # gpui-pre 0.3.14, gpui-pre-platform 0.3.14 (Wayland + X11) and gpui-component 0.11.0.
 gpui-kit = { version = "=0.11.0", default-features = false, features = ["component", "assets"] }
 anyhow.workspace = true
+pigeon-core.workspace = true
+pigeon-protocol.workspace = true
+pigeon-client.workspace = true
+tokio.workspace = true
+futures.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+chrono.workspace = true

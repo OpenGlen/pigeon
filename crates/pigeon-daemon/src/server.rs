@@ -23,7 +23,12 @@ fn params<T: DeserializeOwned>(v: Value) -> Result<T, Response> {
         .map_err(|e| Response::err(0, codes::INVALID_PARAMS, format!("invalid params: {e}")))
 }
 
-async fn dispatch(d: &Daemon, req: Request, out: &mpsc::UnboundedSender<String>) -> Response {
+async fn dispatch(
+    d: &Daemon,
+    req: Request,
+    out: &mpsc::UnboundedSender<String>,
+    closed: &tokio_util::sync::CancellationToken,
+) -> Response {
     let id = req.id;
     let res: Result<Value, Response> = async {
         let fail = |e: anyhow::Error| Response::err(id, codes::FAILED, format!("{e:#}"));
@@ -76,7 +81,7 @@ async fn dispatch(d: &Daemon, req: Request, out: &mpsc::UnboundedSender<String>)
             }
             methods::EVENTS_SUBSCRIBE => {
                 let p: Subscribe = params(req.params)?;
-                subscribe(d, p, out.clone());
+                subscribe(d, p, out.clone(), closed.clone());
                 json!({"last_seq": d.0.bus.last_seq()})
             }
             methods::SESSIONS_LIST => {
@@ -133,7 +138,13 @@ fn wanted(e: &EventEnvelope, agent: &Option<String>) -> bool {
     }
 }
 
-fn subscribe(d: &Daemon, p: Subscribe, out: mpsc::UnboundedSender<String>) {
+/// Forward events to one connection until it closes (`closed` is cancelled).
+fn subscribe(
+    d: &Daemon,
+    p: Subscribe,
+    out: mpsc::UnboundedSender<String>,
+    closed: tokio_util::sync::CancellationToken,
+) {
     let (backlog, mut rx) = d.0.bus.subscribe(p.after_seq);
     let agent = p.agent_id;
     tokio::spawn(async move {
@@ -143,7 +154,11 @@ fn subscribe(d: &Daemon, p: Subscribe, out: mpsc::UnboundedSender<String>) {
             }
         }
         loop {
-            match rx.recv().await {
+            let next = tokio::select! {
+                r = rx.recv() => r,
+                _ = closed.cancelled() => return,
+            };
+            match next {
                 Ok(e) => {
                     if wanted(&e, &agent) && out.send(encode(&Notification::event(e))).is_err() {
                         return;
@@ -176,6 +191,8 @@ where
     d.touch();
     let (r, mut w) = tokio::io::split(stream);
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    // Cancelled when this connection ends, so its subscriptions stop too.
+    let closed = tokio_util::sync::CancellationToken::new();
     let writer = tokio::spawn(async move {
         while let Some(line) = rx.recv().await {
             if w.write_all(line.as_bytes()).await.is_err() {
@@ -198,7 +215,7 @@ where
         let resp = match serde_json::from_str::<Request>(&line) {
             Ok(req) => {
                 tracing::debug!(method = %req.method, id = req.id, "request");
-                dispatch(&d, req, &tx).await
+                dispatch(&d, req, &tx, &closed).await
             }
             Err(e) => Response::err(
                 0,
@@ -210,8 +227,16 @@ where
             break;
         }
     }
+    closed.cancel();
     drop(tx);
-    let _ = writer.await;
+    // Subscriptions held writer handles; give queued lines a moment, then stop.
+    let abort = writer.abort_handle();
+    if tokio::time::timeout(std::time::Duration::from_millis(500), writer)
+        .await
+        .is_err()
+    {
+        abort.abort();
+    }
     d.0.clients.fetch_sub(1, Ordering::SeqCst);
     d.touch();
 }

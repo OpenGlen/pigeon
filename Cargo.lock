@@ -6253,7 +6253,15 @@ name = "pigeon-gui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
+ "futures",
  "gpui-kit",
+ "pigeon-client",
+ "pigeon-core",
+ "pigeon-protocol",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

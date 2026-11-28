@@ -162,7 +162,7 @@ Each phase ends with a commit and something you can run.
 |---|---|---|
 | **G0 Foundations** ✓ | Confirm a working `gpui` + `gpui-component` version pair; hello-world window on Linux (COSMIC Wayland and X11), macOS and Windows CI; `pigeon-gui` crate with theme tokens and the `ui/` wrappers | Window opens with the mockup titlebar, sidebar and status bar on Linux; CI builds all three platforms |
 | **G1 Service** ✓ | `pigeon-protocol`, `pigeon-daemon` (`pigeond`), `pigeon-client`; core changes from section 6; FileGuard; `pigeon daemon status/stop` | Two agents run at once through `pigeond` from a test client; approvals answered over the socket; stale-write check covered by tests |
-| **G2 Agents board + workspace** | Board with live cards and approvals rail; agent workspace with timeline, inline approvals, composer, viewer tabs | You start two agents from the GUI, approve their edits, and watch both stream |
+| **G2 Agents board + workspace** ✓ (not yet checked by eye) | Board with live cards and approvals rail; agent workspace with timeline, inline approvals, composer, viewer tabs | You start two agents from the GUI, approve their edits, and watch both stream |
 | **G3 Approvals, projects, sessions** | Approvals inbox; projects and recent sessions; resume and read-only replay | Approvals from several agents are cleared from the inbox with the keyboard |
 | **G4 Settings, palette, model picker** | Providers and keys (with connection test), models, permissions (rules, usage counts, "asked often"), keyboard, logs; Ctrl K and Ctrl M | Settings changes are saved to config/keychain and take effect without restarting |
 | **G5 TUI client mode** | `pigeon --attach` connects the TUI to `pigeond` and shows or controls the same agents | The same agent is visible and answerable from both the GUI and the TUI |
@@ -200,3 +200,14 @@ Each phase ends with a commit and something you can run.
 - Live: two DashScope `qwen-plus` agents at once in one project; approvals answered from the CLI; "project" answer saved `shell:python3*` in `.pigeon/config.toml`.
 - Found and fixed while testing live: time-ordered ids shared their first 8 characters (now random); "done" could be published before the final answer (status now comes from the agent's own events, in order).
 - Known gaps: agents aren't restored after `pigeond` restarts (their sessions are saved; resume comes with G3); spend is only known for models in the price table (not DashScope yet); Windows named-pipe code compiles only on Windows and hasn't been run.
+
+## 13. G2 results (2026-11-28)
+
+- Desktop app talks to `pigeond`: a small tokio runtime runs the socket client; results and events come back into GPUI through channels. It starts `pigeond` when needed and reconnects (and replays missed events) if the service restarts.
+- Agents board: cards with status, title, project, model, last three steps, waiting approval, steps / context / cost; filter chips; "New agent" form (project folder, model, prompt; Enter starts it); approvals rail with Allow / Deny and today's totals.
+- Agent workspace: timeline (your messages, Markdown replies, tool steps with status and timing), inline approval (allow once, allow in this project, deny), composer (Enter sends, Shift+Enter new line; queued while the agent works), Stop / Archive, and a viewer with Diff (pending diff first), Output and File tabs.
+- Approvals inbox: list and detail, with allow once / in this project / everywhere / deny; J / K / A / D keys.
+- Keys: Ctrl N new agent, Ctrl 1 agents, Ctrl 2 approvals, Ctrl . stop, Ctrl Q quit. Sidebar uses Lucide icons from gpui-kit.
+- Tests: timeline reducer unit tests; live smoke test with two DashScope agents while the app was open (no errors).
+- Fixed while testing: the service never noticed a subscribed client closing (subscription kept the writer alive, so idle exit never happened after using the app), and dropping a client didn't close its socket. Both covered by a regression test; idle exit verified live.
+- Not yet verified by eye: the new screens' layout. Screenshots need someone at the desktop (COSMIC asks for confirmation).

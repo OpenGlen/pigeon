@@ -205,10 +205,28 @@ impl AgentEvent {
                 duration_ms,
                 summary,
                 output,
-                ..
-            } => json!({
-                "type":"tool_call_finished","id":id,"name":name,"is_error":is_error,
-                "ms":duration_ms,"summary":summary,"output_chars":output.len()}),
+                preview,
+            } => {
+                // Viewers show the output; very large outputs are cut (the model got the full text).
+                const MAX: usize = 20_000;
+                let shown: String = if output.len() > MAX {
+                    let mut end = MAX;
+                    while !output.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    format!(
+                        "{}\n… [{} more characters]",
+                        &output[..end],
+                        output.len() - end
+                    )
+                } else {
+                    output.clone()
+                };
+                json!({
+                    "type":"tool_call_finished","id":id,"name":name,"is_error":is_error,
+                    "ms":duration_ms,"summary":summary,"output_chars":output.len(),
+                    "output":shown,"preview":preview})
+            }
             AgentEvent::Usage(u) => json!({"type":"usage","usage":u}),
             AgentEvent::Warning(w) => json!({"type":"warning","message":w}),
             AgentEvent::Step(s) => json!({"type":"step","what":s.what}),

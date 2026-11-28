@@ -24,6 +24,14 @@ pub struct Client {
     next: AtomicU64,
     events: Mutex<Option<mpsc::UnboundedReceiver<EventEnvelope>>>,
     endpoint: PathBuf,
+    reader: tokio::task::AbortHandle,
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        // The writer shuts the socket down once `out` is dropped; stop the reader too.
+        self.reader.abort();
+    }
 }
 
 impl Client {
@@ -71,9 +79,11 @@ impl Client {
                 }
                 let _ = w.flush().await;
             }
+            // Tell pigeond we're gone.
+            let _ = w.shutdown().await;
         });
         let w2 = waiters.clone();
-        tokio::spawn(async move {
+        let reader = tokio::spawn(async move {
             let mut lines = BufReader::new(r).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 match serde_json::from_str::<ServerMessage>(&line) {
@@ -97,6 +107,7 @@ impl Client {
             next: AtomicU64::new(1),
             events: Mutex::new(Some(ev_rx)),
             endpoint: endpoint.to_path_buf(),
+            reader: reader.abort_handle(),
         }
     }
 

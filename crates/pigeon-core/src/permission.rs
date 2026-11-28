@@ -182,6 +182,14 @@ impl PermissionState {
         }
     }
 
+    /// The allow rule (configured or granted this session) that matches, if any.
+    pub fn matching_allow(&self, tool: &str, subject: &str) -> Option<&Rule> {
+        self.allow
+            .iter()
+            .chain(self.session_allow.iter())
+            .find(|r| r.matches(tool, subject))
+    }
+
     /// Rule to remember when the user picks "allow for this session".
     /// Write tools switch to accept-edits instead (handled by the caller).
     pub fn session_rule_for(tool: &str, kind: ToolKind, subject: &str) -> Option<Rule> {

@@ -1,7 +1,9 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use std::time::Instant;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -120,8 +122,14 @@ pub struct ToolCtx {
     /// Current working directory for shell commands (persists between calls).
     pub cwd: Arc<Mutex<PathBuf>>,
     pub executor: Arc<dyn Executor>,
-    /// Files read in this session (write_file requires a read before overwriting).
-    pub read_files: Arc<Mutex<HashSet<PathBuf>>>,
+    /// Files this agent has read, with a hash of the content it saw.
+    /// Writes require a read first, and are refused if the file changed since.
+    pub read_files: Arc<Mutex<HashMap<PathBuf, u64>>>,
+    /// Shared by every agent in a process: serializes writes to one path and
+    /// notices when two agents edit the same file.
+    pub file_guard: Arc<FileGuard>,
+    /// Which agent this context belongs to (for conflict reports).
+    pub agent_id: String,
     pub cancel: CancellationToken,
     /// Live output of the running tool, forwarded to the UI.
     pub output: Option<mpsc::UnboundedSender<String>>,
@@ -135,7 +143,9 @@ impl ToolCtx {
             cwd: Arc::new(Mutex::new(project_root.clone())),
             project_root,
             executor,
-            read_files: Arc::new(Mutex::new(HashSet::new())),
+            read_files: Arc::new(Mutex::new(HashMap::new())),
+            file_guard: Arc::new(FileGuard::default()),
+            agent_id: "main".into(),
             cancel: CancellationToken::new(),
             output: None,
             settings: Arc::new(BTreeMap::new()),
@@ -153,6 +163,23 @@ impl ToolCtx {
         normalize(&joined)
     }
 
+    /// Remember that this agent has seen `bytes` as the content of `path`.
+    pub fn mark_read(&self, path: &Path, bytes: &[u8]) {
+        self.read_files
+            .lock()
+            .unwrap()
+            .insert(normalize(path), content_hash(bytes));
+    }
+
+    /// Hash of the content this agent last saw, if it read the file.
+    pub fn read_hash(&self, path: &Path) -> Option<u64> {
+        self.read_files
+            .lock()
+            .unwrap()
+            .get(&normalize(path))
+            .copied()
+    }
+
     pub fn is_inside_project(&self, p: &Path) -> bool {
         normalize(p).starts_with(normalize(&self.project_root))
     }
@@ -164,6 +191,62 @@ impl ToolCtx {
             Ok(rel) if !rel.as_os_str().is_empty() => rel.to_string_lossy().replace('\\', "/"),
             _ => n.to_string_lossy().into_owned(),
         }
+    }
+}
+
+/// Change-detection hash of file content (not cryptographic).
+pub fn content_hash(bytes: &[u8]) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish()
+}
+
+type ConflictHandler = Box<dyn Fn(&Path, &str, &str) + Send + Sync>;
+
+/// Protects files when several agents work in the same folder.
+#[derive(Default)]
+pub struct FileGuard {
+    locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
+    writers: Mutex<HashMap<PathBuf, (String, Instant)>>,
+    on_conflict: Mutex<Option<ConflictHandler>>,
+}
+
+/// Two agents writing the same file within this window counts as a conflict.
+pub const CONFLICT_WINDOW: std::time::Duration = std::time::Duration::from_secs(600);
+
+impl FileGuard {
+    /// The lock for one path; hold it across read-check-write.
+    pub fn lock_for(&self, path: &Path) -> Arc<tokio::sync::Mutex<()>> {
+        self.locks
+            .lock()
+            .unwrap()
+            .entry(normalize(path))
+            .or_default()
+            .clone()
+    }
+
+    /// Record that `agent` wrote `path`. Returns the other agent if a
+    /// different one wrote it recently.
+    pub fn record_write(&self, path: &Path, agent: &str) -> Option<String> {
+        let key = normalize(path);
+        let previous = self
+            .writers
+            .lock()
+            .unwrap()
+            .insert(key.clone(), (agent.to_string(), Instant::now()));
+        let other = previous
+            .filter(|(a, t)| a != agent && t.elapsed() < CONFLICT_WINDOW)
+            .map(|(a, _)| a);
+        if let Some(o) = &other {
+            if let Some(cb) = self.on_conflict.lock().unwrap().as_ref() {
+                cb(&key, o, agent);
+            }
+        }
+        other
+    }
+
+    pub fn set_conflict_handler(&self, f: impl Fn(&Path, &str, &str) + Send + Sync + 'static) {
+        *self.on_conflict.lock().unwrap() = Some(Box::new(f));
     }
 }
 
@@ -231,5 +314,33 @@ impl ToolRegistry {
     }
     pub fn is_empty(&self) -> bool {
         self.tools.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_guard_reports_other_writers() {
+        let g = FileGuard::default();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let s2 = seen.clone();
+        g.set_conflict_handler(move |p, a, b| {
+            s2.lock()
+                .unwrap()
+                .push((p.to_path_buf(), a.to_string(), b.to_string()))
+        });
+        assert_eq!(g.record_write(Path::new("/p/a.rs"), "one"), None);
+        assert_eq!(g.record_write(Path::new("/p/a.rs"), "one"), None);
+        assert_eq!(
+            g.record_write(Path::new("/p/./a.rs"), "two").as_deref(),
+            Some("one")
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert!(Arc::ptr_eq(
+            &g.lock_for(Path::new("/p/a.rs")),
+            &g.lock_for(Path::new("/p/x/../a.rs"))
+        ));
     }
 }

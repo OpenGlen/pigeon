@@ -11,7 +11,10 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, info, info_span, warn};
 
-use crate::events::{AgentEvent, PermissionAsk, PermissionReply, StepAsk, StepReply};
+use crate::events::{
+    AgentEvent, ApprovalRequest, PermissionAsk, PermissionHandler, PermissionReply, StepAsk,
+    StepReply,
+};
 use crate::message::{Block, Message, Role};
 use crate::permission::{Mode, PermissionState, Verdict};
 use crate::provider::{Effort, Event, Provider, ProviderRequest, StopReason, Usage};
@@ -65,6 +68,8 @@ pub struct Agent {
     pub last_input_tokens: u64,
     events: mpsc::UnboundedSender<AgentEvent>,
     session: Option<SessionWriter>,
+    /// Who answers permission questions; `None` means emit events (TUI).
+    pub permission_handler: Option<Arc<dyn PermissionHandler>>,
 }
 
 struct ToolCallReq {
@@ -93,6 +98,7 @@ impl Agent {
             last_input_tokens: 0,
             events,
             session: None,
+            permission_handler: None,
         }
     }
 
@@ -477,6 +483,20 @@ impl Agent {
                 ));
                 continue;
             }
+            if verdict == Verdict::Allow {
+                let rule = self
+                    .permissions
+                    .lock()
+                    .unwrap()
+                    .matching_allow(&call.name, &subject)
+                    .map(|r| r.to_string());
+                if let Some(rule) = rule {
+                    self.emit(AgentEvent::PermissionDecided {
+                        id: call.id.clone(),
+                        decision: format!("allowed by rule {rule}"),
+                    });
+                }
+            }
             if verdict == Verdict::Allow && kind == ToolKind::Read && !self.config.step {
                 batch.push((i, call, tool));
                 continue;
@@ -510,18 +530,34 @@ impl Agent {
                     ));
                     continue;
                 }
-                let (ask, rx) = PermissionAsk::new(
-                    call.id.clone(),
-                    call.name.clone(),
-                    kind,
-                    tool.describe(&call.input),
-                    preview,
-                    outside,
-                );
-                self.emit(AgentEvent::PermissionRequest(ask));
-                let reply = tokio::select! {
-                    r = rx => r.unwrap_or(PermissionReply::Deny { note: None }),
-                    _ = cancel.cancelled() => PermissionReply::Deny { note: Some("cancelled".into()) },
+                let reply = if let Some(handler) = self.permission_handler.clone() {
+                    let req = ApprovalRequest {
+                        call_id: call.id.clone(),
+                        tool: call.name.clone(),
+                        kind,
+                        summary: tool.describe(&call.input),
+                        subject: subject.clone(),
+                        preview,
+                        outside_project: outside,
+                    };
+                    tokio::select! {
+                        r = handler.ask(req) => r,
+                        _ = cancel.cancelled() => PermissionReply::Deny { note: Some("cancelled".into()) },
+                    }
+                } else {
+                    let (ask, rx) = PermissionAsk::new(
+                        call.id.clone(),
+                        call.name.clone(),
+                        kind,
+                        tool.describe(&call.input),
+                        preview,
+                        outside,
+                    );
+                    self.emit(AgentEvent::PermissionRequest(ask));
+                    tokio::select! {
+                        r = rx => r.unwrap_or(PermissionReply::Deny { note: None }),
+                        _ = cancel.cancelled() => PermissionReply::Deny { note: Some("cancelled".into()) },
+                    }
                 };
                 match reply {
                     PermissionReply::AllowOnce => decision = "allowed once",
@@ -1030,6 +1066,65 @@ mod tests {
         );
         drop(a);
         h.abort();
+    }
+
+    struct AlwaysDeny;
+    #[async_trait]
+    impl crate::events::PermissionHandler for AlwaysDeny {
+        async fn ask(&self, req: ApprovalRequest) -> PermissionReply {
+            assert_eq!(req.subject, "ls -la");
+            PermissionReply::Deny {
+                note: Some("not now".into()),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn permission_handler_answers_instead_of_events() {
+        let (mut a, mut rx, _) = agent(
+            vec![
+                MockProvider::tool_call("x", "run", json!({"text":"ls -la"})),
+                MockProvider::text("ok"),
+            ],
+            Mode::Default,
+            true,
+        );
+        a.permission_handler = Some(Arc::new(AlwaysDeny));
+        a.run("go".into(), CancellationToken::new()).await;
+        assert!(
+            matches!(&a.messages[2].content[0], Block::ToolResult { is_error: true, output, .. } if output.contains("not now"))
+        );
+        while let Ok(ev) = rx.try_recv() {
+            assert!(
+                !matches!(ev, AgentEvent::PermissionRequest(_)),
+                "no event when a handler is set"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rule_allows_are_reported() {
+        let (mut a, mut rx, _) = agent(
+            vec![
+                MockProvider::tool_call("x", "run", json!({"text":"cargo test"})),
+                MockProvider::text("ok"),
+            ],
+            Mode::Default,
+            false,
+        );
+        a.permissions
+            .lock()
+            .unwrap()
+            .allow
+            .push(crate::permission::Rule::parse("run:cargo test*"));
+        a.run("go".into(), CancellationToken::new()).await;
+        let mut seen = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let AgentEvent::PermissionDecided { decision, .. } = ev {
+                seen |= decision == "allowed by rule run:cargo test*";
+            }
+        }
+        assert!(seen);
     }
 
     #[tokio::test]

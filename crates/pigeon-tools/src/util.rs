@@ -52,3 +52,19 @@ pub fn diff(path: &str, old: &str, new: &str) -> (String, usize, usize) {
 pub fn looks_binary(bytes: &[u8]) -> bool {
     bytes.iter().take(8192).any(|&b| b == 0)
 }
+
+pub fn changed_since_read(shown: &str) -> String {
+    format!(
+        "{shown} changed since you last read it (another agent or the user edited it). Read it again with read_file, then redo your change."
+    )
+}
+
+/// A note for the model when another agent wrote the same file recently.
+pub fn conflict_note(ctx: &pigeon_core::ToolCtx, path: &std::path::Path) -> String {
+    match ctx.file_guard.record_write(path, &ctx.agent_id) {
+        Some(other) => format!(
+            " Note: agent {other} also edited this file in the last 10 minutes; check that your changes don't conflict with theirs."
+        ),
+        None => String::new(),
+    }
+}

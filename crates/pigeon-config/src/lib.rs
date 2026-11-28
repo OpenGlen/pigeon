@@ -2,6 +2,8 @@
 //! instruction files and resolving `provider:model` names.
 
 pub mod keys;
+pub mod pricing;
+pub mod rules;
 pub mod runtime;
 
 pub use runtime::{NoProvider, ProviderEntry, Runtime};
@@ -34,6 +36,14 @@ pub struct Config {
     pub providers: BTreeMap<String, ProviderConfig>,
     pub web_search: WebSearchConfig,
     pub permissions: PermissionsConfig,
+    pub daemon: DaemonConfig,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DaemonConfig {
+    /// Minutes with no agents and no clients before `pigeond` exits (default 10, 0 = never).
+    pub idle_minutes: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -159,6 +169,9 @@ fn merge(base: &mut Config, o: Config) {
     );
     for (k, v) in o.providers {
         base.providers.insert(k, v);
+    }
+    if o.daemon.idle_minutes.is_some() {
+        base.daemon.idle_minutes = o.daemon.idle_minutes;
     }
     if o.web_search.searxng_url.is_some() {
         base.web_search.searxng_url = o.web_search.searxng_url;

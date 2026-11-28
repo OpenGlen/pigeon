@@ -263,34 +263,7 @@ fn ago(t: std::time::SystemTime) -> String {
     }
 }
 
-/// Prices in USD per million tokens: (input, output, cache read).
-pub fn price(label: &str) -> Option<(f64, f64, f64)> {
-    let (prov, model) = label.split_once(':')?;
-    if prov == "ollama" {
-        return Some((0.0, 0.0, 0.0));
-    }
-    if prov != "anthropic" {
-        return None;
-    }
-    Some(match model {
-        "claude-opus-5-5" => (4.0, 20.0, 0.2),
-        "claude-sonnet-5-5" => (2.0, 10.0, 0.1),
-        "claude-haiku-5-5" => (0.1, 0.5, 0.01),
-        "claude-fable-5-2" => (8.0, 40.0, 0.2),
-        "claude-opus-5" | "claude-opus-4-8" | "claude-opus-4-7" | "claude-opus-4-6" => {
-            (5.0, 25.0, 0.5)
-        }
-        "claude-sonnet-5" => (2.0, 10.0, 0.2),
-        "claude-sonnet-4-6" => (3.0, 15.0, 0.3),
-        _ => return None,
-    })
-}
-
-pub fn context_window(label: &str) -> Option<u64> {
-    let (prov, model) = label.split_once(':')?;
-    (prov == "anthropic" && model.starts_with("claude-") && model != "claude-haiku-4-5")
-        .then_some(1_000_000)
-}
+pub use pigeon_config::pricing::{context_window, price};
 
 pub fn human_tokens(n: u64) -> String {
     if n >= 1_000_000 {
@@ -1777,11 +1750,7 @@ impl App {
                 out.push_str(&format!("\n\n<file path=\"{p}\">\n{content}\n</file>"));
                 attached.push(p.to_string());
                 if let Ok(a) = self.agent.try_lock() {
-                    a.ctx
-                        .read_files
-                        .lock()
-                        .unwrap()
-                        .insert(pigeon_core::tool::normalize(&path));
+                    a.ctx.mark_read(&path, content.as_bytes());
                 }
             }
         }

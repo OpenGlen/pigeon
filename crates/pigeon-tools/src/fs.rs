@@ -88,7 +88,7 @@ impl Tool for ReadFile {
             ));
         }
         let text = String::from_utf8_lossy(&bytes);
-        ctx.read_files.lock().unwrap().insert(path.clone());
+        ctx.mark_read(&path, &bytes);
         let total = text.lines().count();
         if total == 0 {
             return ToolOutput::ok(format!("{shown} is empty.")).with_summary("empty");
@@ -157,13 +157,16 @@ impl WriteFile {
             return Err(format!("{} is a directory.", ctx.display_path(&path)));
         }
         let old = if ctx.executor.exists(&path).await {
-            if !ctx.read_files.lock().unwrap().contains(&path) {
+            let Some(seen) = ctx.read_hash(&path) else {
                 return Err(format!(
                     "{} already exists. Read it with read_file before overwriting it, or use edit_file for a partial change.",
                     ctx.display_path(&path)
                 ));
-            }
+            };
             let b = ctx.executor.read(&path).await.map_err(|e| e.to_string())?;
+            if pigeon_core::tool::content_hash(&b) != seen {
+                return Err(crate::util::changed_since_read(&ctx.display_path(&path)));
+            }
             Some(String::from_utf8_lossy(&b).into_owned())
         } else {
             None
@@ -215,6 +218,14 @@ impl Tool for WriteFile {
         }))
     }
     async fn call(&self, input: Value, ctx: &ToolCtx) -> ToolOutput {
+        // Hold the file's lock across check and write (other agents may share the folder).
+        let lock = str_arg(&input, "path")
+            .map(|p| ctx.file_guard.lock_for(&ctx.resolve(p)))
+            .ok();
+        let _held = match &lock {
+            Some(l) => Some(l.lock().await),
+            None => None,
+        };
         let (path, content, old) = match self.plan(&input, ctx).await {
             Ok(x) => x,
             Err(e) => return ToolOutput::error(e),
@@ -223,7 +234,8 @@ impl Tool for WriteFile {
         if let Err(e) = ctx.executor.write(&path, content.as_bytes()).await {
             return ToolOutput::error(format!("cannot write {shown}: {e}"));
         }
-        ctx.read_files.lock().unwrap().insert(path.clone());
+        ctx.mark_read(&path, content.as_bytes());
+        let note = crate::util::conflict_note(ctx, &path);
         let (unified, added, removed) = diff(&shown, old.as_deref().unwrap_or(""), &content);
         let (msg, summary) = match old {
             None => (
@@ -235,7 +247,7 @@ impl Tool for WriteFile {
                 format!("+{added} −{removed}"),
             ),
         };
-        ToolOutput::ok(msg)
+        ToolOutput::ok(msg + &note)
             .with_summary(summary)
             .with_preview(Preview::Diff {
                 path: shown,

@@ -1,5 +1,8 @@
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
@@ -7,11 +10,35 @@ use crate::message::Message;
 use crate::provider::{StopReason, Usage};
 use crate::tool::{Preview, ToolKind};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum PermissionReply {
     AllowOnce,
     AllowSession,
     Deny { note: Option<String> },
+}
+
+/// What a permission handler is asked to decide (serializable, so a service
+/// can store it and any client can answer it).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ApprovalRequest {
+    pub call_id: String,
+    pub tool: String,
+    pub kind: ToolKind,
+    /// One-line description, e.g. the command or path.
+    pub summary: String,
+    /// What permission rules match against (command, path or domain).
+    pub subject: String,
+    pub preview: Option<Preview>,
+    pub outside_project: bool,
+}
+
+/// Answers permission questions. Without one, the agent emits
+/// `AgentEvent::PermissionRequest` and waits on its reply channel (TUI).
+#[async_trait]
+pub trait PermissionHandler: Send + Sync {
+    /// The future is dropped if the agent is cancelled while waiting.
+    async fn ask(&self, req: ApprovalRequest) -> PermissionReply;
 }
 
 /// A question to the user. Reply exactly once through `reply`.

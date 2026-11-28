@@ -34,14 +34,17 @@ impl EditFile {
                 "{shown} does not exist. Use write_file to create it."
             ));
         }
-        if !ctx.read_files.lock().unwrap().contains(&path) {
+        let Some(seen) = ctx.read_hash(&path) else {
             return Err(format!("Read {shown} with read_file before editing it."));
-        }
+        };
         let bytes = ctx
             .executor
             .read(&path)
             .await
             .map_err(|e| format!("cannot read {shown}: {e}"))?;
+        if pigeon_core::tool::content_hash(&bytes) != seen {
+            return Err(crate::util::changed_since_read(&shown));
+        }
         let content = String::from_utf8_lossy(&bytes).into_owned();
 
         // Files with CRLF line endings: match the model's LF text against them.
@@ -126,6 +129,13 @@ impl Tool for EditFile {
         }))
     }
     async fn call(&self, input: Value, ctx: &ToolCtx) -> ToolOutput {
+        let lock = str_arg(&input, "path")
+            .map(|p| ctx.file_guard.lock_for(&ctx.resolve(p)))
+            .ok();
+        let _held = match &lock {
+            Some(l) => Some(l.lock().await),
+            None => None,
+        };
         let p = match self.plan(&input, ctx).await {
             Ok(p) => p,
             Err(e) => return ToolOutput::error(e),
@@ -134,20 +144,24 @@ impl Tool for EditFile {
         if let Err(e) = ctx.executor.write(&p.path, p.new.as_bytes()).await {
             return ToolOutput::error(format!("cannot write {shown}: {e}"));
         }
+        ctx.mark_read(&p.path, p.new.as_bytes());
+        let note = crate::util::conflict_note(ctx, &p.path);
         let (unified, added, removed) = diff(&shown, &p.old, &p.new);
         let times = if p.count > 1 {
             format!(" ({} replacements)", p.count)
         } else {
             String::new()
         };
-        ToolOutput::ok(format!("Edited {shown}{times}: +{added} −{removed} lines."))
-            .with_summary(format!("+{added} −{removed}"))
-            .with_preview(Preview::Diff {
-                path: shown,
-                unified,
-                added,
-                removed,
-            })
+        ToolOutput::ok(format!(
+            "Edited {shown}{times}: +{added} −{removed} lines.{note}"
+        ))
+        .with_summary(format!("+{added} −{removed}"))
+        .with_preview(Preview::Diff {
+            path: shown,
+            unified,
+            added,
+            removed,
+        })
     }
 }
 
@@ -179,6 +193,68 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(d.path().join("f.rs")).unwrap(),
             "fn a() {}\nfn b() { 1 }\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_when_file_changed_since_read() {
+        let (d, c) = setup("a\nb\n").await;
+        std::fs::write(d.path().join("f.rs"), "a\nb\nchanged by someone else\n").unwrap();
+        let out = EditFile
+            .call(json!({"path":"f.rs","old_string":"a","new_string":"z"}), &c)
+            .await;
+        assert!(
+            out.is_error && out.content.contains("changed since"),
+            "{}",
+            out.content
+        );
+        // After reading again the edit works.
+        ReadFile.call(json!({"path":"f.rs"}), &c).await;
+        let out = EditFile
+            .call(
+                json!({"path":"f.rs","old_string":"a\n","new_string":"z\n"}),
+                &c,
+            )
+            .await;
+        assert!(!out.is_error, "{}", out.content);
+    }
+
+    #[tokio::test]
+    async fn two_agents_same_file() {
+        let (d, c1) = setup("x\n").await;
+        // A second agent sharing the guard and the folder.
+        let mut c2 = ToolCtx::new(d.path().to_path_buf(), Arc::new(HostExecutor::new()));
+        c2.file_guard = c1.file_guard.clone();
+        c2.agent_id = "two".into();
+        let mut c1 = c1;
+        c1.agent_id = "one".into();
+        ReadFile.call(json!({"path":"f.rs"}), &c2).await;
+        let out = EditFile
+            .call(
+                json!({"path":"f.rs","old_string":"x","new_string":"y"}),
+                &c1,
+            )
+            .await;
+        assert!(!out.is_error, "{}", out.content);
+        // c2 read before c1's edit, so its edit is refused instead of overwriting.
+        let out = EditFile
+            .call(
+                json!({"path":"f.rs","old_string":"x","new_string":"q"}),
+                &c2,
+            )
+            .await;
+        assert!(out.is_error && out.content.contains("changed since"));
+        ReadFile.call(json!({"path":"f.rs"}), &c2).await;
+        let out = EditFile
+            .call(
+                json!({"path":"f.rs","old_string":"y","new_string":"q"}),
+                &c2,
+            )
+            .await;
+        assert!(
+            !out.is_error && out.content.contains("agent one also edited"),
+            "{}",
+            out.content
         );
     }
 

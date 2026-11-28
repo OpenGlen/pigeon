@@ -34,6 +34,12 @@ pub enum Preview {
         command: String,
         cwd: String,
     },
+    /// A file (or part of one) the agent read, for the viewer's File tab.
+    File {
+        path: String,
+        start_line: usize,
+        text: String,
+    },
     Text {
         text: String,
     },

@@ -125,8 +125,8 @@ pub fn load_messages(path: &Path) -> Result<(Vec<Message>, Option<String>)> {
 /// Make history valid after a crash: every tool call needs a result.
 pub fn repair_history(msgs: &mut Vec<Message>) {
     use crate::message::Block;
-    if let Some(last) = msgs.last() {
-        if last.role == Role::Assistant {
+    if let Some(last) = msgs.last()
+        && last.role == Role::Assistant {
             let ids: Vec<String> = last.tool_calls().iter().map(|(id, _, _)| id.to_string()).collect();
             if !ids.is_empty() {
                 msgs.push(Message {
@@ -142,7 +142,6 @@ pub fn repair_history(msgs: &mut Vec<Message>) {
                 });
             }
         }
-    }
 }
 
 #[derive(Clone, Debug)]

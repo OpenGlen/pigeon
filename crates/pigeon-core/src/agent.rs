@@ -127,11 +127,10 @@ impl Agent {
     }
 
     fn record(&mut self, r: Record) {
-        if let Some(s) = &mut self.session {
-            if let Err(e) = s.append(&r) {
+        if let Some(s) = &mut self.session
+            && let Err(e) = s.append(&r) {
                 warn!("could not write session: {e}");
             }
-        }
     }
 
     fn emit(&self, e: AgentEvent) {
@@ -141,12 +140,11 @@ impl Agent {
     fn push(&mut self, m: Message) {
         self.record(Record::Message { message: m.clone() });
         // Merge consecutive user messages (e.g. after a failed request).
-        if let (Some(last), Role::User) = (self.messages.last_mut(), m.role) {
-            if last.role == Role::User {
+        if let (Some(last), Role::User) = (self.messages.last_mut(), m.role)
+            && last.role == Role::User {
                 last.content.extend(m.content);
                 return;
             }
-        }
         self.messages.push(m);
     }
 
@@ -185,12 +183,11 @@ impl Agent {
         let mut largest = None::<(String, usize)>;
         for m in &self.messages {
             for b in &m.content {
-                if let Block::ToolResult { output, id, .. } = b {
-                    if largest.as_ref().is_none_or(|(_, n)| output.len() > *n) {
+                if let Block::ToolResult { output, id, .. } = b
+                    && largest.as_ref().is_none_or(|(_, n)| output.len() > *n) {
                         let name = crate::message::tool_name_for_id(&self.messages, id).unwrap_or("tool").to_string();
                         largest = Some((name, output.len()));
                     }
-                }
             }
         }
         ContextBreakdown {
@@ -858,9 +855,8 @@ mod tests {
         assert_eq!(stop, StopReason::MaxTurns);
         let mut warned = false;
         while let Ok(ev) = rx.try_recv() {
-            if let AgentEvent::Warning(w) = ev {
-                if w.contains("identical input") { warned = true; }
-            }
+            if let AgentEvent::Warning(w) = ev
+                && w.contains("identical input") { warned = true; }
         }
         assert!(warned);
     }

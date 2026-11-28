@@ -1286,11 +1286,11 @@ fn viewer(f: &mut Frame, app: &mut App, r: Rect) {
                                 Style::default().fg(t.dim),
                             )));
                         }
-                        if c.session_input > 0 {
+                        if let Some(pct) = (c.cache_read * 100).checked_div(c.session_input) {
                             v.push(Line::from(Span::styled(
                                 format!(
                                     "prompt cache this session: {}% of input read from cache ({} read, {} written)",
-                                    c.cache_read * 100 / c.session_input,
+                                    pct,
                                     human_tokens(c.cache_read),
                                     human_tokens(c.cache_write)
                                 ),

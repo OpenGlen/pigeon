@@ -771,7 +771,11 @@ base_url = "http://gpu:8000/v1"
             data: d.path().join("data"),
             state: d.path().join("st"),
         };
-        let f = instruction_files(&dirs, &sub);
+        // Only this test's files (the user's own ~/.claude/CLAUDE.md may load too).
+        let f: Vec<_> = instruction_files(&dirs, &sub)
+            .into_iter()
+            .filter(|f| f.path.starts_with(d.path()))
+            .collect();
         assert_eq!(f.len(), 2);
         assert_eq!(f[0].content, "outer");
         assert_eq!(f[1].content, "inner");

@@ -101,8 +101,10 @@ pub const PRESETS: &[Preset] = &[
         base_url: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
         key_env: &["DASHSCOPE_API_KEY"],
         max_completion_tokens: false,
-        // DashScope's docs: "The tools parameter cannot be used with stream=True".
-        stream_with_tools: false,
+        // DashScope's docs say tools can't be combined with stream=True, but
+        // workspace endpoints accept it (verified 2026-11-28). Set
+        // `stream_with_tools = false` in config if an endpoint rejects it.
+        stream_with_tools: true,
         models_url: None,
         default_model: None,
     },

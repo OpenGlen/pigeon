@@ -134,7 +134,7 @@ Anthropic specifics: default model `claude-opus-5-5`, adaptive thinking, `output
 | `opencode-zen` | `https://opencode.ai/inference/openai/v1` (models list: `https://opencode.ai/inference/v1/models`) | `OPENCODE_API_KEY` |
 | custom | any `base_url` in config | named in config |
 
-DashScope's documentation says tools cannot be combined with `stream=true`, so that preset sends a non-streaming request whenever tools are present (`stream_with_tools = false`; overridable per provider).
+DashScope's documentation says tools cannot be combined with `stream=true`, but a workspace endpoint accepted streaming with tools in a live test (2026-11-28), so the preset streams. Set `stream_with_tools = false` under `[providers.dashscope]` if an endpoint rejects it; Pigeon then sends a non-streaming request whenever tools are present.
 
 For Claude Opus 5.5, Opus 5, Fable 5.1/5.2 and Sonnet 5.5 on the first-party API, Pigeon enables the server-side refusal fallback (`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`) and eager tool-input streaming; the agent validates tool-call JSON itself.
 

@@ -506,6 +506,7 @@ data: [DONE]\n\n";
             .mount(&server).await;
         let mut spec = ProviderSpec::from_preset(preset("dashscope").unwrap(), Some("k".into()));
         spec.base_url = server.uri();
+        spec.stream_with_tools = false;
         let p = OpenAiCompat::new(spec, crate::http_client(), None);
         assert!(p.body(&req(true)).get("stream").is_none());
         let ev: Vec<Event> = p

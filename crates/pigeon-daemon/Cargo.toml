@@ -31,6 +31,7 @@ chrono.workspace = true
 rusqlite.workspace = true
 pigeon-mcp.workspace = true
 pigeon-lsp.workspace = true
+pigeon-dap.workspace = true
 toml_edit.workspace = true
 
 [target.'cfg(unix)'.dependencies]

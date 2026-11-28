@@ -125,6 +125,10 @@ async fn dispatch(
                 to(d.process_stop(&p.agent_id, &p.process_id)
                     .map(|_| json!({"ok": true})))?
             }
+            methods::DEBUG_STOP => {
+                let p: AgentRef = params(req.params)?;
+                to(d.debug_stop(&p.agent_id).await.map(|_| json!({"ok": true})))?
+            }
             methods::SKILLS_LIST => {
                 let p: ProjectRef = params(req.params)?;
                 to(d.skills(p.project.as_deref())

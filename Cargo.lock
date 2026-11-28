@@ -6182,6 +6182,7 @@ dependencies = [
  "pigeon-config",
  "pigeon-core",
  "pigeon-daemon",
+ "pigeon-dap",
  "pigeon-lsp",
  "pigeon-mcp",
  "pigeon-protocol",
@@ -6261,6 +6262,7 @@ dependencies = [
  "pigeon-client",
  "pigeon-config",
  "pigeon-core",
+ "pigeon-dap",
  "pigeon-lsp",
  "pigeon-mcp",
  "pigeon-protocol",
@@ -6277,6 +6279,23 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "pigeon-dap"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "pigeon-core",
+ "pigeon-lsp",
+ "pigeon-tools",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]

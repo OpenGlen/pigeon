@@ -296,6 +296,8 @@ pub struct App {
     pub process_table: Option<Arc<pigeon_core::process::ProcessTable>>,
     /// Current errors and warnings from language servers.
     pub problems: Vec<pigeon_core::DiagItem>,
+    /// The debug session, when the agent debugs something.
+    pub debug: Option<pigeon_core::DebugInfo>,
 }
 
 pub fn plan_text(todos: &[pigeon_core::Todo]) -> String {
@@ -485,6 +487,7 @@ impl App {
             processes: Vec::new(),
             process_table,
             problems: Vec::new(),
+            debug: None,
         };
         app.skills =
             pigeon_config::skills::discover(&app.dirs, &app.cwd, &app.runtime.cfg.skills.disabled);
@@ -945,6 +948,7 @@ impl App {
                 ..
             } => self.on_sub_agent(&call_id, &agent, *event),
             AgentEvent::Diagnostics(items) => self.problems = items,
+            AgentEvent::Debug(d) => self.debug = Some(d),
             AgentEvent::Process(p) => match self.processes.iter_mut().find(|x| x.id == p.id) {
                 Some(x) => *x = p,
                 None => self.processes.push(p),

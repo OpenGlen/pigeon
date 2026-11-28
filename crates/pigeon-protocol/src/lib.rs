@@ -56,6 +56,7 @@ pub mod methods {
     pub const MCP_PRESETS: &str = "mcp.presets";
     pub const PROCESSES_OUTPUT: &str = "processes.output";
     pub const PROCESSES_STOP: &str = "processes.stop";
+    pub const DEBUG_STOP: &str = "debug.stop";
 }
 
 /// Event kinds carried in [`EventEnvelope::kind`].
@@ -252,6 +253,9 @@ pub struct AgentInfo {
     /// Current errors and warnings from language servers.
     #[serde(default)]
     pub problems: Vec<pigeon_core::DiagItem>,
+    /// The agent's debug session, when it debugs something.
+    #[serde(default)]
+    pub debug: Option<pigeon_core::DebugInfo>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

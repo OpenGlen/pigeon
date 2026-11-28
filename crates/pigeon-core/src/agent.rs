@@ -509,7 +509,7 @@ impl Agent {
             };
             self.emit_started(&call, Some(&tool));
 
-            let kind = tool.kind();
+            let kind = tool.kind_for(&call.input);
             let subject = tool.rule_subject(&call.input);
             let outside = tool.paths(&call.input, &self.ctx).iter().any(|p| {
                 let allowed = self.ctx.is_inside_project(p)

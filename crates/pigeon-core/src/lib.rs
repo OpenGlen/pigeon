@@ -28,8 +28,8 @@ pub use provider::{
 };
 pub use services::{AgentServices, ModelResolver, ParentHandle, Todo, TodoStatus, todo_progress};
 pub use tool::{
-    CodeIntel, DiagItem, ExecOutput, ExecSpec, Executor, Preview, Tool, ToolCtx, ToolKind,
-    ToolOutput, ToolRegistry, ToolSource,
+    CodeIntel, DebugInfo, DiagItem, ExecOutput, ExecSpec, Executor, Preview, Tool, ToolCtx,
+    ToolKind, ToolOutput, ToolRegistry, ToolSource,
 };
 
 /// Rough token estimate used for `/context` and logging (about 4 characters per token).

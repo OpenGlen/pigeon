@@ -172,6 +172,13 @@ pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> 
     if let Some(hub) = pigeon_lsp::LspHub::from_config(&cfg, &cwd) {
         pigeon_lsp::attach(&mut tools, &mut ctx, hub);
     }
+    if let Ok(dirs) = pigeon_config::Dirs::detect() {
+        pigeon_dap::attach(
+            &mut tools,
+            &mut ctx,
+            pigeon_dap::DebugSlot::new(pigeon_dap::adapters_dir(&dirs.data)),
+        );
+    }
     pigeon_tools::add_subagents(
         &mut tools,
         pigeon_config::subagents::discover(&dirs, &cwd, &cfg.subagents.models),

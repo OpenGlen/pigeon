@@ -151,6 +151,8 @@ pub struct ToolCtx {
     pub processes: Arc<crate::process::ProcessTable>,
     /// Language servers: problems reported after edits.
     pub code_intel: Option<Arc<dyn CodeIntel>>,
+    /// Other things that end with the agent (e.g. its debug session).
+    pub on_stop: Arc<Mutex<Vec<StopHook>>>,
 }
 
 /// One problem a language server reported.
@@ -163,6 +165,28 @@ pub struct DiagItem {
     pub severity: String,
     pub message: String,
     pub source: Option<String>,
+}
+
+/// Something to end when the agent stops.
+pub type StopHook = Arc<dyn Fn() + Send + Sync>;
+
+/// The state of a debug session, for the UIs (read-only view).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DebugInfo {
+    /// `starting`, `stopped`, `running`, `exited` or `ended`
+    pub state: String,
+    pub language: String,
+    pub program: String,
+    /// Why it stopped (breakpoint, step, entry, pause, exception).
+    pub reason: Option<String>,
+    /// Where it stopped.
+    pub file: Option<String>,
+    pub line: Option<u32>,
+    /// Frames, top first: `function  file:line`.
+    pub stack: Vec<String>,
+    /// Local variables: (name, value).
+    pub variables: Vec<(String, String)>,
+    pub exit_code: Option<i64>,
 }
 
 /// Language-server knowledge the file tools use after writing.
@@ -193,9 +217,19 @@ impl ToolCtx {
             services: None,
             read_roots: Arc::new(Vec::new()),
             code_intel: None,
+            on_stop: Arc::new(Mutex::new(Vec::new())),
             processes: Arc::new(crate::process::ProcessTable::new(
                 std::env::temp_dir().join(format!("pigeon-processes-{}", std::process::id())),
             )),
+        }
+    }
+
+    /// End what the agent left running: background processes, debug sessions.
+    pub fn stop_background(&self) {
+        self.processes.stop_all();
+        let hooks: Vec<_> = self.on_stop.lock().unwrap().clone();
+        for h in hooks {
+            h();
         }
     }
 
@@ -325,6 +359,11 @@ pub fn normalize(p: &Path) -> PathBuf {
 pub trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;
     fn kind(&self) -> ToolKind;
+    /// The kind of one call, for tools whose actions differ (e.g. `debug`:
+    /// launching runs a program, stepping only inspects it).
+    fn kind_for(&self, _input: &Value) -> ToolKind {
+        self.kind()
+    }
     /// One-line description of a call, e.g. `src/main.rs` or `cargo test`.
     fn describe(&self, input: &Value) -> String;
     /// The string permission rules match against (command, path or domain).

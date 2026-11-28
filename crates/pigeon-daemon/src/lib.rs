@@ -74,6 +74,8 @@ struct AgentSlot {
     mcp: Option<pigeon_mcp::McpHub>,
     /// Commands it started (stopped with it).
     processes: Arc<pigeon_core::process::ProcessTable>,
+    /// Its debug session.
+    debug: Arc<pigeon_dap::DebugSlot>,
 }
 
 /// Protocol form of a hub status.
@@ -983,6 +985,8 @@ impl Daemon {
         if let Some(hub) = pigeon_lsp::LspHub::from_config(&cfg, &project) {
             pigeon_lsp::attach(&mut tools, &mut ctx, hub);
         }
+        let debug = pigeon_dap::DebugSlot::new(pigeon_dap::adapters_dir(&self.0.opts.dirs.data));
+        pigeon_dap::attach(&mut tools, &mut ctx, debug.clone());
         pigeon_tools::add_subagents(
             &mut tools,
             pigeon_config::subagents::discover(&self.0.opts.dirs, &project, &cfg.subagents.models),
@@ -1099,6 +1103,7 @@ impl Daemon {
                 .unwrap_or_default(),
             processes: Vec::new(),
             problems: Vec::new(),
+            debug: None,
         };
         let mut info = info;
         info.cost = pigeon_config::pricing::cost(&info.model, &info.usage);
@@ -1118,6 +1123,7 @@ impl Daemon {
                 sub_cost: 0.0,
                 mcp,
                 processes,
+                debug,
             },
         );
         self.spawn_forwarder(id.clone(), rx);
@@ -1335,6 +1341,10 @@ impl Daemon {
                     slot.info.problems = d.clone();
                     changed = true;
                 }
+                AgentEvent::Debug(d) => {
+                    slot.info.debug = Some(d.clone());
+                    changed = true;
+                }
                 AgentEvent::Process(p) => {
                     match slot.info.processes.iter_mut().find(|x| x.id == p.id) {
                         Some(x) => *x = p.clone(),
@@ -1491,6 +1501,40 @@ impl Daemon {
             c.cancel();
         }
         slot.processes.stop_all();
+        slot.debug.stop_blocking();
+        if let Some(d) = slot.info.debug.as_mut()
+            && d.state != "exited"
+        {
+            d.state = "ended".into();
+        }
+        Ok(())
+    }
+
+    /// End the agent's debug session (the user pressed Stop in the Debug panel).
+    pub async fn debug_stop(&self, agent_id: &str) -> Result<()> {
+        let debug = {
+            let agents = self.0.agents.lock().unwrap();
+            agents
+                .get(agent_id)
+                .ok_or_else(|| anyhow!("no agent with id {agent_id}"))?
+                .debug
+                .clone()
+        };
+        let info = debug.stop().await;
+        let snapshot = {
+            let mut agents = self.0.agents.lock().unwrap();
+            let Some(slot) = agents.get_mut(agent_id) else {
+                return Ok(());
+            };
+            slot.info.debug = info;
+            slot.info.updated = now();
+            slot.info.clone()
+        };
+        self.0.bus.publish(
+            kinds::AGENT_UPDATED,
+            Some(agent_id),
+            serde_json::to_value(&snapshot).unwrap_or(Value::Null),
+        );
         Ok(())
     }
 

@@ -1,0 +1,29 @@
+[package]
+name = "pigeon-dap"
+description = "Pigeon's debugger client (Debug Adapter Protocol) and debug tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pigeon-core.workspace = true
+pigeon-lsp.workspace = true
+tokio = { workspace = true, features = ["io-std"] }
+tokio-util.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+pigeon-tools.workspace = true
+
+# A fake debug adapter for the tests (not shipped in packages).
+[[bin]]
+name = "pigeon-dap-test-adapter"
+path = "src/bin/test_adapter.rs"
+test = false
+doc = false

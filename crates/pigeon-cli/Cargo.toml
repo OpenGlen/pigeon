@@ -23,6 +23,7 @@ pigeon-protocol.workspace = true
 pigeon-client.workspace = true
 pigeon-mcp.workspace = true
 pigeon-lsp.workspace = true
+pigeon-dap.workspace = true
 pigeon-daemon.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

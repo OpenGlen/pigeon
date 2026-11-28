@@ -132,7 +132,7 @@ pub async fn run(mut built: Built, task: String, output: Output) -> Result<i32> 
 
     let stop = built.agent.run(task, cancel).await;
     // Background commands end with the run.
-    built.agent.ctx.processes.stop_all();
+    built.agent.ctx.stop_background();
     let usage = built.agent.usage.clone();
     let session = built.agent.session_id().map(String::from);
     let model = built.agent.config.model_label.clone();

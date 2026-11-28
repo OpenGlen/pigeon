@@ -1148,6 +1148,16 @@ impl Render for AgentView {
                 human(info.context_tokens),
                 info.cost.map(|c| format!(" · ${c:.2}")).unwrap_or_default()
             )))
+            .children((!active && info.context_tokens > 0).then(|| {
+                let id = self.id.clone();
+                Button::new("compact-agent")
+                    .ghost()
+                    .label("Compact")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let id = id.clone();
+                        this.store.update(cx, |s, cx| s.compact(&id, cx));
+                    }))
+            }))
             .child(if active {
                 Button::new("stop-agent")
                     .icon(IconName::Square)

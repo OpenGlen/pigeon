@@ -710,6 +710,19 @@ impl Store {
         );
     }
 
+    /// Summarize an agent's older messages now.
+    pub fn compact(&mut self, agent_id: &str, cx: &mut Context<Self>) {
+        self.toast("Compacting…".to_string(), cx);
+        self.call(
+            methods::AGENTS_COMPACT,
+            json!({"agent_id": agent_id}),
+            cx,
+            move |s, _: Value, cx| {
+                s.toast("Compacted.".to_string(), cx);
+            },
+        );
+    }
+
     /// Stop an agent's computer use now.
     pub fn stop_computer(&mut self, agent_id: &str, cx: &mut Context<Self>) {
         self.call(

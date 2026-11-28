@@ -36,9 +36,33 @@ pub fn cost(label: &str, usage: &pigeon_core::Usage) -> Option<f64> {
     )
 }
 
-/// Context window in tokens, if known.
+static WINDOWS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, u64>>> =
+    std::sync::OnceLock::new();
+
+/// Remember a model's context window once it's been looked up.
+pub fn remember_window(label: &str, tokens: u64) {
+    WINDOWS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .insert(label.to_string(), tokens);
+}
+
+/// Context window in tokens, if known (looked up earlier, or from the table).
 pub fn context_window(label: &str) -> Option<u64> {
+    if let Some(w) = WINDOWS
+        .get()
+        .and_then(|m| m.lock().unwrap().get(label).copied())
+    {
+        return Some(w);
+    }
     let (prov, model) = label.split_once(':')?;
-    (prov == "anthropic" && model.starts_with("claude-") && model != "claude-haiku-4-5")
-        .then_some(1_000_000)
+    let kind = if prov == "anthropic" {
+        pigeon_providers::Kind::Anthropic
+    } else if prov == "gemini" {
+        pigeon_providers::Kind::Gemini
+    } else {
+        pigeon_providers::Kind::OpenAiCompat
+    };
+    pigeon_providers::limits::known_window(kind, model)
 }

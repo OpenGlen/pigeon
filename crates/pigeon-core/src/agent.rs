@@ -41,6 +41,9 @@ pub struct AgentConfig {
     pub vision: bool,
     /// Images kept in requests (older ones are replaced by a note).
     pub keep_images: usize,
+    /// Tokens the model takes in.
+    pub context_window: u64,
+    pub compaction: crate::compact::CompactSettings,
 }
 
 impl Default for AgentConfig {
@@ -57,6 +60,8 @@ impl Default for AgentConfig {
             interactive: true,
             vision: true,
             keep_images: 5,
+            context_window: 128_000,
+            compaction: crate::compact::CompactSettings::default(),
         }
     }
 }
@@ -78,6 +83,10 @@ pub struct Agent {
     pub permission_handler: Option<Arc<dyn PermissionHandler>>,
     /// Session records tools asked for (e.g. the todo list), written after the batch.
     extra_records: Mutex<Vec<Record>>,
+    /// While true, model text isn't streamed to the UI (compaction summaries).
+    quiet: bool,
+    /// Message count when automatic compaction last failed.
+    compact_failed_at: Option<usize>,
     /// Who answers `ask_user` questions; `None` means emit events (TUI).
     pub prompter: Option<Arc<dyn crate::events::UserPrompter>>,
     /// Lets the `task` tool give sub-agents their own model.
@@ -119,6 +128,8 @@ impl Agent {
             prompter: None,
             model_resolver: None,
             tool_sources: Vec::new(),
+            quiet: false,
+            compact_failed_at: None,
         }
     }
 
@@ -140,6 +151,118 @@ impl Agent {
         self.config.model = model;
         self.config.model_label = label.clone();
         self.record(Record::ModelChange { model: label });
+    }
+
+    /// Where this agent's events go (for work started outside a turn).
+    pub fn event_sender(&self) -> mpsc::UnboundedSender<AgentEvent> {
+        self.events.clone()
+    }
+
+    /// Tokens the next request would use (reported, or estimated).
+    pub fn context_used(&self) -> u64 {
+        let req = self.build_request();
+        let est = crate::estimate_tokens(
+            req.system.len()
+                + req
+                    .tools
+                    .iter()
+                    .map(|t| t.description.len() + t.schema.to_string().len())
+                    .sum::<usize>()
+                + req.messages.iter().map(|m| m.char_len()).sum::<usize>(),
+        );
+        est.max(self.last_input_tokens)
+    }
+
+    /// Replace older messages with a summary written by the model.
+    /// Returns (tokens before, tokens after).
+    pub async fn compact(
+        &mut self,
+        instructions: Option<&str>,
+        auto: bool,
+        cancel: &CancellationToken,
+    ) -> anyhow::Result<(u64, u64)> {
+        let before = self.context_used();
+        let mut at =
+            crate::compact::split_point(&self.messages, self.config.compaction.keep_recent_turns);
+        if at == 0 {
+            at = crate::compact::split_within_turn(&self.messages, 2);
+        }
+        if at == 0 {
+            at = crate::compact::split_within_turn(&self.messages, 1);
+        }
+        if at == 0 {
+            anyhow::bail!("there's nothing to compact yet");
+        }
+        let mut older = self.messages[..at].to_vec();
+        let mut ask = crate::compact::SUMMARY_PROMPT.to_string();
+        if let Some(i) = instructions.filter(|i| !i.trim().is_empty()) {
+            ask.push_str(&format!("\n\nAlso, from the user: {}", i.trim()));
+        }
+        match older.last_mut() {
+            Some(m) if m.role == Role::User => m.content.push(Block::Text { text: ask }),
+            _ => older.push(Message::user_text(ask)),
+        }
+        // Same system prompt and tools as usual, so the cached prefix is reused.
+        let req = self.request_for(&older);
+        self.quiet = true;
+        let r = self.stream_response(req, cancel).await;
+        self.quiet = false;
+        let (blocks, _, stop) = r?;
+        if stop == StopReason::Cancelled {
+            anyhow::bail!("cancelled");
+        }
+        let summary = Message::assistant(blocks).text();
+        if summary.trim().len() < 40 {
+            anyhow::bail!("the model didn't write a usable summary");
+        }
+        // Notes the summary may miss: files to re-read before editing.
+        let mut files: Vec<String> = self
+            .ctx
+            .read_files
+            .lock()
+            .unwrap()
+            .keys()
+            .map(|p| p.display().to_string())
+            .collect();
+        files.sort();
+        files.truncate(40);
+        let notes = if files.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "Files read earlier (read them again before editing; their contents aren't in this summary):\n{}",
+                files
+                    .iter()
+                    .map(|f| format!("- {f}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )
+        };
+        let kept = self.messages[at..].to_vec();
+        self.messages = crate::compact::apply(&summary, &notes, kept);
+        // The model must read files again before editing them.
+        self.ctx.read_files.lock().unwrap().clear();
+        self.record(Record::Compact {
+            messages: self.messages.clone(),
+        });
+        self.last_input_tokens = 0;
+        let after = self.context_used();
+        info!(before, after, auto, "compacted");
+        self.emit(AgentEvent::Compacted {
+            before,
+            after,
+            auto,
+        });
+        Ok((before, after))
+    }
+
+    fn needs_compaction(&self) -> bool {
+        let c = &self.config.compaction;
+        // Don't retry a failed attempt until the conversation has grown.
+        self.compact_failed_at != Some(self.messages.len())
+            && c.auto
+            && self.config.context_window > 0
+            && self.context_used() as f64 >= c.threshold * self.config.context_window as f64
     }
 
     pub fn clear(&mut self) {
@@ -185,9 +308,13 @@ impl Agent {
 
     /// The request the next model call would send.
     pub fn build_request(&self) -> ProviderRequest {
+        self.request_for(&self.messages)
+    }
+
+    /// A request with the agent's system prompt and tools and these messages.
+    fn request_for(&self, history: &[Message]) -> ProviderRequest {
         let pname = self.provider.name().to_string();
-        let mut messages: Vec<Message> = self
-            .messages
+        let mut messages: Vec<Message> = history
             .iter()
             .map(|m| Message {
                 role: m.role,
@@ -319,6 +446,7 @@ impl Agent {
         let mut first = Message::user_text(prompt);
         first.content.extend(images.into_iter().map(Block::Image));
         self.push(first);
+        let mut context_retry = false;
         let mut last_sig = String::new();
         let mut repeats = 0u32;
 
@@ -336,6 +464,18 @@ impl Agent {
                 return self.finish(StopReason::Cancelled, started);
             }
 
+            if self.needs_compaction() {
+                if let Err(e) = self.compact(None, true, &cancel).await {
+                    self.compact_failed_at = Some(self.messages.len());
+                    warn!(error = %format!("{e:#}"), "automatic compaction failed");
+                    self.emit(AgentEvent::Warning(format!(
+                        "The conversation is close to the context limit and couldn't be compacted: {e:#}"
+                    )));
+                }
+                if cancel.is_cancelled() {
+                    return self.finish(StopReason::Cancelled, started);
+                }
+            }
             let req = self.build_request();
             let est = crate::estimate_tokens(
                 req.system.len() + req.messages.iter().map(|m| m.char_len()).sum::<usize>(),
@@ -359,6 +499,14 @@ impl Agent {
                 Ok(x) => x,
                 Err(e) => {
                     let msg = format!("{e:#}");
+                    // Too long for the model: compact and try once more.
+                    if !context_retry && is_context_error(&msg) {
+                        context_retry = true;
+                        warn!(error = %msg, "context too long; compacting");
+                        if self.compact(None, true, &cancel).await.is_ok() {
+                            continue;
+                        }
+                    }
                     warn!(error = %msg, "model call failed");
                     self.emit(AgentEvent::Error(msg));
                     return self.finish(StopReason::Other("error".into()), started);
@@ -481,7 +629,7 @@ impl Agent {
                     Some(Err(e)) => return Err(e),
                     Some(Ok(ev)) => {
                         match &ev {
-                            Event::TextDelta { text } => self.emit(AgentEvent::TextDelta(text.clone())),
+                            Event::TextDelta { text } if !self.quiet => self.emit(AgentEvent::TextDelta(text.clone())),
                             Event::Usage { usage } => {
                                 self.usage.add(usage);
                                 if usage.input > 0 {
@@ -873,6 +1021,20 @@ impl ContextBreakdown {
     pub fn total(&self) -> u64 {
         self.system + self.tools + self.messages
     }
+}
+
+/// Does a provider error mean the request was longer than the model accepts?
+fn is_context_error(msg: &str) -> bool {
+    let m = msg.to_lowercase();
+    (m.contains("context")
+        && (m.contains("length")
+            || m.contains("window")
+            || m.contains("exceed")
+            || m.contains("too long")
+            || m.contains("size")))
+        || m.contains("prompt is too long")
+        || m.contains("too many tokens")
+        || m.contains("maximum context")
 }
 
 /// Keep only the newest `keep` images; older ones become a short note

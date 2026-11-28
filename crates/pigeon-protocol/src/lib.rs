@@ -57,6 +57,8 @@ pub mod methods {
     pub const PROCESSES_OUTPUT: &str = "processes.output";
     pub const PROCESSES_STOP: &str = "processes.stop";
     pub const DEBUG_STOP: &str = "debug.stop";
+    /// Summarize older messages now (`instructions` optional).
+    pub const AGENTS_COMPACT: &str = "agents.compact";
     /// Stop computer use now (stops the agent's turn).
     pub const COMPUTER_STOP: &str = "computer.stop";
 }

@@ -211,6 +211,15 @@ pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> 
         interactive,
         vision: runtime.vision(&label).await,
         keep_images: cfg.images.keep_recent.unwrap_or(5),
+        context_window: runtime.context_window(&label).await,
+        compaction: {
+            let (auto, threshold, keep_recent_turns) = pigeon_config::compaction(&cfg);
+            pigeon_core::compact::CompactSettings {
+                auto,
+                threshold,
+                keep_recent_turns,
+            }
+        },
     };
     let mut agent = Agent::new(provider, tools, perms, ctx, config, tx);
     let mcp = pigeon_mcp::start_for(&dirs, &cwd, &cfg, &agent.config.model_label);

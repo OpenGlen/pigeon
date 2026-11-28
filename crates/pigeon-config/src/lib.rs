@@ -48,6 +48,7 @@ pub struct Config {
     pub models: BTreeMap<String, ModelEntry>,
     pub images: ImagesConfig,
     pub desktop: DesktopConfig,
+    pub compaction: CompactionConfig,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -55,6 +56,19 @@ pub struct Config {
 pub struct ModelEntry {
     /// Whether the model reads images (overrides Pigeon's guess).
     pub vision: Option<bool>,
+    /// Tokens the model takes in (overrides what Pigeon finds out).
+    pub context_window: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CompactionConfig {
+    /// Summarize older messages automatically near the context limit (default true).
+    pub auto: Option<bool>,
+    /// Fraction of the context window that triggers it (default 0.85).
+    pub threshold: Option<f64>,
+    /// Recent turns kept word for word (default 2).
+    pub keep_recent_turns: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -340,6 +354,15 @@ fn merge(base: &mut Config, o: Config) {
     if o.images.max_edge.is_some() {
         base.images.max_edge = o.images.max_edge;
     }
+    if o.compaction.auto.is_some() {
+        base.compaction.auto = o.compaction.auto;
+    }
+    if o.compaction.threshold.is_some() {
+        base.compaction.threshold = o.compaction.threshold;
+    }
+    if o.compaction.keep_recent_turns.is_some() {
+        base.compaction.keep_recent_turns = o.compaction.keep_recent_turns;
+    }
     if o.desktop.enabled.is_some() {
         base.desktop.enabled = o.desktop.enabled;
     }
@@ -553,6 +576,36 @@ pub fn computer_options(cfg: &Config) -> Option<(bool, u64)> {
         cfg.desktop.screenshot_after_action.unwrap_or(true),
         cfg.desktop.settle_ms.unwrap_or(500).min(10_000),
     ))
+}
+
+/// The model's context window: config, then what the provider reports, then a
+/// table of known models, then 32k. Remembered for `pricing::context_window`.
+pub async fn model_context_window(
+    cfg: &Config,
+    choice: &ModelChoice,
+    http: &pigeon_providers::reqwest::Client,
+) -> u64 {
+    let w = match cfg.models.get(&choice.label).and_then(|m| m.context_window) {
+        Some(w) => w,
+        None => {
+            match pigeon_providers::limits::probe_window(&choice.spec, &choice.model, http).await {
+                Some(w) => w,
+                None => pigeon_providers::limits::known_window(choice.spec.kind, &choice.model)
+                    .unwrap_or(32_000),
+            }
+        }
+    };
+    pricing::remember_window(&choice.label, w);
+    w
+}
+
+/// `[compaction]` as the agent's settings: (auto, threshold, keep_recent_turns).
+pub fn compaction(cfg: &Config) -> (bool, f64, usize) {
+    (
+        cfg.compaction.auto.unwrap_or(true),
+        cfg.compaction.threshold.unwrap_or(0.85).clamp(0.05, 0.98),
+        cfg.compaction.keep_recent_turns.unwrap_or(2).max(1),
+    )
 }
 
 /// The image store for an agent, from `[images]`.

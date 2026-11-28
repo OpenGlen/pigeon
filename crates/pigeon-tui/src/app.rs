@@ -211,6 +211,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     ("/tasks", "background commands; /tasks stop ID"),
     ("/debug", "the debug session; /debug stop ends it"),
+    (
+        "/compact",
+        "summarize older messages to free context; /compact <what to keep>",
+    ),
     ("/help", "keys and commands"),
     ("/exit", "quit"),
 ];
@@ -960,6 +964,22 @@ impl App {
             AgentEvent::Error(e) => self.notice(Level::Error, e),
             AgentEvent::Step(s) => self.step = Some(s),
             AgentEvent::Computer(c) => self.computer = Some(c),
+            AgentEvent::Compacted {
+                before,
+                after,
+                auto,
+            } => {
+                self.ctx_tokens = after;
+                self.notice(
+                    Level::Info,
+                    format!(
+                        "{} the conversation: {} → {} tokens. Older messages were replaced by a summary; the full history stays in the session file.",
+                        if auto { "Compacted" } else { "Compacted (as asked)" },
+                        human_tokens(before),
+                        human_tokens(after)
+                    ),
+                );
+            }
             AgentEvent::TurnFinished { stop, .. } => {
                 // Computer use ends with the turn (a "you took over" note stays).
                 if self.computer.as_ref().is_some_and(|c| c.state != "stopped") {
@@ -1309,7 +1329,10 @@ impl App {
                 );
                 tokio::spawn(async move {
                     let v = rt.vision(&l).await;
-                    agent.lock().await.config.vision = v;
+                    let w = rt.context_window(&l).await;
+                    let mut a = agent.lock().await;
+                    a.config.vision = v;
+                    a.config.context_window = w;
                 });
                 self.model_label = choice.label.clone();
                 self.model_id = choice.model;
@@ -1373,6 +1396,7 @@ impl App {
                 }
             }
             "/clear" => self.clear(),
+            "/compact" => self.compact_command(arg),
             "/mcp" => self.mcp_command(arg),
             "/tasks" => self.tasks_command(arg),
             "/debug" => self.debug_command(arg),
@@ -1417,6 +1441,43 @@ impl App {
             "/exit" | "/quit" => self.should_quit = true,
             _ => self.toast(format!("Unknown command {name}. Type / to see the list.")),
         }
+    }
+
+    fn compact_command(&mut self, arg: &str) {
+        if self.busy {
+            self.toast("Wait for the current request to finish (or Esc) first.");
+            return;
+        }
+        let instructions = arg.trim().to_string();
+        if let Some(r) = &self.remote {
+            r.compact(instructions);
+            self.toast("Compacting…");
+            return;
+        }
+        let tx = self.agent.try_lock().ok().map(|a| a.event_sender());
+        let Some(tx) = tx else {
+            self.toast("Wait for the current request to finish (or Esc) first.");
+            return;
+        };
+        let agent = self.agent.clone();
+        let cancel = CancellationToken::new();
+        self.cancel = Some(cancel.clone());
+        self.busy = true;
+        self.turn_started = Some(Instant::now());
+        self.toast("Compacting the conversation…");
+        tokio::spawn(async move {
+            let mut a = agent.lock().await;
+            let instr = (!instructions.is_empty()).then_some(instructions.as_str());
+            let r = a.compact(instr, false, &cancel).await;
+            drop(a);
+            if let Err(e) = r {
+                let _ = tx.send(AgentEvent::Warning(format!("Couldn't compact: {e:#}")));
+            }
+            let _ = tx.send(AgentEvent::TurnFinished {
+                stop: pigeon_core::StopReason::EndTurn,
+                duration_ms: 0,
+            });
+        });
     }
 
     fn clear(&mut self) {

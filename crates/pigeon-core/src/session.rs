@@ -44,6 +44,10 @@ pub enum Record {
         todos: Vec<crate::services::Todo>,
     },
     Clear,
+    /// The conversation was compacted: this is the whole history from here on.
+    Compact {
+        messages: Vec<Message>,
+    },
 }
 
 pub struct SessionWriter {
@@ -135,6 +139,7 @@ pub fn load_messages(path: &Path) -> Result<(Vec<Message>, Option<String>)> {
         match r {
             Record::Message { message } => msgs.push(message),
             Record::Clear => msgs.clear(),
+            Record::Compact { messages } => msgs = messages,
             Record::Meta { model: m, .. } | Record::ModelChange { model: m } => model = Some(m),
             _ => {}
         }
@@ -307,6 +312,10 @@ pub fn timeline(path: &Path) -> Result<String> {
             Record::ModelChange { model } => s.push_str(&format!("\n[model → {model}]\n")),
             Record::ModeChange { mode } => s.push_str(&format!("\n[mode → {mode}]\n")),
             Record::Clear => s.push_str("\n[cleared]\n"),
+            Record::Compact { messages } => s.push_str(&format!(
+                "\n[compacted: the conversation continues from a summary and {} kept message(s)]\n",
+                messages.len()
+            )),
             Record::Todos { todos } => {
                 s.push_str("    todo:\n");
                 for t in todos {

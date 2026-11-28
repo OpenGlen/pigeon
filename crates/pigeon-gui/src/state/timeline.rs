@@ -245,6 +245,14 @@ impl Timeline {
                         .collect();
                 }
             }
+            "compacted" => self.items.push(Item::Notice {
+                error: false,
+                text: format!(
+                    "Compacted the conversation: {}k → {}k tokens. Older messages were replaced by a summary.",
+                    ev["before"].as_u64().unwrap_or(0) / 1000,
+                    ev["after"].as_u64().unwrap_or(0) / 1000
+                ),
+            }),
             "warning" => self.items.push(Item::Notice {
                 error: false,
                 text: ev["message"].as_str().unwrap_or("").to_string(),

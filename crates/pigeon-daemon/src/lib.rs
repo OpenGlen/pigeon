@@ -1024,6 +1024,19 @@ impl Daemon {
             interactive: true,
             vision,
             keep_images: cfg.images.keep_recent.unwrap_or(5),
+            context_window: if self.0.opts.provider_factory.is_some() {
+                128_000
+            } else {
+                runtime.context_window(&label).await
+            },
+            compaction: {
+                let (auto, threshold, keep_recent_turns) = pigeon_config::compaction(&cfg);
+                pigeon_core::compact::CompactSettings {
+                    auto,
+                    threshold,
+                    keep_recent_turns,
+                }
+            },
         };
         let mut agent = Agent::new(provider, tools, perms.clone(), ctx, config, tx);
         let writer = match &resume {
@@ -1396,6 +1409,10 @@ impl Daemon {
                     slot.info.computer = Some(c.clone());
                     changed = true;
                 }
+                AgentEvent::Compacted { after, .. } => {
+                    slot.info.context_tokens = *after;
+                    changed = true;
+                }
                 AgentEvent::Process(p) => {
                     match slot.info.processes.iter_mut().find(|x| x.id == p.id) {
                         Some(x) => *x = p.clone(),
@@ -1570,6 +1587,31 @@ impl Daemon {
         Ok(())
     }
 
+    /// Summarize the agent's older messages now (only while it's idle).
+    pub async fn compact(&self, id: &str, instructions: Option<String>) -> Result<()> {
+        let agent = {
+            let mut agents = self.0.agents.lock().unwrap();
+            let slot = agents
+                .get_mut(id)
+                .ok_or_else(|| anyhow!("no agent with id {id}"))?;
+            if slot.busy {
+                anyhow::bail!("the agent is working; compact when it's done");
+            }
+            slot.busy = true;
+            slot.agent.clone()
+        };
+        let r = agent
+            .lock()
+            .await
+            .compact(instructions.as_deref(), false, &CancellationToken::new())
+            .await;
+        if let Some(slot) = self.0.agents.lock().unwrap().get_mut(id) {
+            slot.busy = false;
+        }
+        self.kick(id);
+        r.map(|_| ())
+    }
+
     /// Stop computer use: end the agent's turn (held keys are released by the tool).
     pub fn computer_stop(&self, id: &str) -> Result<()> {
         self.stop(id)?;
@@ -1678,7 +1720,10 @@ impl Daemon {
             let (agent, rt, l) = (agent.clone(), runtime.clone(), label.clone());
             tokio::spawn(async move {
                 let v = rt.vision(&l).await;
-                agent.lock().await.config.vision = v;
+                let w = rt.context_window(&l).await;
+                let mut a = agent.lock().await;
+                a.config.vision = v;
+                a.config.context_window = w;
             });
         }
         let info = {

@@ -51,6 +51,15 @@ async fn dispatch(
                 to(d.send_with_images(&p.agent_id, p.text, p.images)
                     .map(|_| json!({"ok": true})))?
             }
+            methods::AGENTS_COMPACT => {
+                let p: Value = params(req.params)?;
+                let id = p["agent_id"].as_str().unwrap_or("").to_string();
+                let instr = p["instructions"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(String::from);
+                to(d.compact(&id, instr).await.map(|_| json!({"ok": true})))?
+            }
             methods::AGENTS_STOP => {
                 let p: AgentRef = params(req.params)?;
                 to(d.stop(&p.agent_id).map(|_| json!({"ok": true})))?

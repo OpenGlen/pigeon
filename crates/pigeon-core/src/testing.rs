@@ -31,6 +31,11 @@ impl MockProvider {
     }
 
     /// A response that is just text.
+    /// A scripted "prompt too long" error.
+    pub fn context_error() -> Vec<Event> {
+        Vec::new()
+    }
+
     pub fn text(t: &str) -> Vec<Event> {
         vec![
             Event::TextDelta { text: t.into() },
@@ -96,6 +101,12 @@ impl Provider for MockProvider {
             .unwrap()
             .pop_front()
             .ok_or_else(|| anyhow!("mock provider has no more scripted responses"))?;
+        if next.is_empty() {
+            // `MockProvider::context_error()`.
+            return Err(anyhow!(
+                "HTTP 400: prompt is too long: the context length was exceeded"
+            ));
+        }
         Ok(Box::pin(futures::stream::iter(next.into_iter().map(Ok))))
     }
 }

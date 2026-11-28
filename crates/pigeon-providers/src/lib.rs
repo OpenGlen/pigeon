@@ -4,6 +4,7 @@
 pub mod anthropic;
 pub mod gemini;
 pub mod http;
+pub mod limits;
 pub mod models;
 pub mod openai_compat;
 pub mod presets;

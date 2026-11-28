@@ -35,6 +35,14 @@ impl Runtime {
         }
     }
 
+    /// The context window of `model_name` (`provider:model`).
+    pub async fn context_window(&self, model_name: &str) -> u64 {
+        match resolve_model(&self.cfg, model_name) {
+            Ok(choice) => crate::model_context_window(&self.cfg, &choice, &self.http).await,
+            Err(_) => 32_000,
+        }
+    }
+
     /// Whether `model_name` (`provider:model`) reads images.
     pub async fn vision(&self, model_name: &str) -> bool {
         match resolve_model(&self.cfg, model_name) {

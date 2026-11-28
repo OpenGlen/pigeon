@@ -16,6 +16,7 @@ pub mod skills;
 pub mod testing;
 pub mod tool;
 
+pub mod compact;
 pub mod image;
 pub use agent::{Agent, AgentConfig};
 pub use events::{

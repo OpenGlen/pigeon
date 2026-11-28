@@ -257,6 +257,12 @@ pub enum AgentEvent {
     Diagnostics(Vec<crate::tool::DiagItem>),
     /// The debug session changed (launched, stopped somewhere, ended).
     Debug(crate::tool::DebugInfo),
+    /// Older messages were replaced by a summary (tokens before and after).
+    Compacted {
+        before: u64,
+        after: u64,
+        auto: bool,
+    },
     /// The agent looked at or used the computer (computer use).
     Computer(crate::tool::ComputerInfo),
     /// Something a sub-agent did, for the `task` call `call_id`.
@@ -341,6 +347,13 @@ impl AgentEvent {
             AgentEvent::Diagnostics(d) => json!({"type":"diagnostics","items":d}),
             AgentEvent::Debug(d) => json!({"type":"debug","debug":d}),
             AgentEvent::Computer(c) => json!({"type":"computer","computer":c}),
+            AgentEvent::Compacted {
+                before,
+                after,
+                auto,
+            } => {
+                json!({"type":"compacted","before":before,"after":after,"auto":auto})
+            }
             AgentEvent::Question(q) => json!({"type":"question","question":q.question}),
             AgentEvent::QuestionAnswered { id, answer } => {
                 json!({"type":"question_answered","id":id,"answer":answer})
@@ -412,6 +425,11 @@ impl AgentEvent {
                 AgentEvent::Process(serde_json::from_value(v.get("process")?.clone()).ok()?)
             }
             "debug" => AgentEvent::Debug(serde_json::from_value(v.get("debug")?.clone()).ok()?),
+            "compacted" => AgentEvent::Compacted {
+                before: v.get("before")?.as_u64()?,
+                after: v.get("after")?.as_u64()?,
+                auto: v.get("auto")?.as_bool()?,
+            },
             "computer" => {
                 AgentEvent::Computer(serde_json::from_value(v.get("computer")?.clone()).ok()?)
             }
@@ -457,6 +475,7 @@ impl AgentEvent {
             AgentEvent::Diagnostics(_) => "Diagnostics",
             AgentEvent::Debug(_) => "Debug",
             AgentEvent::Computer(_) => "Computer",
+            AgentEvent::Compacted { .. } => "Compacted",
             AgentEvent::Question(_) => "Question",
             AgentEvent::QuestionAnswered { .. } => "QuestionAnswered",
             AgentEvent::SubAgent { .. } => "SubAgent",
@@ -545,6 +564,11 @@ mod json_tests {
                 message: "mismatched types".into(),
                 source: Some("rustc".into()),
             }]),
+            AgentEvent::Compacted {
+                before: 180_000,
+                after: 12_000,
+                auto: true,
+            },
             AgentEvent::Computer(crate::tool::ComputerInfo {
                 state: "controlling".into(),
                 backend: "fake".into(),

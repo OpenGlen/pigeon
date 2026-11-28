@@ -95,6 +95,17 @@ impl Remote {
         });
     }
 
+    /// Ask pigeond to compact the agent's conversation.
+    pub fn compact(&self, instructions: String) {
+        if let Some(id) = self.id() {
+            self.call_bg(
+                methods::AGENTS_COMPACT,
+                json!({"agent_id": id, "instructions": instructions}),
+                "Could not compact",
+            );
+        }
+    }
+
     pub fn stop(&self) {
         if let Some(id) = self.id() {
             self.call_bg(

@@ -72,6 +72,8 @@ pub struct Agent {
     pub permission_handler: Option<Arc<dyn PermissionHandler>>,
     /// Session records tools asked for (e.g. the todo list), written after the batch.
     extra_records: Mutex<Vec<Record>>,
+    /// Who answers `ask_user` questions; `None` means emit events (TUI).
+    pub prompter: Option<Arc<dyn crate::events::UserPrompter>>,
 }
 
 struct ToolCallReq {
@@ -102,6 +104,7 @@ impl Agent {
             session: None,
             permission_handler: None,
             extra_records: Mutex::new(Vec::new()),
+            prompter: None,
         }
     }
 
@@ -684,11 +687,12 @@ impl Agent {
         let mut ctx = self.ctx.clone();
         ctx.output = Some(otx);
         ctx.cancel = cancel.child_token();
-        let services = crate::services::AgentServices::new(
+        let mut services = crate::services::AgentServices::new(
             self.events.clone(),
             self.config.interactive,
             call.id.clone(),
         );
+        services.prompter = self.prompter.clone();
         ctx.services = Some(services.clone());
         let span = info_span!("tool", name = %call.name, id = %call.id);
         let out = tool.call(call.input.clone(), &ctx).instrument(span).await;

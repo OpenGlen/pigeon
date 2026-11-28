@@ -40,6 +40,8 @@ pub mod methods {
     pub const PROVIDERS_REMOVE_KEY: &str = "providers.remove_key";
     pub const CONFIG_GET: &str = "config.get";
     pub const CONFIG_SET: &str = "config.set";
+    pub const QUESTIONS_LIST: &str = "questions.list";
+    pub const QUESTIONS_ANSWER: &str = "questions.answer";
 }
 
 /// Event kinds carried in [`EventEnvelope::kind`].
@@ -50,6 +52,10 @@ pub mod kinds {
     pub const AGENT_UPDATED: &str = "agent.updated";
     pub const AGENT_REMOVED: &str = "agent.removed";
     pub const APPROVAL_ADDED: &str = "approval.added";
+    /// `data`: [`QuestionInfo`]
+    pub const QUESTION_ADDED: &str = "question.added";
+    /// `data`: `{id, answer}`
+    pub const QUESTION_RESOLVED: &str = "question.resolved";
     pub const APPROVAL_RESOLVED: &str = "approval.resolved";
     pub const FILE_CONFLICT: &str = "file.conflict";
     /// The client fell behind and missed events; it should re-fetch lists.
@@ -293,6 +299,23 @@ pub enum Answer {
     /// Allow, and save a rule in the global `config.toml`.
     AllowGlobal,
     Deny,
+}
+
+/// A question an agent asked the user (`ask_user`), waiting for an answer.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct QuestionInfo {
+    pub id: String,
+    pub agent_id: String,
+    pub agent_title: String,
+    pub project: String,
+    pub created: String,
+    pub question: pigeon_core::Question,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AnswerQuestion {
+    pub question_id: String,
+    pub reply: pigeon_core::QuestionReply,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

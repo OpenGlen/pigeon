@@ -83,6 +83,84 @@ impl PermissionAsk {
     }
 }
 
+// ------------------------------------------------------------------ questions
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionOption {
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// A question from the model to the user (`ask_user`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Question {
+    /// The tool call id.
+    pub id: String,
+    pub question: String,
+    pub options: Vec<QuestionOption>,
+    #[serde(default)]
+    pub multi_select: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum QuestionReply {
+    /// Labels of the chosen options.
+    Chosen {
+        labels: Vec<String>,
+    },
+    /// The user typed their own answer.
+    Other {
+        text: String,
+    },
+    Dismissed,
+}
+
+impl QuestionReply {
+    /// Short form for logs and UIs.
+    pub fn display(&self) -> String {
+        match self {
+            QuestionReply::Chosen { labels } => labels.join(", "),
+            QuestionReply::Other { text } => text.clone(),
+            QuestionReply::Dismissed => "(dismissed)".into(),
+        }
+    }
+}
+
+/// Answers questions. Without one, the tool emits `AgentEvent::Question` and
+/// waits on its reply channel (TUI).
+#[async_trait]
+pub trait UserPrompter: Send + Sync {
+    /// The future is dropped if the agent is cancelled while waiting.
+    async fn ask(&self, q: Question) -> QuestionReply;
+}
+
+/// A question waiting in the UI. Reply exactly once through `reply`.
+#[derive(Clone, Debug)]
+pub struct QuestionAsk {
+    pub question: Question,
+    reply: Arc<Mutex<Option<oneshot::Sender<QuestionReply>>>>,
+}
+
+impl QuestionAsk {
+    pub fn new(question: Question) -> (Self, oneshot::Receiver<QuestionReply>) {
+        let (tx, rx) = oneshot::channel();
+        (
+            Self {
+                question,
+                reply: Arc::new(Mutex::new(Some(tx))),
+            },
+            rx,
+        )
+    }
+    pub fn reply(&self, r: QuestionReply) {
+        if let Some(tx) = self.reply.lock().unwrap().take() {
+            let _ = tx.send(r);
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StepReply {
     Continue,
@@ -166,6 +244,13 @@ pub enum AgentEvent {
     Error(String),
     /// The agent's task list changed (`todo_write`).
     Todos(Vec<crate::services::Todo>),
+    /// The model asks the user something; reply through the ask (TUI).
+    Question(QuestionAsk),
+    /// A question was answered (here or in another window).
+    QuestionAnswered {
+        id: String,
+        answer: String,
+    },
 }
 
 impl AgentEvent {
@@ -236,6 +321,10 @@ impl AgentEvent {
                 "type":"turn_finished","stop":stop.label(),"ms":duration_ms}),
             AgentEvent::Error(e) => json!({"type":"error","message":e}),
             AgentEvent::Todos(t) => json!({"type":"todos","todos":t}),
+            AgentEvent::Question(q) => json!({"type":"question","question":q.question}),
+            AgentEvent::QuestionAnswered { id, answer } => {
+                json!({"type":"question_answered","id":id,"answer":answer})
+            }
         }
     }
 
@@ -291,6 +380,10 @@ impl AgentEvent {
             "warning" => AgentEvent::Warning(s("message")),
             "error" => AgentEvent::Error(s("message")),
             "todos" => AgentEvent::Todos(serde_json::from_value(v.get("todos")?.clone()).ok()?),
+            "question_answered" => AgentEvent::QuestionAnswered {
+                id: s("id"),
+                answer: s("answer"),
+            },
             "turn_finished" => AgentEvent::TurnFinished {
                 stop: StopReason::from_label(&s("stop")),
                 duration_ms: n("ms") as u128,
@@ -316,6 +409,8 @@ impl AgentEvent {
             AgentEvent::TurnFinished { .. } => "TurnFinished",
             AgentEvent::Error(_) => "Error",
             AgentEvent::Todos(_) => "Todos",
+            AgentEvent::Question(_) => "Question",
+            AgentEvent::QuestionAnswered { .. } => "QuestionAnswered",
         }
     }
 }
@@ -368,6 +463,10 @@ mod json_tests {
                 stop: StopReason::Cancelled,
                 duration_ms: 5,
             },
+            AgentEvent::QuestionAnswered {
+                id: "q".into(),
+                answer: "yes".into(),
+            },
             AgentEvent::Todos(vec![crate::services::Todo {
                 content: "a".into(),
                 status: crate::services::TodoStatus::InProgress,
@@ -379,5 +478,6 @@ mod json_tests {
             assert_eq!(back.to_json(), j);
         }
         assert!(AgentEvent::from_json(&json!({"type":"permission_request"})).is_none());
+        assert!(AgentEvent::from_json(&json!({"type":"question"})).is_none());
     }
 }

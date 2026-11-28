@@ -51,6 +51,11 @@ struct Pending {
     reply: oneshot::Sender<PermissionReply>,
 }
 
+struct PendingQuestion {
+    info: pigeon_protocol::QuestionInfo,
+    reply: oneshot::Sender<pigeon_core::QuestionReply>,
+}
+
 struct AgentSlot {
     info: AgentInfo,
     agent: Arc<tokio::sync::Mutex<Agent>>,
@@ -69,6 +74,7 @@ pub struct Inner {
     opts: Options,
     agents: Mutex<BTreeMap<String, AgentSlot>>,
     approvals: Mutex<BTreeMap<String, Pending>>,
+    questions: Mutex<BTreeMap<String, PendingQuestion>>,
     pub bus: Arc<Bus>,
     ledger: Ledger,
     file_guard: Arc<FileGuard>,
@@ -138,6 +144,7 @@ impl Daemon {
             opts,
             agents: Mutex::new(BTreeMap::new()),
             approvals: Mutex::new(BTreeMap::new()),
+            questions: Mutex::new(BTreeMap::new()),
             bus,
             ledger,
             file_guard,
@@ -222,6 +229,59 @@ impl Daemon {
         v
     }
 
+    pub fn list_questions(&self) -> Vec<pigeon_protocol::QuestionInfo> {
+        let mut v: Vec<_> = self
+            .0
+            .questions
+            .lock()
+            .unwrap()
+            .values()
+            .map(|p| p.info.clone())
+            .collect();
+        v.sort_by(|a, b| a.created.cmp(&b.created).then(a.id.cmp(&b.id)));
+        v
+    }
+
+    pub fn answer_question(
+        &self,
+        question_id: &str,
+        reply: pigeon_core::QuestionReply,
+    ) -> Result<()> {
+        let pending = self
+            .0
+            .questions
+            .lock()
+            .unwrap()
+            .remove(question_id)
+            .ok_or_else(|| anyhow!("no pending question {question_id} (already answered?)"))?;
+        if let pigeon_core::QuestionReply::Chosen { labels } = &reply {
+            let known: Vec<&str> = pending
+                .info
+                .question
+                .options
+                .iter()
+                .map(|o| o.label.as_str())
+                .collect();
+            if let Some(bad) = labels.iter().find(|l| !known.contains(&l.as_str())) {
+                // Put it back so it can be answered properly.
+                let id = question_id.to_string();
+                let bad = bad.clone();
+                self.0.questions.lock().unwrap().insert(id, pending);
+                bail!("{bad} is not one of the options");
+            }
+        }
+        let display = reply.display();
+        let _ = pending.reply.send(reply);
+        self.set_status(&pending.info.agent_id, AgentStatus::Running, None);
+        self.0.bus.publish(
+            kinds::QUESTION_RESOLVED,
+            Some(&pending.info.agent_id),
+            json!({"id": question_id, "answer": display}),
+        );
+        self.touch();
+        Ok(())
+    }
+
     pub fn ledger_summary(&self) -> LedgerSummary {
         self.0.ledger.summary()
     }
@@ -234,7 +294,8 @@ impl Daemon {
             .unwrap()
             .values()
             .any(|a| a.busy || a.info.status.is_active());
-        let pending = !self.0.approvals.lock().unwrap().is_empty();
+        let pending = !self.0.approvals.lock().unwrap().is_empty()
+            || !self.0.questions.lock().unwrap().is_empty();
         !busy && !pending && self.0.clients.load(Ordering::SeqCst) == 0
     }
 
@@ -692,6 +753,10 @@ impl Daemon {
         let session_path = writer.path.clone();
         agent.set_session(writer);
         agent.permission_handler = Some(Arc::new(Approvals {
+            agent_id: id.clone(),
+            inner: Arc::downgrade(&self.0),
+        }));
+        agent.prompter = Some(Arc::new(Prompter {
             agent_id: id.clone(),
             inner: Arc::downgrade(&self.0),
         }));
@@ -1171,6 +1236,82 @@ impl PermissionHandler for Approvals {
         };
         drop(inner);
         rx.await.unwrap_or(PermissionReply::Deny { note: None })
+    }
+}
+
+/// Answers `ask_user` questions by storing them until a client answers.
+struct Prompter {
+    agent_id: String,
+    inner: Weak<Inner>,
+}
+
+struct QuestionGuard {
+    inner: Weak<Inner>,
+    id: String,
+    agent_id: String,
+}
+
+impl Drop for QuestionGuard {
+    fn drop(&mut self) {
+        if let Some(inner) = self.inner.upgrade()
+            && inner.questions.lock().unwrap().remove(&self.id).is_some()
+        {
+            inner.bus.publish(
+                kinds::QUESTION_RESOLVED,
+                Some(&self.agent_id),
+                json!({"id": self.id, "answer": "cancelled"}),
+            );
+        }
+    }
+}
+
+#[async_trait]
+impl pigeon_core::UserPrompter for Prompter {
+    async fn ask(&self, q: pigeon_core::Question) -> pigeon_core::QuestionReply {
+        use pigeon_core::QuestionReply;
+        let Some(inner) = self.inner.upgrade() else {
+            return QuestionReply::Dismissed;
+        };
+        let d = Daemon(inner.clone());
+        let Some((title, project)) = inner
+            .agents
+            .lock()
+            .unwrap()
+            .get(&self.agent_id)
+            .map(|s| (s.info.title.clone(), s.info.project.clone()))
+        else {
+            return QuestionReply::Dismissed;
+        };
+        let id = short_id();
+        let info = pigeon_protocol::QuestionInfo {
+            id: id.clone(),
+            agent_id: self.agent_id.clone(),
+            agent_title: title,
+            project,
+            created: now(),
+            question: q,
+        };
+        let (tx, rx) = oneshot::channel();
+        inner.questions.lock().unwrap().insert(
+            id.clone(),
+            PendingQuestion {
+                info: info.clone(),
+                reply: tx,
+            },
+        );
+        d.set_status(&self.agent_id, AgentStatus::Waiting, None);
+        inner.bus.publish(
+            kinds::QUESTION_ADDED,
+            Some(&self.agent_id),
+            serde_json::to_value(&info).unwrap_or(Value::Null),
+        );
+        let _guard = QuestionGuard {
+            inner: self.inner.clone(),
+            id,
+            agent_id: self.agent_id.clone(),
+        };
+        drop(inner);
+        rx.await.unwrap_or(QuestionReply::Dismissed)
     }
 }
 

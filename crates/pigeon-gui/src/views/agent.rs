@@ -36,6 +36,7 @@ pub struct AgentView {
     tab: Tab,
     selected: Option<String>,
     last_len: usize,
+    question: Option<Entity<crate::views::question::QuestionCard>>,
 }
 
 impl AgentView {
@@ -82,6 +83,7 @@ impl AgentView {
             tab: Tab::Diff,
             selected: None,
             last_len: 0,
+            question: None,
         }
     }
 
@@ -564,7 +566,24 @@ fn diff_view(unified: &str) -> AnyElement {
 }
 
 impl Render for AgentView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The agent's open question, if any (one card per question).
+        let pending_q = self.store.read(cx).question_for(&self.id).cloned();
+        match pending_q {
+            Some(q)
+                if self
+                    .question
+                    .as_ref()
+                    .is_none_or(|c| c.read(cx).info.id != q.id) =>
+            {
+                let store = self.store.clone();
+                self.question = Some(cx.new(|cx| {
+                    crate::views::question::QuestionCard::new(store, q, false, window, cx)
+                }));
+            }
+            None => self.question = None,
+            _ => {}
+        }
         let t = tokens();
         let store = self.store.read(cx);
         let Some(info) = store.agent(&self.id).cloned() else {
@@ -622,6 +641,9 @@ impl Render for AgentView {
         }
         if let Some(card) = self.approval_card(cx) {
             tl = tl.child(card);
+        }
+        if let Some(q) = &self.question {
+            tl = tl.child(q.clone());
         }
         if info.status == AgentStatus::Running {
             tl = tl.child(

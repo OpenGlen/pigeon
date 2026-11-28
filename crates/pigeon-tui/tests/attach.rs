@@ -43,6 +43,14 @@ async fn start() -> Env {
                 MockProvider::tool_call("s1", "shell", json!({"command": "echo hi"})),
                 MockProvider::text("after the shell call"),
             ])),
+            "mock:ask" => Arc::new(MockProvider::new(vec![
+                MockProvider::tool_call(
+                    "q1",
+                    "ask_user",
+                    json!({"question": "Which?", "options": [{"label": "A"}, {"label": "B"}]}),
+                ),
+                MockProvider::text("thanks"),
+            ])),
             other => panic!("unexpected model {other}"),
         }
     });
@@ -216,4 +224,34 @@ async fn attach_to_a_waiting_agent_and_see_it_answered_elsewhere() {
     next(&mut rx, |e| matches!(e, AgentEvent::TurnFinished { .. })).await;
     // A late reply from the stale prompt is harmless.
     ask.reply(PermissionReply::Deny { note: None });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn question_from_pigeond_answered_in_the_tui() {
+    let env = start().await;
+    let (r, mut rx) = remote(
+        &env,
+        Client::connect(&env.endpoint).await.unwrap(),
+        None,
+        "mock:ask",
+    );
+    pigeon_tui::remote::start(&r).await.unwrap();
+    r.send("ask me".into());
+    let AgentEvent::Question(ask) = next(&mut rx, |e| matches!(e, AgentEvent::Question(_))).await
+    else {
+        unreachable!()
+    };
+    assert_eq!(ask.question.options.len(), 2);
+    ask.reply(pigeon_core::QuestionReply::Chosen {
+        labels: vec!["B".into()],
+    });
+    let AgentEvent::QuestionAnswered { answer, .. } = next(&mut rx, |e| {
+        matches!(e, AgentEvent::QuestionAnswered { .. })
+    })
+    .await
+    else {
+        unreachable!()
+    };
+    assert_eq!(answer, "B");
+    next(&mut rx, |e| matches!(e, AgentEvent::TurnFinished { .. })).await;
 }

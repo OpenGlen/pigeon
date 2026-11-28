@@ -1,5 +1,6 @@
 //! Built-in tools and the host executor.
 
+pub mod ask;
 pub mod edit;
 pub mod executor;
 pub mod fs;
@@ -27,6 +28,7 @@ pub fn default_tools(http: reqwest::Client) -> ToolRegistry {
     r.register(Arc::new(web::WebFetch::new(http.clone())));
     r.register(Arc::new(web::WebSearch::new(http)));
     r.register(Arc::new(todo::TodoWrite));
+    r.register(Arc::new(ask::AskUser));
     r
 }
 

@@ -1,6 +1,7 @@
 //! Approvals inbox: every request no rule covers, from every agent.
 
 use crate::theme::px;
+use gpui_kit::AppContext;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
@@ -18,6 +19,7 @@ use crate::views::board::{project_name, verb};
 pub struct ApprovalsView {
     store: Entity<Store>,
     selected: Option<String>,
+    cards: std::collections::HashMap<String, Entity<crate::views::question::QuestionCard>>,
 }
 
 impl ApprovalsView {
@@ -26,6 +28,7 @@ impl ApprovalsView {
         Self {
             store,
             selected: None,
+            cards: Default::default(),
         }
     }
 
@@ -60,9 +63,33 @@ impl ApprovalsView {
 }
 
 impl Render for ApprovalsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens();
         let list = self.store.read(cx).approvals.clone();
+        let questions = self.store.read(cx).questions.clone();
+        self.cards
+            .retain(|id, _| questions.iter().any(|q| &q.id == id));
+        for q in &questions {
+            if !self.cards.contains_key(&q.id) {
+                let store = self.store.clone();
+                let info = q.clone();
+                let card = cx.new(|cx| {
+                    crate::views::question::QuestionCard::new(store, info, true, window, cx)
+                });
+                self.cards.insert(q.id.clone(), card);
+            }
+        }
+        let question_sel = self
+            .selected
+            .clone()
+            .filter(|s| questions.iter().any(|q| &q.id == s))
+            .or_else(|| {
+                if list.is_empty() {
+                    questions.first().map(|q| q.id.clone())
+                } else {
+                    None
+                }
+            });
         let sel = self
             .selected
             .clone()
@@ -87,9 +114,47 @@ impl Render for ApprovalsView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Approvals"),
                     )
-                    .child(ui::tag(format!("Waiting {}", list.len()))),
+                    .child(ui::tag(format!("Waiting {}", list.len() + questions.len()))),
             );
-        if list.is_empty() {
+        for q in &questions {
+            let on = question_sel.as_deref() == Some(q.id.as_str());
+            let id = q.id.clone();
+            left = left.child(
+                h_flex()
+                    .id(SharedString::from(format!("q-row-{}", q.id)))
+                    .gap(px(12.))
+                    .px(px(18.))
+                    .py(px(10.))
+                    .border_b_1()
+                    .border_color(t.line)
+                    .bg(if on { t.s3 } else { t.s1 })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected = Some(id.clone());
+                        cx.notify();
+                    }))
+                    .child(div().size(px(8.)).rounded_full().bg(t.blue))
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(q.question.question.clone()),
+                            )
+                            .child(div().text_size(px(12.)).text_color(t.dim).child(format!(
+                                "Question · {} · {}",
+                                q.agent_title,
+                                project_name(&q.project)
+                            ))),
+                    ),
+            );
+        }
+        if list.is_empty() && questions.is_empty() {
             left = left.child(div().px(px(18.)).text_color(t.dim).text_size(px(12.5)).child("Nothing waiting. When an agent wants to do something no rule covers, it shows up here."));
         }
         for a in &list {
@@ -141,6 +206,10 @@ impl Render for ApprovalsView {
             .bg(t.canvas)
             .p(px(22.))
             .gap(px(14.));
+        if let Some(card) = question_sel.as_ref().and_then(|id| self.cards.get(id)) {
+            right = right.child(card.clone());
+            return h_flex().size_full().min_h_0().child(left).child(right);
+        }
         match list.iter().find(|a| Some(&a.id) == sel.as_ref()) {
             None => {
                 right = right.child(div().flex_1().flex().items_center().justify_center().child(

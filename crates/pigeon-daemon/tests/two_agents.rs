@@ -60,6 +60,14 @@ async fn start() -> Env {
                 ),
                 MockProvider::text("planned"),
             ])),
+            "mock:ask" => Arc::new(MockProvider::new(vec![
+                MockProvider::tool_call(
+                    "q1",
+                    "ask_user",
+                    json!({"question": "Which database?", "options": [{"label": "SQLite"}, {"label": "Postgres"}]}),
+                ),
+                MockProvider::text("using it"),
+            ])),
             other => panic!("unexpected model {other}"),
         }
     });
@@ -536,5 +544,76 @@ async fn task_list_shows_in_agent_info() {
         pigeon_core::todo_progress(&info.todos),
         (1, 2, Some("two".into()))
     );
+    env.daemon.0.shutdown.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn question_answered_over_the_socket() {
+    use pigeon_protocol::QuestionInfo;
+    let env = start().await;
+    let client = Client::connect(&env.endpoint).await.unwrap();
+    let mut events = client.subscribe(Subscribe::default()).await.unwrap();
+    let a: AgentInfo = client
+        .call(
+            methods::AGENTS_CREATE,
+            CreateAgent {
+                project: env.project.display().to_string(),
+                prompt: Some("pick".into()),
+                model: Some("mock:ask".into()),
+                mode: None,
+                title: None,
+            },
+        )
+        .await
+        .unwrap();
+    let e = next_matching(&mut events, |e| e.kind == kinds::QUESTION_ADDED).await;
+    let q: QuestionInfo = serde_json::from_value(e.data).unwrap();
+    assert_eq!(q.question.question, "Which database?");
+    let list: Vec<QuestionInfo> = client
+        .call(methods::QUESTIONS_LIST, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(list.len(), 1);
+    let agents: Vec<AgentInfo> = client.call(methods::AGENTS_LIST, json!({})).await.unwrap();
+    assert_eq!(
+        agents.iter().find(|x| x.id == a.id).unwrap().status,
+        AgentStatus::Waiting
+    );
+    // Not an option: refused, question stays.
+    assert!(
+        client
+            .call::<_, Value>(
+                methods::QUESTIONS_ANSWER,
+                json!({"question_id": q.id, "reply": {"type": "chosen", "labels": ["MySQL"]}})
+            )
+            .await
+            .is_err()
+    );
+    let _: Value = client
+        .call(
+            methods::QUESTIONS_ANSWER,
+            json!({"question_id": q.id, "reply": {"type": "chosen", "labels": ["Postgres"]}}),
+        )
+        .await
+        .unwrap();
+    next_matching(&mut events, |e| is_status(e, &a.id, AgentStatus::Done)).await;
+    let h: pigeon_protocol::History = client
+        .call(methods::AGENTS_HISTORY, json!({"agent_id": a.id}))
+        .await
+        .unwrap();
+    let result = h
+        .messages
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .find_map(|b| match b {
+            pigeon_core::Block::ToolResult { output, .. } => Some(output.clone()),
+            _ => None,
+        });
+    assert_eq!(result.as_deref(), Some("The user chose: Postgres"));
+    let list: Vec<QuestionInfo> = client
+        .call(methods::QUESTIONS_LIST, json!({}))
+        .await
+        .unwrap();
+    assert!(list.is_empty());
     env.daemon.0.shutdown.cancel();
 }

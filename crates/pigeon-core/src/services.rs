@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::events::AgentEvent;
+use crate::events::{AgentEvent, Question, QuestionAsk, QuestionReply, UserPrompter};
 use crate::session::Record;
 
 /// Set on the `ToolCtx` of each call by the agent loop.
@@ -19,6 +19,8 @@ pub struct AgentServices {
     pub call_id: String,
     /// Records the agent writes to the session after the call.
     records: Arc<Mutex<Vec<Record>>>,
+    /// Who answers questions; `None` means emit `AgentEvent::Question` (TUI).
+    pub prompter: Option<Arc<dyn UserPrompter>>,
 }
 
 impl AgentServices {
@@ -32,7 +34,39 @@ impl AgentServices {
             interactive,
             call_id,
             records: Arc::new(Mutex::new(Vec::new())),
+            prompter: None,
         }
+    }
+
+    /// Ask the user. `None` when nobody can answer (headless) or the call was cancelled.
+    pub async fn ask(
+        &self,
+        q: Question,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Option<QuestionReply> {
+        if !self.interactive {
+            return None;
+        }
+        let id = q.id.clone();
+        let reply = match &self.prompter {
+            Some(p) => tokio::select! {
+                r = p.ask(q) => r,
+                _ = cancel.cancelled() => return None,
+            },
+            None => {
+                let (ask, rx) = QuestionAsk::new(q);
+                self.emit(AgentEvent::Question(ask));
+                tokio::select! {
+                    r = rx => r.unwrap_or(QuestionReply::Dismissed),
+                    _ = cancel.cancelled() => return None,
+                }
+            }
+        };
+        self.emit(AgentEvent::QuestionAnswered {
+            id,
+            answer: reply.display(),
+        });
+        Some(reply)
     }
 
     pub fn emit(&self, e: AgentEvent) {

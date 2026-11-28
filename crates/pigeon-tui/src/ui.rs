@@ -403,6 +403,70 @@ fn chat_lines(app: &App, w: usize) -> Vec<Line<'static>> {
                         Span::styled(clip(l, w.saturating_sub(6)), Style::default().fg(t.error)),
                     ]));
                 }
+                if let Some(q) = app
+                    .question
+                    .as_ref()
+                    .filter(|q| q.ask.question.id == tool.id)
+                {
+                    let bar = Span::styled("   ┃ ", Style::default().fg(t.accent2));
+                    let qq = &q.ask.question;
+                    out.extend(crate::render::wrap(
+                        vec![Span::styled(
+                            qq.question.clone(),
+                            Style::default().fg(t.fg).add_modifier(Modifier::BOLD),
+                        )],
+                        w,
+                        vec![bar.clone()],
+                        vec![bar.clone()],
+                    ));
+                    let n = qq.options.len();
+                    for i in 0..=n {
+                        let on = i == q.sel;
+                        let (label, desc) = if i < n {
+                            (
+                                qq.options[i].label.clone(),
+                                qq.options[i].description.clone(),
+                            )
+                        } else {
+                            ("Other…".to_string(), "type your own answer".to_string())
+                        };
+                        let tick = if qq.multi_select && i < n {
+                            if q.picked[i] { "[x] " } else { "[ ] " }
+                        } else {
+                            ""
+                        };
+                        let text =
+                            format!("{} {}. {tick}{label}", if on { "❯" } else { " " }, i + 1);
+                        let st = if on {
+                            Style::default()
+                                .fg(t.accent)
+                                .bg(t.selection)
+                                .add_modifier(Modifier::BOLD)
+                        } else {
+                            Style::default().fg(t.fg)
+                        };
+                        let used = width(&text) + 5;
+                        let mut spans = vec![bar.clone(), Span::styled(text, st)];
+                        if !desc.is_empty() {
+                            spans.push(Span::styled(
+                                format!("  {}", clip(&desc, w.saturating_sub(used + 2))),
+                                Style::default().fg(t.dim),
+                            ));
+                        }
+                        out.push(Line::from(spans));
+                    }
+                    let hint = if q.typing {
+                        "Type your answer in the prompt below · Enter sends · Esc goes back"
+                    } else if qq.multi_select {
+                        "↑↓ move · Space tick · Enter confirm · 1-9 · Esc dismiss"
+                    } else {
+                        "↑↓ choose · Enter confirm · 1-9 · Esc dismiss"
+                    };
+                    out.push(Line::from(vec![
+                        bar,
+                        Span::styled(hint, Style::default().fg(t.dim)),
+                    ]));
+                }
                 if let Some(a) = app.ask.as_ref().filter(|a| a.ask.call_id == tool.id) {
                     let bar = Span::styled("   ┃ ", Style::default().fg(t.warn));
                     let q = match a.ask.kind {
@@ -468,7 +532,12 @@ fn chat_lines(app: &App, w: usize) -> Vec<Line<'static>> {
             ),
         ]));
     }
-    if app.busy && !app.streaming && app.ask.is_none() && app.step.is_none() {
+    if app.busy
+        && !app.streaming
+        && app.ask.is_none()
+        && app.step.is_none()
+        && app.question.is_none()
+    {
         let running_tool =
             matches!(app.items.last(), Some(Item::Tool(tl)) if tl.state == ToolState::Running);
         if !running_tool {
@@ -546,9 +615,12 @@ fn chat(f: &mut Frame, app: &mut App, r: Rect) {
 
 fn editor(f: &mut Frame, app: &mut App, r: Rect) {
     let t = app.theme.clone();
-    let noting = app.ask.as_ref().is_some_and(|a| a.noting);
+    let typing = app.question.as_ref().is_some_and(|q| q.typing);
+    let noting = app.ask.as_ref().is_some_and(|a| a.noting) || typing;
     let focused = app.focus == Focus::Editor || noting;
-    let title = if noting {
+    let title = if typing {
+        "Your answer"
+    } else if noting {
         "Tell Pigeon what to do instead"
     } else {
         "Prompt"

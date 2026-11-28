@@ -203,6 +203,113 @@ fn print_agents(agents: &[AgentInfo]) {
     }
 }
 
+fn print_questions(list: &[pigeon_protocol::QuestionInfo]) {
+    let st = style();
+    if list.is_empty() {
+        println!("No questions waiting.");
+        return;
+    }
+    for q in list {
+        println!(
+            "{}{}{}  {}  {}· {}{}",
+            st.yellow,
+            &q.id[..8.min(q.id.len())],
+            st.reset,
+            q.question.question,
+            st.dim,
+            q.agent_title,
+            st.reset
+        );
+        for (i, o) in q.question.options.iter().enumerate() {
+            let desc = if o.description.is_empty() {
+                String::new()
+            } else {
+                format!("  {}{}{}", st.dim, o.description, st.reset)
+            };
+            println!("    {}. {}{desc}", i + 1, o.label);
+        }
+    }
+    println!(
+        "{}Answer with: pigeon questions answer <id> <number|label|your own words>{}",
+        st.dim, st.reset
+    );
+}
+
+/// Turn what was typed into a reply: option numbers ("1" or "1,3"), an option label, or free text.
+pub fn parse_question_answer(q: &pigeon_core::Question, text: &str) -> pigeon_core::QuestionReply {
+    use pigeon_core::QuestionReply;
+    let t = text.trim();
+    let nums: Option<Vec<usize>> = t
+        .split(',')
+        .map(|p| p.trim().parse::<usize>().ok())
+        .collect();
+    if let Some(nums) =
+        nums.filter(|n| !n.is_empty() && n.iter().all(|i| (1..=q.options.len()).contains(i)))
+    {
+        let take = if q.multi_select { nums.len() } else { 1 };
+        return QuestionReply::Chosen {
+            labels: nums
+                .iter()
+                .take(take)
+                .map(|i| q.options[i - 1].label.clone())
+                .collect(),
+        };
+    }
+    if let Some(o) = q.options.iter().find(|o| o.label.eq_ignore_ascii_case(t)) {
+        return QuestionReply::Chosen {
+            labels: vec![o.label.clone()],
+        };
+    }
+    QuestionReply::Other {
+        text: t.to_string(),
+    }
+}
+
+pub async fn questions(cmd: &Option<crate::args::QuestionsCmd>) -> Result<i32> {
+    use crate::args::QuestionsCmd;
+    let c = connect(false)
+        .await
+        .map_err(|_| anyhow!("pigeond is not running (`pigeon daemon start`)"))?;
+    let list: Vec<pigeon_protocol::QuestionInfo> =
+        c.call(methods::QUESTIONS_LIST, json!({})).await?;
+    let find = |prefix: &str| -> Result<pigeon_protocol::QuestionInfo> {
+        let hits: Vec<_> = list.iter().filter(|q| q.id.starts_with(prefix)).collect();
+        match hits.as_slice() {
+            [one] => Ok((*one).clone()),
+            [] => Err(anyhow!("no waiting question starts with {prefix}")),
+            _ => Err(anyhow!(
+                "{prefix} matches several questions; use more characters"
+            )),
+        }
+    };
+    let (id, reply) = match cmd.as_ref().unwrap_or(&QuestionsCmd::List) {
+        QuestionsCmd::List => {
+            print_questions(&list);
+            return Ok(0);
+        }
+        QuestionsCmd::Answer { id, answer } => {
+            let q = find(id)?;
+            let text = answer.join(" ");
+            if text.trim().is_empty() {
+                bail!("give an option number, a label or your own answer");
+            }
+            (q.id.clone(), parse_question_answer(&q.question, &text))
+        }
+        QuestionsCmd::Dismiss { id } => (find(id)?.id, pigeon_core::QuestionReply::Dismissed),
+    };
+    let _: Value = c
+        .call(
+            methods::QUESTIONS_ANSWER,
+            pigeon_protocol::AnswerQuestion {
+                question_id: id,
+                reply: reply.clone(),
+            },
+        )
+        .await?;
+    println!("Answered: {}", reply.display());
+    Ok(0)
+}
+
 fn print_approvals(list: &[ApprovalInfo]) {
     let st = style();
     if list.is_empty() {
@@ -302,6 +409,22 @@ fn print_event(e: &EventEnvelope, titles: &std::collections::HashMap<String, Str
                 e.data["request"]["summary"].as_str().unwrap_or("")
             );
         }
+        kinds::QUESTION_ADDED => {
+            let id = e.data["id"].as_str().unwrap_or("");
+            println!(
+                "{tag}{}? question {}{}: {}",
+                st.yellow,
+                &id[..8.min(id.len())],
+                st.reset,
+                e.data["question"]["question"].as_str().unwrap_or("")
+            );
+        }
+        kinds::QUESTION_RESOLVED => println!(
+            "{tag}{}answered: {}{}",
+            st.dim,
+            e.data["answer"].as_str().unwrap_or(""),
+            st.reset
+        ),
         kinds::APPROVAL_RESOLVED => println!(
             "{tag}{}approval {}{}",
             st.dim,
@@ -354,6 +477,46 @@ async fn ask_in_terminal(info: &ApprovalInfo) -> Option<(Answer, Option<String>)
     .flatten()
 }
 
+/// Ask an agent's question at the terminal; `None` when stdin isn't a terminal.
+async fn question_in_terminal(
+    info: &pigeon_protocol::QuestionInfo,
+) -> Option<pigeon_core::QuestionReply> {
+    if !std::io::stdin().is_terminal() {
+        return None;
+    }
+    let q = info.question.clone();
+    tokio::task::spawn_blocking(move || {
+        for (i, o) in q.options.iter().enumerate() {
+            println!(
+                "  {}. {}{}",
+                i + 1,
+                o.label,
+                if o.description.is_empty() {
+                    String::new()
+                } else {
+                    format!(" — {}", o.description)
+                }
+            );
+        }
+        print!(
+            "{} (number{}, or type your answer; empty dismisses): ",
+            q.question,
+            if q.multi_select { "s like 1,3" } else { "" }
+        );
+        let _ = std::io::stdout().flush();
+        let mut s = String::new();
+        std::io::stdin().read_line(&mut s).ok()?;
+        Some(if s.trim().is_empty() {
+            pigeon_core::QuestionReply::Dismissed
+        } else {
+            parse_question_answer(&q, &s)
+        })
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// Follow events until the agent finishes (when `until_done`), or forever.
 async fn watch(c: &Client, agent: Option<String>, until_done: bool) -> Result<i32> {
     let agents: Vec<AgentInfo> = c.call(methods::AGENTS_LIST, json!({})).await?;
@@ -399,6 +562,31 @@ async fn watch(c: &Client, agent: Option<String>, until_done: bool) -> Result<i3
             titles.insert(id.clone(), t.to_string());
         }
         print_event(&e, &titles);
+        if e.kind == kinds::QUESTION_ADDED && until_done {
+            let info: pigeon_protocol::QuestionInfo = serde_json::from_value(e.data.clone())?;
+            if Some(&info.agent_id) == agent.as_ref() {
+                match question_in_terminal(&info).await {
+                    Some(reply) => {
+                        let r: Result<Value> = c
+                            .call(
+                                methods::QUESTIONS_ANSWER,
+                                pigeon_protocol::AnswerQuestion {
+                                    question_id: info.id,
+                                    reply,
+                                },
+                            )
+                            .await;
+                        if let Err(err) = r {
+                            println!("{err}");
+                        }
+                    }
+                    None => println!(
+                        "  answer from another terminal: pigeon questions answer {} <number|text>",
+                        &info.id[..8.min(info.id.len())]
+                    ),
+                }
+            }
+        }
         if e.kind == kinds::APPROVAL_ADDED && until_done {
             let info: ApprovalInfo = serde_json::from_value(e.data.clone())?;
             if Some(&info.agent_id) == agent.as_ref() {
@@ -586,6 +774,12 @@ pub async fn approvals(cmd: &Option<ApprovalsCmd>) -> Result<i32> {
         ApprovalsCmd::List => {
             let l: Vec<ApprovalInfo> = c.call(methods::APPROVALS_LIST, json!({})).await?;
             print_approvals(&l);
+            let q: Vec<pigeon_protocol::QuestionInfo> =
+                c.call(methods::QUESTIONS_LIST, json!({})).await?;
+            if !q.is_empty() {
+                println!();
+                print_questions(&q);
+            }
             Ok(0)
         }
         ApprovalsCmd::Answer { id, answer, note } => {
@@ -609,5 +803,54 @@ pub async fn approvals(cmd: &Option<ApprovalsCmd>) -> Result<i32> {
             println!("Done.");
             Ok(0)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pigeon_core::{Question, QuestionOption, QuestionReply};
+
+    #[test]
+    fn typed_answers() {
+        let opt = |l: &str| QuestionOption {
+            label: l.into(),
+            description: String::new(),
+        };
+        let mut q = Question {
+            id: "q".into(),
+            question: "?".into(),
+            options: vec![opt("SQLite"), opt("Postgres")],
+            multi_select: false,
+        };
+        assert_eq!(
+            parse_question_answer(&q, "2"),
+            QuestionReply::Chosen {
+                labels: vec!["Postgres".into()]
+            }
+        );
+        assert_eq!(
+            parse_question_answer(&q, "postgres"),
+            QuestionReply::Chosen {
+                labels: vec!["Postgres".into()]
+            }
+        );
+        assert_eq!(
+            parse_question_answer(&q, "3"),
+            QuestionReply::Other { text: "3".into() }
+        );
+        assert_eq!(
+            parse_question_answer(&q, "use both"),
+            QuestionReply::Other {
+                text: "use both".into()
+            }
+        );
+        q.multi_select = true;
+        assert_eq!(
+            parse_question_answer(&q, "1, 2"),
+            QuestionReply::Chosen {
+                labels: vec!["SQLite".into(), "Postgres".into()]
+            }
+        );
     }
 }

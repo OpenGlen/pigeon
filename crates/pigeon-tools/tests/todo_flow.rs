@@ -47,3 +47,78 @@ async fn todo_list_reaches_ui_and_session() {
     assert_eq!(todos[1].status, TodoStatus::InProgress);
     assert_eq!(load_todos(&path), todos);
 }
+
+fn ask_agent(
+    interactive: bool,
+) -> (
+    Agent,
+    mpsc::UnboundedReceiver<AgentEvent>,
+    tempfile::TempDir,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = Arc::new(MockProvider::new(vec![
+        MockProvider::tool_call(
+            "q1",
+            "ask_user",
+            json!({"question": "Which database?", "options": [{"label": "SQLite"}, {"label": "Postgres"}]}),
+        ),
+        MockProvider::text("ok"),
+    ]));
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(pigeon_tools::ask::AskUser));
+    let perms = Arc::new(Mutex::new(PermissionState::new(Mode::Default, &[], &[])));
+    let ctx = ToolCtx::new(
+        dir.path().to_path_buf(),
+        Arc::new(pigeon_tools::HostExecutor::new()),
+    );
+    let (tx, rx) = mpsc::unbounded_channel();
+    let config = AgentConfig {
+        interactive,
+        ..AgentConfig::default()
+    };
+    (Agent::new(provider, tools, perms, ctx, config, tx), rx, dir)
+}
+
+fn tool_result(agent: &Agent) -> String {
+    agent
+        .messages
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .find_map(|b| match b {
+            pigeon_core::Block::ToolResult { output, .. } => Some(output.clone()),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn ask_user_answered_in_the_ui() {
+    let (mut agent, mut rx, _d) = ask_agent(true);
+    let ui = tokio::spawn(async move {
+        let mut answered = None;
+        while let Some(e) = rx.recv().await {
+            match e {
+                AgentEvent::Question(q) => {
+                    assert_eq!(q.question.options.len(), 2);
+                    q.reply(pigeon_core::QuestionReply::Chosen {
+                        labels: vec!["Postgres".into()],
+                    });
+                }
+                AgentEvent::QuestionAnswered { id, answer } => answered = Some((id, answer)),
+                AgentEvent::TurnFinished { .. } => break,
+                _ => {}
+            }
+        }
+        answered
+    });
+    agent.run("go".into(), CancellationToken::new()).await;
+    assert_eq!(tool_result(&agent), "The user chose: Postgres");
+    assert_eq!(ui.await.unwrap(), Some(("q1".into(), "Postgres".into())));
+}
+
+#[tokio::test]
+async fn ask_user_without_a_user() {
+    let (mut agent, _rx, _d) = ask_agent(false);
+    agent.run("go".into(), CancellationToken::new()).await;
+    assert_eq!(tool_result(&agent), pigeon_tools::ask::NO_USER);
+}

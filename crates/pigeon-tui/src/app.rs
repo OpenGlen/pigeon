@@ -128,6 +128,17 @@ pub enum Item {
     Notice(Level, String),
 }
 
+/// An `ask_user` question on screen.
+pub struct QuestionState {
+    pub ask: pigeon_core::QuestionAsk,
+    /// Row under the cursor; `options.len()` is "Other".
+    pub sel: usize,
+    /// Ticked options (multi-select).
+    pub picked: Vec<bool>,
+    /// Typing a free-text answer in the prompt editor.
+    pub typing: bool,
+}
+
 pub struct AskState {
     pub ask: PermissionAsk,
     pub sel: usize,
@@ -261,6 +272,7 @@ pub struct App {
     pub remote: Option<crate::remote::Remote>,
     /// The agent's task list (`todo_write`).
     pub todos: Vec<pigeon_core::Todo>,
+    pub question: Option<QuestionState>,
 }
 
 pub fn plan_text(todos: &[pigeon_core::Todo]) -> String {
@@ -443,6 +455,7 @@ impl App {
             needs_model,
             remote: None,
             todos,
+            question: None,
         };
         if read_only {
             app.notice(Level::Info, "Replay: this session is read-only.".into());
@@ -581,6 +594,11 @@ impl App {
             a.ask.reply(PermissionReply::Deny {
                 note: Some("interrupted".into()),
             });
+        }
+        if let Some(q) = self.question.take() {
+            q.ask.reply(pigeon_core::QuestionReply::Dismissed);
+            self.editor
+                .set_placeholder("Ask Pigeon… (@ files, / commands)");
         }
         if let Some(s) = self.step.take() {
             s.reply(StepReply::Abort);
@@ -740,6 +758,7 @@ impl App {
                 self.cancel = None;
                 self.ask = None;
                 self.step = None;
+                self.close_question();
                 match stop {
                     StopReason::Cancelled => self.notice(Level::Info, "Interrupted.".into()),
                     StopReason::Refusal => {
@@ -753,6 +772,31 @@ impl App {
                 }
                 if let Some(next) = self.queue.pop_front() {
                     self.launch(next);
+                }
+            }
+            AgentEvent::Question(ask) => {
+                if let Some(t) = self.tool_mut(&ask.question.id) {
+                    t.state = ToolState::Waiting;
+                }
+                let n = ask.question.options.len();
+                self.question = Some(QuestionState {
+                    ask,
+                    sel: 0,
+                    picked: vec![false; n],
+                    typing: false,
+                });
+                self.chat_scroll = 0;
+            }
+            AgentEvent::QuestionAnswered { id, .. } => {
+                if self
+                    .question
+                    .as_ref()
+                    .is_some_and(|q| q.ask.question.id == id)
+                {
+                    self.close_question();
+                }
+                if let Some(t) = self.tool_mut(&id) {
+                    t.state = ToolState::Running;
                 }
             }
             AgentEvent::Todos(t) => {
@@ -1445,6 +1489,9 @@ impl App {
         if self.ask.is_some() && self.ask_key(k) {
             return;
         }
+        if self.question.is_some() && self.question_key(k) {
+            return;
+        }
         if let Some(s) = &self.step {
             let r = match k.code {
                 KeyCode::Char('c') | KeyCode::Enter => Some(StepReply::Continue),
@@ -1841,6 +1888,100 @@ impl App {
             }
         }
         out
+    }
+
+    fn close_question(&mut self) {
+        if self.question.take().is_some_and(|q| q.typing) {
+            self.editor
+                .set_placeholder("Ask Pigeon… (@ files, / commands)");
+        }
+    }
+
+    fn answer_question(&mut self, reply: pigeon_core::QuestionReply) {
+        if let Some(q) = self.question.take() {
+            q.ask.reply(reply);
+            if q.typing {
+                self.editor
+                    .set_placeholder("Ask Pigeon… (@ files, / commands)");
+            }
+        }
+    }
+
+    /// Returns true when the key was used by the question card.
+    fn question_key(&mut self, k: KeyEvent) -> bool {
+        use pigeon_core::QuestionReply;
+        let Some(st) = &mut self.question else {
+            return false;
+        };
+        let n = st.ask.question.options.len();
+        if st.typing {
+            match k.code {
+                KeyCode::Enter
+                    if !k
+                        .modifiers
+                        .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
+                {
+                    let text = self.editor.take();
+                    if !text.trim().is_empty() {
+                        self.answer_question(QuestionReply::Other {
+                            text: text.trim().to_string(),
+                        });
+                    }
+                }
+                KeyCode::Esc => {
+                    st.typing = false;
+                    self.editor
+                        .set_placeholder("Ask Pigeon… (@ files, / commands)");
+                }
+                _ => self.editor_key(k),
+            }
+            return true;
+        }
+        let multi = st.ask.question.multi_select;
+        let label = |i: usize, st: &QuestionState| st.ask.question.options[i].label.clone();
+        match k.code {
+            KeyCode::Up => st.sel = st.sel.saturating_sub(1),
+            KeyCode::Down => st.sel = (st.sel + 1).min(n),
+            KeyCode::Char(' ') if multi && st.sel < n => st.picked[st.sel] = !st.picked[st.sel],
+            KeyCode::Char(c @ '1'..='9') => {
+                let i = (c as usize) - ('1' as usize);
+                if i < n {
+                    st.sel = i;
+                    if multi {
+                        st.picked[i] = !st.picked[i];
+                    } else {
+                        let l = label(i, st);
+                        self.answer_question(QuestionReply::Chosen { labels: vec![l] });
+                    }
+                } else if i == n {
+                    st.sel = n;
+                    st.typing = true;
+                    self.editor
+                        .set_placeholder("Type your answer · Enter sends · Esc goes back");
+                }
+            }
+            KeyCode::Enter if st.sel == n => {
+                st.typing = true;
+                self.focus = Focus::Editor;
+                self.editor
+                    .set_placeholder("Type your answer · Enter sends · Esc goes back");
+            }
+            KeyCode::Enter => {
+                let labels: Vec<String> = if multi && st.picked.iter().any(|p| *p) {
+                    (0..n)
+                        .filter(|i| st.picked[*i])
+                        .map(|i| label(i, st))
+                        .collect()
+                } else {
+                    vec![label(st.sel, st)]
+                };
+                self.answer_question(QuestionReply::Chosen { labels });
+            }
+            KeyCode::Esc => self.answer_question(QuestionReply::Dismissed),
+            KeyCode::PageUp | KeyCode::PageDown => return false,
+            _ => {}
+        }
+        true
     }
 
     /// Returns true when the key was used by the permission prompt.

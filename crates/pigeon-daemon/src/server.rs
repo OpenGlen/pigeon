@@ -74,6 +74,12 @@ async fn dispatch(
                     .map(|m| serde_json::to_value(History { messages: m }).unwrap()))?
             }
             methods::APPROVALS_LIST => serde_json::to_value(d.list_approvals()).unwrap(),
+            methods::QUESTIONS_LIST => serde_json::to_value(d.list_questions()).unwrap(),
+            methods::QUESTIONS_ANSWER => {
+                let p: pigeon_protocol::AnswerQuestion = params(req.params)?;
+                to(d.answer_question(&p.question_id, p.reply)
+                    .map(|_| json!({"ok": true})))?
+            }
             methods::APPROVALS_ANSWER => {
                 let p: AnswerApproval = params(req.params)?;
                 to(d.answer(&p.approval_id, p.answer, p.note)

@@ -15,7 +15,10 @@ pub mod testing;
 pub mod tool;
 
 pub use agent::{Agent, AgentConfig};
-pub use events::{AgentEvent, PermissionAsk, PermissionReply, StepAsk, StepReply};
+pub use events::{
+    AgentEvent, PermissionAsk, PermissionReply, Question, QuestionAsk, QuestionOption,
+    QuestionReply, StepAsk, StepReply, UserPrompter,
+};
 pub use message::{Block, Message, Role};
 pub use permission::{Mode, PermissionState, Rule, Verdict};
 pub use provider::{

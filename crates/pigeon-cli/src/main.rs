@@ -44,6 +44,7 @@ async fn real_main(args: Args) -> Result<i32> {
         Some(Cmd::Daemon { cmd }) => return remote::daemon(cmd, &dirs).await,
         Some(Cmd::Agents { cmd }) => return remote::agents(cmd).await,
         Some(Cmd::Approvals { cmd }) => return remote::approvals(cmd).await,
+        Some(Cmd::Questions { cmd }) => return remote::questions(cmd).await,
         Some(Cmd::Replay { session }) => {
             let path = setup::find_session(&dirs, &cwd, session)?;
             let mut a = args_for_replay(&args);

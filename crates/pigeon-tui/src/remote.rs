@@ -172,6 +172,26 @@ pub fn ask_for(remote: &Remote, a: ApprovalInfo) -> AgentEvent {
     AgentEvent::PermissionRequest(ask)
 }
 
+/// The TUI's question card for a service question; the answer is sent back.
+pub fn question_for(remote: &Remote, q: pigeon_protocol::QuestionInfo) -> AgentEvent {
+    let (ask, rx) = pigeon_core::QuestionAsk::new(q.question);
+    let client = remote.client.clone();
+    let id = q.id;
+    tokio::spawn(async move {
+        let Ok(reply) = rx.await else { return };
+        let _ = client
+            .call::<_, Value>(
+                methods::QUESTIONS_ANSWER,
+                pigeon_protocol::AnswerQuestion {
+                    question_id: id,
+                    reply,
+                },
+            )
+            .await;
+    });
+    AgentEvent::Question(ask)
+}
+
 /// Translate one service event for the attached agent, if it is for it.
 pub fn translate(remote: &Remote, env: &EventEnvelope) -> Option<AgentEvent> {
     let id = remote.id()?;
@@ -183,6 +203,10 @@ pub fn translate(remote: &Remote, env: &EventEnvelope) -> Option<AgentEvent> {
         kinds::APPROVAL_ADDED => {
             let a: ApprovalInfo = serde_json::from_value(env.data.clone()).ok()?;
             Some(ask_for(remote, a))
+        }
+        kinds::QUESTION_ADDED => {
+            let q: pigeon_protocol::QuestionInfo = serde_json::from_value(env.data.clone()).ok()?;
+            Some(question_for(remote, q))
         }
         kinds::FILE_CONFLICT => Some(AgentEvent::Warning(format!(
             "Another agent edited a file this agent is working on: {}",
@@ -227,6 +251,13 @@ pub async fn start(remote: &Remote) -> anyhow::Result<()> {
             .await?;
         for a in list.into_iter().filter(|a| a.agent_id == id) {
             let _ = remote.tx.send(ask_for(remote, a));
+        }
+        let qs: Vec<pigeon_protocol::QuestionInfo> = remote
+            .client
+            .call(methods::QUESTIONS_LIST, json!({}))
+            .await?;
+        for q in qs.into_iter().filter(|q| q.agent_id == id) {
+            let _ = remote.tx.send(question_for(remote, q));
         }
     }
     Ok(())

@@ -155,6 +155,14 @@ impl Shell {
             window,
             |this, _, ev: &StoreEvent, window, cx| match ev {
                 StoreEvent::Created(id) => this.open_agent(id.clone(), window, cx),
+                StoreEvent::QuestionAdded(q) => {
+                    if !window.is_window_active() {
+                        crate::prefs::notify(
+                            &format!("{} has a question", q.agent_title),
+                            &q.question.question,
+                        );
+                    }
+                }
                 StoreEvent::ApprovalAdded(a) => {
                     if !window.is_window_active() {
                         crate::prefs::notify(
@@ -546,7 +554,7 @@ impl Shell {
         let t = tokens();
         let store = self.store.read(cx);
         let n_agents = store.agents.len();
-        let n_approvals = store.approvals.len();
+        let n_approvals = store.approvals.len() + store.questions.len();
         let mut projects: Vec<(String, Status)> = Vec::new();
         for a in &store.agents {
             let name = project_name(&a.project);

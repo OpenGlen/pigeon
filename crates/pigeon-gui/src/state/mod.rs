@@ -31,6 +31,7 @@ pub enum StoreEvent {
     Created(String),
     /// A new approval arrived from the service.
     ApprovalAdded(Box<ApprovalInfo>),
+    QuestionAdded(Box<pigeon_protocol::QuestionInfo>),
 }
 
 pub struct Store {
@@ -39,6 +40,7 @@ pub struct Store {
     rt: Arc<tokio::runtime::Runtime>,
     pub agents: Vec<AgentInfo>,
     pub approvals: Vec<ApprovalInfo>,
+    pub questions: Vec<pigeon_protocol::QuestionInfo>,
     pub timelines: HashMap<String, Timeline>,
     pub summary: LedgerSummary,
     pub projects: Vec<ProjectSummary>,
@@ -61,6 +63,7 @@ impl Store {
             rt: backend::runtime(),
             agents: Vec::new(),
             approvals: Vec::new(),
+            questions: Vec::new(),
             timelines: HashMap::new(),
             summary: LedgerSummary::default(),
             projects: Vec::new(),
@@ -186,6 +189,15 @@ impl Store {
             cx,
             |s, v: Vec<ApprovalInfo>, cx| {
                 s.approvals = v;
+                cx.notify();
+            },
+        );
+        self.call(
+            methods::QUESTIONS_LIST,
+            json!({}),
+            cx,
+            |s, v: Vec<pigeon_protocol::QuestionInfo>, cx| {
+                s.questions = v;
                 cx.notify();
             },
         );
@@ -449,6 +461,19 @@ impl Store {
                     self.approvals.push(a);
                 }
             }
+            kinds::QUESTION_ADDED => {
+                if let Ok(q) = serde_json::from_value::<pigeon_protocol::QuestionInfo>(e.data)
+                    && !self.questions.iter().any(|x| x.id == q.id)
+                {
+                    cx.emit(StoreEvent::QuestionAdded(Box::new(q.clone())));
+                    self.questions.push(q);
+                }
+            }
+            kinds::QUESTION_RESOLVED => {
+                if let Some(id) = e.data["id"].as_str() {
+                    self.questions.retain(|q| q.id != id);
+                }
+            }
             kinds::APPROVAL_RESOLVED => {
                 if let Some(id) = e.data["id"].as_str() {
                     self.approvals.retain(|a| a.id != id);
@@ -582,6 +607,28 @@ impl Store {
                 cx.notify();
             },
         );
+    }
+
+    pub fn answer_question(
+        &mut self,
+        question_id: &str,
+        reply: pigeon_core::QuestionReply,
+        cx: &mut Context<Self>,
+    ) {
+        let id = question_id.to_string();
+        self.call(
+            methods::QUESTIONS_ANSWER,
+            json!({"question_id": question_id, "reply": reply}),
+            cx,
+            move |s, _: Value, cx| {
+                s.questions.retain(|q| q.id != id);
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn question_for(&self, agent_id: &str) -> Option<&pigeon_protocol::QuestionInfo> {
+        self.questions.iter().find(|q| q.agent_id == agent_id)
     }
 
     pub fn pending_for(&self, agent_id: &str) -> Option<&ApprovalInfo> {

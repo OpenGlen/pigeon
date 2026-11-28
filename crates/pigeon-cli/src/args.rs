@@ -103,11 +103,30 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: Option<AgentsCmd>,
     },
-    /// Approvals waiting in the background service
+    /// Approvals and questions waiting in the background service
     Approvals {
         #[command(subcommand)]
         cmd: Option<ApprovalsCmd>,
     },
+    /// Questions agents asked you (ask_user)
+    Questions {
+        #[command(subcommand)]
+        cmd: Option<QuestionsCmd>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum QuestionsCmd {
+    /// List waiting questions (the default)
+    List,
+    /// Answer one: an option number, an option label, or your own words
+    Answer {
+        id: String,
+        /// e.g. `1`, `Postgres`, or "use SQLite but keep it optional"
+        answer: Vec<String>,
+    },
+    /// Dismiss one without answering
+    Dismiss { id: String },
 }
 
 #[derive(Subcommand, Debug)]

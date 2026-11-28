@@ -82,21 +82,29 @@ pub fn section(text: impl Into<SharedString>) -> Div {
         .child(text.into().to_uppercase())
 }
 
-/// The ◆ mark.
+/// The Pigeon mark (a pigeon in flight) on its dark tile, as in the app icon.
 pub fn mark(size: f32) -> Div {
-    let t = tokens();
+    use std::sync::{Arc, OnceLock};
+    static LOGO: OnceLock<Arc<gpui_kit::Image>> = OnceLock::new();
+    let logo = LOGO
+        .get_or_init(|| {
+            Arc::new(gpui_kit::Image::from_bytes(
+                gpui_kit::ImageFormat::Svg,
+                include_bytes!("../assets/logo-mark.svg").to_vec(),
+            ))
+        })
+        .clone();
     div()
         .size(px(size))
-        .rounded(px(size * 0.28))
-        .bg(t.s3)
+        .flex_none()
+        .rounded(px(size * 0.26))
+        .bg(gpui_kit::rgb(0x1c1a28))
         .border_1()
-        .border_color(t.line2)
+        .border_color(gpui_kit::rgb(0x332f48))
         .flex()
         .items_center()
         .justify_center()
-        .text_color(t.white)
-        .text_size(px(size * 0.48))
-        .child("◆")
+        .child(gpui_kit::img(logo).size(px(size * 0.7)))
 }
 
 /// A sidebar navigation row.

@@ -45,6 +45,8 @@ pub enum Action {
     ZoomOut,
     ZoomReset,
     Theme(String),
+    /// Start the message with `/name `.
+    Skill(String),
 }
 
 #[derive(Clone)]

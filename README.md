@@ -93,8 +93,27 @@ Pigeon also reads instruction files into its system prompt: `~/.config/pigeon/PI
 | `shell` | Run a command (bash/sh, PowerShell on Windows) | yes |
 | `web_fetch` | Fetch a page as Markdown | yes |
 | `web_search` | Search through your SearXNG instance | yes |
+| `todo_write` | Keep a task list you can see (Plan tab) | no |
+| `ask_user` | Ask you a question with 2–4 options (or your own answer) | no |
+| `skill` | Load a skill's instructions | no |
+| `task` | Start a sub-agent and return its report | no (what it does asks as usual) |
 
-Anything outside the project directory always asks, except in bypass mode.
+Anything outside the project directory always asks, except in bypass mode. Files inside skill folders can be read without asking.
+
+## Skills and sub-agents
+
+**Skills** are folders with a `SKILL.md` (a `name` and `description` header, then instructions; the same format as Claude Code). Pigeon looks in `<project>/.pigeon/skills`, `~/.config/pigeon/skills`, `<project>/.claude/skills` and `~/.claude/skills`, in that order; the first skill with a name wins. Agents see the list and load one with the `skill` tool when a task matches, and you can start one yourself with `/name …` in the TUI or the desktop app. `pigeon skills` lists them; `pigeon skills disable <name>` turns one off.
+
+**Sub-agents** run inside the agent that starts them (the `task` tool): their steps show nested under the task step, several run in parallel, and their final answer is the tool result. Built in: `general` (same tools), `explore` and `plan` (read-only). Add your own as `<name>.md` in `.pigeon/agents` or `~/.config/pigeon/agents` (header: `name`, `description`, `tools`, `model`; body: extra instructions). Claude Code's `.claude/agents` files work too: tool names like `Read`/`Bash` and models like `sonnet` are mapped. Sub-agents follow the same permission mode and rules as their parent; their prompts are labelled with their name. Give one a cheaper model with:
+
+```toml
+[subagents.models]
+explore = "ollama:qwen3:8b"
+```
+
+`pigeon subagents` lists them.
+
+**Questions**: when an agent asks you something (`ask_user`), answer in the TUI, the desktop app, `pigeon agents new --watch`, or with `pigeon questions answer <id> <number|label|text>`. In headless runs (`pigeon -p`) the agent is told no one is there and decides itself.
 
 ## Permission modes
 

@@ -736,3 +736,45 @@ async fn sub_agent_approval_answered_over_the_socket() {
     assert_eq!(task_result.as_deref(), Some("child wrote sub.txt"));
     env.daemon.0.shutdown.cancel();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn skills_and_subagents_over_the_socket() {
+    use pigeon_core::skills::{SkillEntry, SubAgentDef};
+    let env = start().await;
+    let skill = env.project.join(".pigeon/skills/greet");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: greet\ndescription: Say hello\n---\nHi.",
+    )
+    .unwrap();
+    let client = Client::connect(&env.endpoint).await.unwrap();
+    let project = env.project.display().to_string();
+    let list: Vec<SkillEntry> = client
+        .call(methods::SKILLS_LIST, json!({"project": project}))
+        .await
+        .unwrap();
+    assert!(list.iter().any(|s| s.name == "greet" && s.enabled));
+    let _: Value = client
+        .call(
+            methods::SKILLS_SET_ENABLED,
+            json!({"name": "greet", "enabled": false}),
+        )
+        .await
+        .unwrap();
+    let list: Vec<SkillEntry> = client
+        .call(methods::SKILLS_LIST, json!({"project": project}))
+        .await
+        .unwrap();
+    assert!(list.iter().any(|s| s.name == "greet" && !s.enabled));
+    let defs: Vec<SubAgentDef> = client
+        .call(methods::SUBAGENTS_LIST, json!({"project": project}))
+        .await
+        .unwrap();
+    assert!(
+        ["explore", "general", "plan"]
+            .iter()
+            .all(|n| defs.iter().any(|d| d.name == *n))
+    );
+    env.daemon.0.shutdown.cancel();
+}

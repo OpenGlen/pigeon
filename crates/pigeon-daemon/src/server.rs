@@ -75,6 +75,21 @@ async fn dispatch(
             }
             methods::APPROVALS_LIST => serde_json::to_value(d.list_approvals()).unwrap(),
             methods::QUESTIONS_LIST => serde_json::to_value(d.list_questions()).unwrap(),
+            methods::SKILLS_LIST => {
+                let p: ProjectRef = params(req.params)?;
+                to(d.skills(p.project.as_deref())
+                    .map(|v| serde_json::to_value(v).unwrap()))?
+            }
+            methods::SKILLS_SET_ENABLED => {
+                let p: pigeon_protocol::SetSkillEnabled = params(req.params)?;
+                to(d.set_skill_enabled(&p.name, p.enabled)
+                    .map(|_| json!({"ok": true})))?
+            }
+            methods::SUBAGENTS_LIST => {
+                let p: ProjectRef = params(req.params)?;
+                to(d.subagents(p.project.as_deref())
+                    .map(|v| serde_json::to_value(v).unwrap()))?
+            }
             methods::QUESTIONS_ANSWER => {
                 let p: pigeon_protocol::AnswerQuestion = params(req.params)?;
                 to(d.answer_question(&p.question_id, p.reply)

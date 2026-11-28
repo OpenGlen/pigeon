@@ -289,23 +289,7 @@ pub fn skills(dirs: &Dirs, cwd: &Path, cmd: &Option<crate::args::SkillsCmd>) -> 
             if !list.iter().any(|s| &s.name == name) {
                 anyhow::bail!("no skill named {name}");
             }
-            let file = dirs.config_file();
-            let global = if file.exists() {
-                pigeon_config::read_file(&file)?
-            } else {
-                Default::default()
-            };
-            let mut disabled = global.skills.disabled.clone();
-            disabled.retain(|n| n != name);
-            if off {
-                disabled.push(name.clone());
-            }
-            let arr: toml_edit::Array = disabled.iter().map(|s| s.as_str()).collect();
-            pigeon_config::rules::set_setting(
-                &file,
-                "skills.disabled",
-                Some(toml_edit::Value::Array(arr)),
-            )?;
+            pigeon_config::skills::set_enabled(dirs, name, !off)?;
             println!("{name} is now {}.", if off { "off" } else { "on" });
         }
     }

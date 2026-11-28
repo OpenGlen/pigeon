@@ -41,6 +41,8 @@ pub struct Store {
     pub agents: Vec<AgentInfo>,
     pub approvals: Vec<ApprovalInfo>,
     pub questions: Vec<pigeon_protocol::QuestionInfo>,
+    pub skills: Vec<pigeon_core::skills::SkillEntry>,
+    pub subagents: Vec<pigeon_core::skills::SubAgentDef>,
     pub timelines: HashMap<String, Timeline>,
     pub summary: LedgerSummary,
     pub projects: Vec<ProjectSummary>,
@@ -64,6 +66,8 @@ impl Store {
             agents: Vec::new(),
             approvals: Vec::new(),
             questions: Vec::new(),
+            skills: Vec::new(),
+            subagents: Vec::new(),
             timelines: HashMap::new(),
             summary: LedgerSummary::default(),
             projects: Vec::new(),
@@ -100,6 +104,7 @@ impl Store {
                             s.refresh(cx);
                             s.refresh_history(cx);
                             s.refresh_providers(cx);
+                            s.refresh_skills(None, cx);
                             s.call(
                                 methods::CONFIG_GET,
                                 json!({}),
@@ -605,6 +610,52 @@ impl Store {
             move |s, _: Value, cx| {
                 s.approvals.retain(|a| a.id != id);
                 cx.notify();
+            },
+        );
+    }
+
+    /// Skills and sub-agent definitions as seen from `project` (global ones always).
+    pub fn refresh_skills(&mut self, project: Option<String>, cx: &mut Context<Self>) {
+        if self.backend.is_none() {
+            return;
+        }
+        self.call(
+            methods::SKILLS_LIST,
+            json!({"project": project}),
+            cx,
+            |s, v: Vec<pigeon_core::skills::SkillEntry>, cx| {
+                s.skills = v;
+                cx.notify();
+            },
+        );
+        self.call(
+            methods::SUBAGENTS_LIST,
+            json!({"project": project}),
+            cx,
+            |s, v: Vec<pigeon_core::skills::SubAgentDef>, cx| {
+                s.subagents = v;
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn set_skill_enabled(&mut self, name: &str, enabled: bool, cx: &mut Context<Self>) {
+        let n = name.to_string();
+        self.call(
+            methods::SKILLS_SET_ENABLED,
+            json!({"name": name, "enabled": enabled}),
+            cx,
+            move |s, _: Value, cx| {
+                if let Some(k) = s.skills.iter_mut().find(|k| k.name == n) {
+                    k.enabled = enabled;
+                }
+                s.toast(
+                    format!(
+                        "{n} is {} for new agents.",
+                        if enabled { "on" } else { "off" }
+                    ),
+                    cx,
+                );
             },
         );
     }

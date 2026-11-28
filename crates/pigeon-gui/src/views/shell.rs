@@ -20,6 +20,7 @@ use crate::views::board::{BoardEvent, BoardView, project_name};
 use crate::views::history::{HistoryEvent, HistoryView, ReplayView};
 use crate::views::palette::{self, Action, Item, PaletteEvent, PaletteView};
 use crate::views::settings::{Section, SettingsView};
+use crate::views::skills::SkillsView;
 
 actions!(
     pigeon,
@@ -106,6 +107,7 @@ pub struct Shell {
     sessions: Entity<HistoryView>,
     replay: Option<Entity<ReplayView>>,
     settings: Entity<SettingsView>,
+    skills: Entity<SkillsView>,
     palette: Option<Entity<PaletteView>>,
 }
 
@@ -115,6 +117,7 @@ impl Shell {
         let board = cx.new(|cx| BoardView::new(store.clone(), window, cx));
         let approvals = cx.new(|cx| ApprovalsView::new(store.clone(), cx));
         let settings = cx.new(|cx| SettingsView::new(store.clone(), window, cx));
+        let skills = cx.new(|cx| SkillsView::new(store.clone(), window, cx));
         let projects = cx.new(|cx| HistoryView::new(store.clone(), false, cx));
         let sessions = cx.new(|cx| HistoryView::new(store.clone(), true, cx));
         for h in [&projects, &sessions] {
@@ -212,6 +215,7 @@ impl Shell {
             sessions,
             replay: None,
             settings,
+            skills,
             palette: None,
         }
     }
@@ -237,6 +241,7 @@ impl Shell {
             Route::Projects => self.projects.update(cx, |h, cx| h.refresh(cx)),
             Route::Sessions => self.sessions.update(cx, |h, cx| h.refresh(cx)),
             Route::Settings => self.settings.update(cx, |v, cx| v.refresh(cx)),
+            Route::Skills => self.skills.update(cx, |v, cx| v.refresh(cx)),
             _ => {}
         }
         self.route = route;
@@ -343,6 +348,15 @@ impl Shell {
             cmd(IconName::Minus, "Zoom out", "Ctrl −", Action::ZoomOut),
             cmd(IconName::Search, "Reset zoom", "Ctrl 0", Action::ZoomReset),
         ];
+        for k in self.store.read(cx).skills.iter().filter(|k| k.enabled) {
+            items.push(Item {
+                group: "Skills",
+                icon: IconName::Star,
+                label: format!("Skill: {}", k.name),
+                hint: k.description.chars().take(60).collect(),
+                action: Action::Skill(k.name.clone()),
+            });
+        }
         for (id, name) in crate::theme::THEMES {
             let hint = if *id == crate::theme::theme_id() {
                 "current"
@@ -507,6 +521,21 @@ impl Shell {
             Action::ZoomOut => crate::theme::set_zoom(crate::theme::zoom() - 0.1, window, cx),
             Action::ZoomReset => crate::theme::set_zoom(1.0, window, cx),
             Action::Theme(id) => crate::views::settings::apply_theme(&self.store, &id, window, cx),
+            Action::Skill(name) => {
+                let text = format!("/{name} ");
+                match (&self.route, &self.agent) {
+                    (Route::Agent(_), Some(a)) => {
+                        a.update(cx, |a, cx| a.set_composer(&text, window, cx))
+                    }
+                    _ => {
+                        self.route = Route::Agents;
+                        self.board.update(cx, |b, cx| {
+                            b.set_prompt(&text, window, cx);
+                            b.open_form(window, cx);
+                        });
+                    }
+                }
+            }
         }
         cx.notify();
     }
@@ -717,10 +746,6 @@ impl Shell {
     fn placeholder(&self) -> AnyElement {
         let t = tokens();
         let (title, body): (&'static str, &'static str) = match self.route {
-            Route::Skills => (
-                "Skills are coming",
-                "Reusable instructions agents load when a task matches. This screen arrives with skill support.",
-            ),
             Route::Mcp => (
                 "MCP servers are coming",
                 "Connect tools such as a browser or GitHub. This screen arrives with MCP support.",
@@ -767,6 +792,7 @@ impl Render for Shell {
                 None => self.sessions.clone().into_any_element(),
             },
             Route::Settings => self.settings.clone().into_any_element(),
+            Route::Skills => self.skills.clone().into_any_element(),
             Route::Approvals => div()
                 .size_full()
                 .key_context("Approvals")

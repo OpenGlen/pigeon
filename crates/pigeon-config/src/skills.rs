@@ -120,6 +120,23 @@ pub fn discover(dirs: &Dirs, cwd: &Path, disabled: &[String]) -> Vec<SkillEntry>
     discover_in(&folders(dirs, cwd, "skills"), disabled)
 }
 
+/// Switch a skill on or off in the global config (`[skills] disabled`), keeping comments.
+pub fn set_enabled(dirs: &Dirs, name: &str, enabled: bool) -> anyhow::Result<()> {
+    let file = dirs.config_file();
+    let global = if file.exists() {
+        crate::read_file(&file)?
+    } else {
+        Default::default()
+    };
+    let mut disabled = global.skills.disabled.clone();
+    disabled.retain(|n| n != name);
+    if !enabled {
+        disabled.push(name.to_string());
+    }
+    let arr: toml_edit::Array = disabled.iter().map(|s| s.as_str()).collect();
+    crate::rules::set_setting(&file, "skills.disabled", Some(toml_edit::Value::Array(arr)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

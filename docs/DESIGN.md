@@ -444,7 +444,7 @@ Exit codes in headless mode: 0 done, 1 error, 2 refused, 3 max turns reached, 13
 | Phase | Adds |
 |---|---|
 | 1 | This document |
-| 2 | Skills (`skills/*/SKILL.md`, loaded on demand), sub-agents (`agents/*.md`, `task` tool), todo tool, ask-user tool |
+| 2 ✓ | Skills (`skills/*/SKILL.md`, loaded on demand), sub-agents (`agents/*.md`, `task` tool), todo tool, ask-user tool (see 16) |
 | 3 | MCP client (`rmcp`; stdio and streamable HTTP), deferred tool loading, browser control through Playwright MCP or chrome-devtools-mcp |
 | 4 | Background processes, LSP diagnostics after edits, debugger (DAP) tool |
 | 5 | Images in messages, screenshots, desktop control |
@@ -458,3 +458,20 @@ Exit codes in headless mode: 0 done, 1 error, 2 refused, 3 max turns reached, 13
 1. Sandbox design: waiting for the owner's description.
 2. ~~OpenCode Zen base URL~~: resolved (see 4.2). Auth is a Bearer key per its examples; not yet tested against the live service.
 3. Default model when no config exists: implemented as Anthropic if a key is present, otherwise the first model of a running Ollama, otherwise the TUI opens the model picker (headless mode exits with an explanation).
+
+---
+
+## 16. Phase 2 (built 2026-11-28)
+
+Plumbing: each tool call gets `ToolCtx.services` (`AgentServices`): an event sink, the `interactive` flag, the call id, session records the agent writes after the batch, a `UserPrompter` (pigeond) and, for `task` calls only, a `ParentHandle` (provider, tools, permissions, handlers, config, context, model resolver, session path). New events: `Todos`, `Question` (reply channel, not serializable), `QuestionAnswered`, `SubAgent{call_id, agent, model, event}`; all except `Question` round-trip through JSON. Session record `Todos` restores the list on resume.
+
+| Piece | Where | Notes |
+|---|---|---|
+| `todo_write` | pigeon-tools/todo.rs | Replaces the list; one item in progress. TUI Plan tab + progress line; desktop Plan tab + "n/m tasks" on cards; `AgentInfo.todos`. |
+| `ask_user` | pigeon-tools/ask.rs | 2–4 options, multi-select, "Other" text, dismiss. TUI card; pigeond `questions.list/answer`, events `question.added/resolved`; desktop cards in the workspace and Approvals inbox; `pigeon questions`; `--watch` asks in the terminal; `--attach` bridges it. Headless: "no user available". |
+| Skills | pigeon-config/skills.rs, pigeon-tools/skill.rs | Folders: project `.pigeon/skills` (nearest first), global Pigeon, project `.claude/skills`, `~/.claude/skills`; first name wins. `[skills] disabled`. Index in the system prompt; `skill` tool returns the body and file list; skill folders are read roots (no outside-project prompt for read-only tools). `/name …` expanded in the TUI and by pigeond (so the desktop, CLI and attach get it). |
+| Sub-agents | pigeon-config/subagents.rs, pigeon-tools/task.rs | Definitions from the same four folder kinds (`agents/`), built-ins general/explore/plan, `[subagents.models]`. `task` (kind Read, so calls in one response run in parallel) builds a child `Agent`: own provider via the resolver (falls back to the parent's with a note), tools narrowed and without `task` (one level), parent's permissions and handlers wrapped to label prompts, fresh read set and cwd, transcript in `<session>/tasks/`. Child events wrapped as `SubAgent`; its prompts and questions go to the user unwrapped. Cost of children is added to the agent's cost using the child's model. |
+| Desktop | views/skills.rs | Skills screen (project chips, search, on/off, open file) and Sub-agents tab; palette "Skill: …" fills `/name ` into the message box. |
+
+Fixed while building: pigeond could show an agent as Running while it waited on an approval or question (a late "turn started" event overwrote Waiting).
+

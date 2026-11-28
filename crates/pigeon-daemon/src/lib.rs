@@ -535,6 +535,43 @@ impl Daemon {
         rules::set_setting(&self.0.opts.dirs.config_file(), path, val)
     }
 
+    // ------------------------------------------------------------ skills and sub-agents
+
+    /// Skills for a project folder (global ones are always included).
+    pub fn skills(&self, project: Option<&str>) -> Result<Vec<pigeon_core::skills::SkillEntry>> {
+        let p = match project {
+            Some(p) => Self::project_path(p)?,
+            None => std::env::current_dir()?,
+        };
+        let cfg = self.runtime_for(&p)?.cfg.clone();
+        Ok(pigeon_config::skills::discover(
+            &self.0.opts.dirs,
+            &p,
+            &cfg.skills.disabled,
+        ))
+    }
+
+    pub fn set_skill_enabled(&self, name: &str, enabled: bool) -> Result<()> {
+        // Config is read fresh for each new agent, so this applies to the next one.
+        pigeon_config::skills::set_enabled(&self.0.opts.dirs, name, enabled)
+    }
+
+    pub fn subagents(
+        &self,
+        project: Option<&str>,
+    ) -> Result<Vec<pigeon_core::skills::SubAgentDef>> {
+        let p = match project {
+            Some(p) => Self::project_path(p)?,
+            None => std::env::current_dir()?,
+        };
+        let cfg = self.runtime_for(&p)?.cfg.clone();
+        Ok(pigeon_config::subagents::discover(
+            &self.0.opts.dirs,
+            &p,
+            &cfg.subagents.models,
+        ))
+    }
+
     // ------------------------------------------------------------ rules
 
     fn rules_file(&self, project: Option<&str>) -> Result<PathBuf> {
@@ -1051,8 +1088,20 @@ impl Daemon {
                 AgentEvent::TurnStarted { turn: 1 } => {
                     // Events are handled after the fact: an approval or question
                     // may already be waiting, and that status must stay.
-                    let waiting = self.0.approvals.lock().unwrap().values().any(|p| p.info.agent_id == id)
-                        || self.0.questions.lock().unwrap().values().any(|p| p.info.agent_id == id);
+                    let waiting = self
+                        .0
+                        .approvals
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .any(|p| p.info.agent_id == id)
+                        || self
+                            .0
+                            .questions
+                            .lock()
+                            .unwrap()
+                            .values()
+                            .any(|p| p.info.agent_id == id);
                     if !waiting {
                         slot.info.status = AgentStatus::Running;
                         changed = true;

@@ -42,6 +42,9 @@ pub mod methods {
     pub const CONFIG_SET: &str = "config.set";
     pub const QUESTIONS_LIST: &str = "questions.list";
     pub const QUESTIONS_ANSWER: &str = "questions.answer";
+    pub const SKILLS_LIST: &str = "skills.list";
+    pub const SKILLS_SET_ENABLED: &str = "skills.set_enabled";
+    pub const SUBAGENTS_LIST: &str = "subagents.list";
 }
 
 /// Event kinds carried in [`EventEnvelope::kind`].
@@ -316,6 +319,12 @@ pub struct QuestionInfo {
 pub struct AnswerQuestion {
     pub question_id: String,
     pub reply: pigeon_core::QuestionReply,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SetSkillEnabled {
+    pub name: String,
+    pub enabled: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

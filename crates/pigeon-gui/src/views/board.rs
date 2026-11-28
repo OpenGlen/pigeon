@@ -109,6 +109,12 @@ impl BoardView {
             .update(cx, |s, cx| s.set_value(path, window, cx));
     }
 
+    pub fn set_prompt(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.to_string();
+        self.prompt
+            .update(cx, |s, cx| s.set_value(text, window, cx));
+    }
+
     pub fn open_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.creating = true;
         let fh = self.prompt.read(cx).focus_handle(cx);

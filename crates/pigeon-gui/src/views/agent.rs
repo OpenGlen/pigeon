@@ -87,6 +87,14 @@ impl AgentView {
         }
     }
 
+    /// Start the message with `text` (e.g. `/skill `) and focus it.
+    pub fn set_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.to_string();
+        self.composer
+            .update(cx, |s, cx| s.set_value(text, window, cx));
+        self.focus_composer(window, cx);
+    }
+
     pub fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
         let fh = self.composer.read(cx).focus_handle(cx);
         window.focus(&fh, cx);

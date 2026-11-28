@@ -122,3 +122,64 @@ async fn ask_user_without_a_user() {
     agent.run("go".into(), CancellationToken::new()).await;
     assert_eq!(tool_result(&agent), pigeon_tools::ask::NO_USER);
 }
+
+#[tokio::test]
+async fn skill_folders_are_readable_without_asking() {
+    let t = tempfile::tempdir().unwrap();
+    let project = t.path().join("proj");
+    let skill = t.path().join("skills/pdf");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("ref.md"), "reference text").unwrap();
+    std::fs::write(t.path().join("secret.txt"), "nope").unwrap();
+    let provider = Arc::new(MockProvider::new(vec![
+        MockProvider::tool_call(
+            "r1",
+            "read_file",
+            json!({"path": skill.join("ref.md").display().to_string()}),
+        ),
+        MockProvider::tool_call(
+            "r2",
+            "read_file",
+            json!({"path": t.path().join("secret.txt").display().to_string()}),
+        ),
+        MockProvider::text("done"),
+    ]));
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(pigeon_tools::fs::ReadFile));
+    let mut ctx = ToolCtx::new(project.clone(), Arc::new(pigeon_tools::HostExecutor::new()));
+    ctx.read_roots = Arc::new(vec![skill.clone()]);
+    let perms = Arc::new(Mutex::new(PermissionState::new(Mode::Default, &[], &[])));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut agent = Agent::new(provider, tools, perms, ctx, AgentConfig::default(), tx);
+    let ui = tokio::spawn(async move {
+        let mut asked = Vec::new();
+        while let Some(e) = rx.recv().await {
+            match e {
+                AgentEvent::PermissionRequest(a) => {
+                    asked.push(a.call_id.clone());
+                    a.reply(pigeon_core::PermissionReply::Deny { note: None });
+                }
+                AgentEvent::TurnFinished { .. } => break,
+                _ => {}
+            }
+        }
+        asked
+    });
+    agent.run("read".into(), CancellationToken::new()).await;
+    assert_eq!(
+        ui.await.unwrap(),
+        vec!["r2".to_string()],
+        "only the file outside the skill folder asks"
+    );
+    let outputs: Vec<String> = agent
+        .messages
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .filter_map(|b| match b {
+            pigeon_core::Block::ToolResult { output, .. } => Some(output.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(outputs[0].contains("reference text"));
+}

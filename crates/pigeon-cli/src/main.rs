@@ -38,6 +38,7 @@ async fn real_main(args: Args) -> Result<i32> {
         Some(Cmd::Config) => return commands::config(&dirs, &cwd).map(|_| 0),
         Some(Cmd::Doctor) => return commands::doctor(&dirs, &cwd).await.map(|_| 0),
         Some(Cmd::Sessions) => return commands::sessions(&dirs, &cwd).map(|_| 0),
+        Some(Cmd::Skills { cmd }) => return commands::skills(&dirs, &cwd, cmd).map(|_| 0),
         Some(Cmd::Inspect { session }) => {
             return commands::inspect(&dirs, &cwd, session).map(|_| 0);
         }

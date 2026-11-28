@@ -11,6 +11,7 @@ pub mod prompt;
 pub mod provider;
 pub mod services;
 pub mod session;
+pub mod skills;
 pub mod testing;
 pub mod tool;
 

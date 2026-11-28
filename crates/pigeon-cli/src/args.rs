@@ -89,6 +89,11 @@ pub enum Cmd {
     Doctor,
     /// List saved sessions for this directory
     Sessions,
+    /// Skills available in this directory
+    Skills {
+        #[command(subcommand)]
+        cmd: Option<SkillsCmd>,
+    },
     /// Print a session as a turn-by-turn timeline
     Inspect { session: String },
     /// Open a saved session in the TUI, read-only
@@ -211,4 +216,16 @@ pub enum AnswerArg {
     Global,
     /// Deny
     Deny,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SkillsCmd {
+    /// List skills (the default)
+    List,
+    /// Print a skill's instructions
+    Show { name: String },
+    /// Switch a skill off (saved in the global config)
+    Disable { name: String },
+    /// Switch a skill back on
+    Enable { name: String },
 }

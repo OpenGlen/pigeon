@@ -58,11 +58,13 @@ impl Timeline {
             for b in &m.content {
                 match (m.role, b) {
                     (Role::User, Block::Text { text }) => {
-                        let shown = text
-                            .split("\n\n<file path=")
-                            .next()
-                            .unwrap_or(text)
-                            .to_string();
+                        let shown =
+                            pigeon_core::skills::collapse_command(text).unwrap_or_else(|| {
+                                text.split("\n\n<file path=")
+                                    .next()
+                                    .unwrap_or(text)
+                                    .to_string()
+                            });
                         self.items.push(Item::User(shown));
                     }
                     (Role::Assistant, Block::Text { text }) => {

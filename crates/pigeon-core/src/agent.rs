@@ -465,10 +465,10 @@ impl Agent {
 
             let kind = tool.kind();
             let subject = tool.rule_subject(&call.input);
-            let outside = tool
-                .paths(&call.input, &self.ctx)
-                .iter()
-                .any(|p| !self.ctx.is_inside_project(p));
+            let outside = tool.paths(&call.input, &self.ctx).iter().any(|p| {
+                !self.ctx.is_inside_project(p)
+                    && !(kind == ToolKind::Read && self.ctx.is_in_read_root(p))
+            });
             let verdict = self
                 .permissions
                 .lock()

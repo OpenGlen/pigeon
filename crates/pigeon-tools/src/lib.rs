@@ -6,6 +6,7 @@ pub mod executor;
 pub mod fs;
 pub mod search;
 pub mod shell;
+pub mod skill;
 pub mod todo;
 pub mod util;
 pub mod web;
@@ -30,6 +31,22 @@ pub fn default_tools(http: reqwest::Client) -> ToolRegistry {
     r.register(Arc::new(todo::TodoWrite));
     r.register(Arc::new(ask::AskUser));
     r
+}
+
+/// Register the `skill` tool and let read-only tools use the skill folders
+/// without asking. Does nothing when there are no enabled skills.
+pub fn add_skills(
+    tools: &mut ToolRegistry,
+    ctx: &mut pigeon_core::ToolCtx,
+    skills: Vec<pigeon_core::skills::SkillEntry>,
+) {
+    if !skills.iter().any(|s| s.enabled) {
+        return;
+    }
+    let mut roots: Vec<std::path::PathBuf> = (*ctx.read_roots).clone();
+    roots.extend(skills.iter().filter(|s| s.enabled).map(|s| s.dir.clone()));
+    ctx.read_roots = Arc::new(roots);
+    tools.register(Arc::new(skill::SkillTool::new(Arc::new(skills))));
 }
 
 /// HTTP client for web tools.

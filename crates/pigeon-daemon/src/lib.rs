@@ -715,6 +715,11 @@ impl Daemon {
         let mut env = EnvInfo::detect(&project);
         env.shell = executor.shell_name().to_string();
         let files = pigeon_config::instruction_files(&self.0.opts.dirs, &project);
+        let skills =
+            pigeon_config::skills::discover(&self.0.opts.dirs, &project, &cfg.skills.disabled);
+        let system_prompt = build_system_prompt(&env, &files, &skills);
+        let mut tools = pigeon_tools::default_tools(pigeon_tools::http_client());
+        pigeon_tools::add_skills(&mut tools, &mut ctx, skills);
         let perms = Arc::new(Mutex::new(PermissionState::new(
             mode,
             &cfg.permissions.allow,
@@ -724,7 +729,7 @@ impl Daemon {
         let config = AgentConfig {
             model,
             model_label: label.clone(),
-            system_prompt: build_system_prompt(&env, &files),
+            system_prompt,
             max_tokens: cfg.max_tokens.unwrap_or(32_000),
             effort,
             max_turns: cfg.max_turns.unwrap_or(50),
@@ -732,14 +737,7 @@ impl Daemon {
             step: false,
             interactive: true,
         };
-        let mut agent = Agent::new(
-            provider,
-            pigeon_tools::default_tools(pigeon_tools::http_client()),
-            perms.clone(),
-            ctx,
-            config,
-            tx,
-        );
+        let mut agent = Agent::new(provider, tools, perms.clone(), ctx, config, tx);
         let writer = match &resume {
             Some(path) => {
                 agent.messages = session::load_messages(path)?.0;
@@ -819,8 +817,33 @@ impl Daemon {
         self.agent_info(&id)
     }
 
+    /// `/skill-name …` becomes the skill's instructions plus the request.
+    fn expand_skill(&self, id: &str, text: String) -> String {
+        if !text.trim_start().starts_with('/') {
+            return text;
+        }
+        let Some(project) = self
+            .0
+            .agents
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(|s| s.info.project.clone())
+        else {
+            return text;
+        };
+        let project = PathBuf::from(project);
+        let disabled = self
+            .runtime_for(&project)
+            .map(|r| r.cfg.skills.disabled.clone())
+            .unwrap_or_default();
+        let skills = pigeon_config::skills::discover(&self.0.opts.dirs, &project, &disabled);
+        pigeon_core::skills::expand_command(&skills, &text).unwrap_or(text)
+    }
+
     /// Queue a message; it starts right away when the agent is idle.
     pub fn send(&self, id: &str, text: String) -> Result<()> {
+        let text = self.expand_skill(id, text);
         {
             let mut agents = self.0.agents.lock().unwrap();
             let slot = agents

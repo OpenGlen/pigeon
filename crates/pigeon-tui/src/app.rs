@@ -273,6 +273,8 @@ pub struct App {
     /// The agent's task list (`todo_write`).
     pub todos: Vec<pigeon_core::Todo>,
     pub question: Option<QuestionState>,
+    /// Skills for this project (`/name` starts one).
+    pub skills: Vec<pigeon_core::skills::SkillEntry>,
 }
 
 pub fn plan_text(todos: &[pigeon_core::Todo]) -> String {
@@ -456,7 +458,10 @@ impl App {
             remote: None,
             todos,
             question: None,
+            skills: Vec::new(),
         };
+        app.skills =
+            pigeon_config::skills::discover(&app.dirs, &app.cwd, &app.runtime.cfg.skills.disabled);
         if read_only {
             app.notice(Level::Info, "Replay: this session is read-only.".into());
             app.editor
@@ -1815,11 +1820,17 @@ impl App {
                 self.preview_popup_file();
             }
         } else {
-            let items: Vec<(String, String)> = COMMANDS
+            let mut items: Vec<(String, String)> = COMMANDS
                 .iter()
                 .filter(|(c, _)| c.starts_with(tok.as_str()))
                 .map(|(c, d)| (c.to_string(), d.to_string()))
                 .collect();
+            items.extend(
+                self.skills
+                    .iter()
+                    .filter(|s| s.enabled && format!("/{}", s.name).starts_with(tok.as_str()))
+                    .map(|s| (format!("/{}", s.name), format!("skill · {}", s.description))),
+            );
             if items.is_empty() {
                 self.popup = None;
             } else {
@@ -1841,6 +1852,30 @@ impl App {
     fn submit(&mut self) {
         let raw = self.editor.text();
         if raw.trim().is_empty() {
+            return;
+        }
+        // `/skill-name …` starts a skill: its instructions go with the message.
+        let first = raw.split_whitespace().next().unwrap_or("").to_string();
+        if let Some(name) = first.strip_prefix('/')
+            && !COMMANDS.iter().any(|(c, _)| *c == first)
+            && self.skills.iter().any(|s| s.enabled && s.name == name)
+        {
+            let full = self.editor.take();
+            self.popup = None;
+            let prompt = if self.remote.is_some() {
+                // pigeond expands it (same skill folders).
+                full.clone()
+            } else {
+                pigeon_core::skills::expand_command(&self.skills, &full)
+                    .unwrap_or_else(|| full.clone())
+            };
+            if self.busy {
+                self.queue.push_back(prompt);
+                self.items.push(Item::User(full));
+                self.toast("Queued. It will be sent when the current request finishes.");
+            } else {
+                self.start(full, prompt);
+            }
             return;
         }
         if raw.trim_start().starts_with('/') && !raw.contains('\n') {
@@ -2317,11 +2352,12 @@ pub fn items_from_history(msgs: &[Message]) -> Vec<Item> {
         for b in &m.content {
             match (m.role, b) {
                 (Role::User, Block::Text { text }) => {
-                    let shown = text
-                        .split("\n\n<file path=")
-                        .next()
-                        .unwrap_or(text)
-                        .to_string();
+                    let shown = pigeon_core::skills::collapse_command(text).unwrap_or_else(|| {
+                        text.split("\n\n<file path=")
+                            .next()
+                            .unwrap_or(text)
+                            .to_string()
+                    });
                     items.push(Item::User(shown));
                 }
                 (Role::Assistant, Block::Text { text }) => items.push(Item::Assistant {

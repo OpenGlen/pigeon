@@ -61,7 +61,11 @@ Communication:
 - Be brief and direct. Report what you changed and how you verified it.
 - Use Markdown. Refer to code locations as `path:line`."#;
 
-pub fn build_system_prompt(env: &EnvInfo, files: &[InstructionFile]) -> String {
+pub fn build_system_prompt(
+    env: &EnvInfo,
+    files: &[InstructionFile],
+    skills: &[crate::skills::SkillEntry],
+) -> String {
     let mut s = String::from(BASE);
     s.push_str("\n\n# Environment\n");
     s.push_str(&format!("- Operating system: {}\n", env.os));
@@ -79,6 +83,14 @@ pub fn build_system_prompt(env: &EnvInfo, files: &[InstructionFile]) -> String {
                 f.path.display(),
                 f.content.trim()
             ));
+        }
+    }
+    let enabled: Vec<_> = skills.iter().filter(|k| k.enabled).collect();
+    if !enabled.is_empty() {
+        s.push_str("\n# Skills\nSkills are instructions for specific kinds of tasks. When a task matches one, load it with the skill tool before starting, then follow it.\n");
+        for k in enabled {
+            let d: String = k.description.chars().take(300).collect();
+            s.push_str(&format!("- {}: {}\n", k.name, d.replace('\n', " ")));
         }
     }
     s
@@ -102,7 +114,16 @@ mod tests {
                 path: "/p/AGENTS.md".into(),
                 content: "Use tabs.".into(),
             }],
+            &[crate::skills::SkillEntry {
+                name: "pdf".into(),
+                description: "Read PDFs".into(),
+                path: "/s/pdf/SKILL.md".into(),
+                dir: "/s/pdf".into(),
+                source: crate::skills::Source::ClaudeGlobal,
+                enabled: true,
+            }],
         );
+        assert!(p.contains("# Skills\n") && p.contains("- pdf: Read PDFs"));
         assert!(p.contains("Git branch: main"));
         assert!(p.contains("## /p/AGENTS.md"));
         assert!(p.contains("Use tabs."));

@@ -157,9 +157,11 @@ pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> 
     let mut env = EnvInfo::detect(&cwd);
     env.shell = executor.shell_name().to_string();
     let files = pigeon_config::instruction_files(&dirs, &cwd);
-    let system_prompt = build_system_prompt(&env, &files);
+    let skills = pigeon_config::skills::discover(&dirs, &cwd, &cfg.skills.disabled);
+    let system_prompt = build_system_prompt(&env, &files, &skills);
 
-    let tools = pigeon_tools::default_tools(pigeon_tools::http_client());
+    let mut tools = pigeon_tools::default_tools(pigeon_tools::http_client());
+    pigeon_tools::add_skills(&mut tools, &mut ctx, skills);
     let perms = Arc::new(Mutex::new(PermissionState::new(
         mode,
         &cfg.permissions.allow,

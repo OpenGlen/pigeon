@@ -137,6 +137,9 @@ pub struct ToolCtx {
     pub settings: Arc<BTreeMap<String, String>>,
     /// Set by the agent loop for each call (events, session records, the user).
     pub services: Option<crate::services::AgentServices>,
+    /// Folders outside the project that read-only tools may use without asking
+    /// (e.g. skill folders).
+    pub read_roots: Arc<Vec<PathBuf>>,
 }
 
 impl ToolCtx {
@@ -152,6 +155,7 @@ impl ToolCtx {
             output: None,
             settings: Arc::new(BTreeMap::new()),
             services: None,
+            read_roots: Arc::new(Vec::new()),
         }
     }
 
@@ -185,6 +189,12 @@ impl ToolCtx {
 
     pub fn is_inside_project(&self, p: &Path) -> bool {
         normalize(p).starts_with(normalize(&self.project_root))
+    }
+
+    /// Inside one of the extra read-only folders (skills).
+    pub fn is_in_read_root(&self, p: &Path) -> bool {
+        let n = normalize(p);
+        self.read_roots.iter().any(|r| n.starts_with(normalize(r)))
     }
 
     /// Path shown to the user: relative to the project root when inside it.

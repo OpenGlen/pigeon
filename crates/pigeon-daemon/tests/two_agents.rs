@@ -617,3 +617,42 @@ async fn question_answered_over_the_socket() {
     assert!(list.is_empty());
     env.daemon.0.shutdown.cancel();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slash_skill_is_expanded_by_the_service() {
+    let env = start().await;
+    let skill = env.project.join(".pigeon/skills/greet");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: greet\ndescription: Say hello\n---\nAlways greet in French.",
+    )
+    .unwrap();
+    let client = Client::connect(&env.endpoint).await.unwrap();
+    let mut events = client.subscribe(Subscribe::default()).await.unwrap();
+    let a: AgentInfo = client
+        .call(
+            methods::AGENTS_CREATE,
+            CreateAgent {
+                project: env.project.display().to_string(),
+                prompt: Some("/greet the team".into()),
+                model: Some("mock:reader".into()),
+                mode: None,
+                title: None,
+            },
+        )
+        .await
+        .unwrap();
+    next_matching(&mut events, |e| is_status(e, &a.id, AgentStatus::Done)).await;
+    let h: pigeon_protocol::History = client
+        .call(methods::AGENTS_HISTORY, json!({"agent_id": a.id}))
+        .await
+        .unwrap();
+    let first = h.messages[0].text();
+    assert!(
+        first.contains("<skill name=\"greet\">") && first.contains("Always greet in French."),
+        "{first}"
+    );
+    assert!(first.ends_with("The user's request: the team"));
+    env.daemon.0.shutdown.cancel();
+}

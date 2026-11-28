@@ -1,10 +1,12 @@
 //! Configuration (`config.toml`), API keys (environment + OS keychain),
 //! instruction files and resolving `provider:model` names.
 
+pub mod frontmatter;
 pub mod keys;
 pub mod pricing;
 pub mod rules;
 pub mod runtime;
+pub mod skills;
 
 pub use runtime::{NoProvider, ProviderEntry, Runtime};
 
@@ -37,6 +39,14 @@ pub struct Config {
     pub web_search: WebSearchConfig,
     pub permissions: PermissionsConfig,
     pub daemon: DaemonConfig,
+    pub skills: SkillsConfig,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SkillsConfig {
+    /// Skill names that are switched off.
+    pub disabled: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -178,6 +188,11 @@ fn merge(base: &mut Config, o: Config) {
     }
     base.permissions.allow.extend(o.permissions.allow);
     base.permissions.deny.extend(o.permissions.deny);
+    for name in o.skills.disabled {
+        if !base.skills.disabled.contains(&name) {
+            base.skills.disabled.push(name);
+        }
+    }
 }
 
 /// Instruction files: the global PIGEON.md, then PIGEON.md / AGENTS.md /

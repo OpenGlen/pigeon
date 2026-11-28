@@ -352,6 +352,140 @@ impl AgentView {
             .into_any_element()
     }
 
+    /// A sub-agent in the chat: one card, collapsed by default. The header
+    /// folds it; the icon at the end opens the whole run in the side panel.
+    fn sub_card(&self, e: &ToolEntry, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens();
+        let open = self.subs_expanded.contains(&e.id);
+        let (kind, desc) = sub_kind(&e.summary);
+        let steps = match e.children.len() {
+            1 => "1 step".to_string(),
+            n => format!("{n} steps"),
+        };
+        let (state, state_color) = match e.state {
+            ToolState::Running => (format!("running · {steps}"), t.blue),
+            ToolState::Done => (format!("{steps} · done"), t.dim),
+            ToolState::Error | ToolState::Denied => (format!("{steps} · failed"), t.red),
+        };
+        let key = e.id.clone();
+        let pid = e.id.clone();
+        let head = h_flex()
+            .id(SharedString::from(format!("sub-head-{}", e.id)))
+            .gap(px(10.))
+            .px(px(12.))
+            .py(px(9.))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.subs_expanded.remove(&key) {
+                    this.subs_expanded.insert(key.clone());
+                }
+                cx.notify();
+            }))
+            .child(
+                Icon::new(if open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .size(px(14.))
+                .text_color(t.dim),
+            )
+            .child(
+                div()
+                    .px(px(8.))
+                    .py(px(1.))
+                    .rounded(px(6.))
+                    .bg(t.purple.opacity(0.16))
+                    .text_color(t.purple)
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(kind),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(desc),
+            )
+            .child(div().flex_none().text_color(state_color).child(state))
+            .child(
+                div()
+                    .id(SharedString::from(format!("sub-open-{}", e.id)))
+                    .p(px(3.))
+                    .rounded(px(5.))
+                    .hover(|s| s.bg(t.s4))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.panel_open = true;
+                        this.tab = Tab::SubAgent;
+                        this.sub_open = Some(pid.clone());
+                        cx.notify();
+                    }))
+                    .child(
+                        Icon::new(IconName::PanelRightOpen)
+                            .size(px(14.))
+                            .text_color(t.dim),
+                    ),
+            );
+        let mut card = v_flex()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(if open { t.line2 } else { t.line })
+            .bg(t.s1)
+            .overflow_hidden()
+            .child(head);
+        if open {
+            let skip = e.children.len().saturating_sub(8);
+            let mut lines = v_flex()
+                .gap(px(6.))
+                .pl(px(38.))
+                .pr(px(14.))
+                .pt(px(10.))
+                .pb(px(12.))
+                .border_t_1()
+                .border_color(t.line)
+                .font_family(MONO_FONT)
+                .text_size(px(12.));
+            if skip > 0 {
+                lines = lines.child(div().text_color(t.dim).child(format!(
+                    "… {skip} earlier steps (open it in the panel for all)"
+                )));
+            }
+            for c in e.children.iter().skip(skip) {
+                let color = match c.state {
+                    ToolState::Running => t.blue,
+                    ToolState::Done => t.green,
+                    ToolState::Error | ToolState::Denied => t.red,
+                };
+                let tail = match (&c.state, &c.result) {
+                    (ToolState::Running, _) => " …".to_string(),
+                    (_, Some(r)) if !r.is_empty() => format!(" · {r}"),
+                    _ => String::new(),
+                };
+                lines = lines.child(
+                    h_flex()
+                        .gap(px(8.))
+                        .min_w_0()
+                        .child(div().flex_none().text_color(color).child("●"))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_color(t.muted)
+                                .child(format!("{} {}{tail}", c.name, c.summary)),
+                        ),
+                );
+            }
+            card = card.child(lines);
+        }
+        card.into_any_element()
+    }
+
     /// The right rail: one icon per panel (with counts), then one per sub-agent.
     fn rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens();
@@ -467,7 +601,7 @@ impl AgentView {
             col = col
                 .child(div().w(px(22.)).h(px(1.)).my(px(4.)).bg(t.line2))
                 .child(div().text_size(px(9.)).text_color(t.dim).child("SUB"));
-            for (id, state, _summary) in subs {
+            for (id, state, summary) in subs {
                 let on = self.panel_open
                     && self.tab == Tab::SubAgent
                     && self.sub_open.as_deref() == Some(id.as_str());
@@ -502,7 +636,11 @@ impl AgentView {
                             }
                             cx.notify();
                         }))
-                        .child(Icon::new(IconName::Bot).size(px(17.)).text_color(t.purple))
+                        .child(
+                            Icon::new(sub_icon(&summary))
+                                .size(px(17.))
+                                .text_color(t.purple),
+                        )
                         .child(
                             div()
                                 .absolute()
@@ -661,7 +799,10 @@ impl AgentView {
                                 .child(e.output.chars().take(6000).collect::<String>()),
                         );
                     }
-                    (format!("task · {state}"), col.into_any_element())
+                    (
+                        format!("{} · {state}", sub_kind(&e.summary).0),
+                        col.into_any_element(),
+                    )
                 }
             },
             Tab::Problems => {
@@ -1028,10 +1169,20 @@ impl AgentView {
                     .border_color(t.line)
                     .child(
                         div()
+                            .flex_none()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(self.tab.title()),
                     )
-                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(t.dim)
+                            .child(head),
+                    )
                     .child(
                         Button::new("panel-close")
                             .ghost()
@@ -1040,23 +1191,6 @@ impl AgentView {
                                 this.panel_open = false;
                                 cx.notify();
                             })),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .px(px(12.))
-                    .py(px(8.))
-                    .border_b_1()
-                    .border_color(t.line)
-                    .text_size(px(12.))
-                    .child(
-                        div()
-                            .font_family(MONO_FONT)
-                            .text_color(t.text)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(head),
                     ),
             )
             .child(
@@ -1278,15 +1412,18 @@ impl Render for AgentView {
         }
         for (i, item) in items.iter().enumerate() {
             tl = tl.child(match item {
-                Item::User(text) => div()
-                    .max_w(px(640.))
-                    .px(px(12.))
-                    .py(px(8.))
-                    .rounded(px(10.))
-                    .bg(t.s3)
-                    .border_1()
-                    .border_color(t.line)
-                    .child(text.clone())
+                Item::User(text) => h_flex()
+                    .child(
+                        div()
+                            .max_w(px(560.))
+                            .px(px(14.))
+                            .py(px(10.))
+                            .rounded(px(12.))
+                            .bg(t.s4)
+                            .border_1()
+                            .border_color(t.line2)
+                            .child(text.clone()),
+                    )
                     .into_any_element(),
                 Item::Images(paths) => h_flex()
                     .gap(px(8.))
@@ -1324,74 +1461,7 @@ impl Render for AgentView {
                         .selectable(true),
                     )
                     .into_any_element(),
-                Item::Tool(e) if e.name == "task" => {
-                    // A sub-agent: one collapsed row; expand for its latest steps,
-                    // or click it to open the whole run in the side panel.
-                    let open = self.subs_expanded.contains(&e.id);
-                    let key = e.id.clone();
-                    let head = h_flex()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("sub-fold-{}", e.id)))
-                                .p(px(3.))
-                                .rounded(px(5.))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(t.s3))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !this.subs_expanded.remove(&key) {
-                                        this.subs_expanded.insert(key.clone());
-                                    }
-                                    cx.notify();
-                                }))
-                                .child(
-                                    Icon::new(if open {
-                                        IconName::ChevronDown
-                                    } else {
-                                        IconName::ChevronRight
-                                    })
-                                    .size(px(13.))
-                                    .text_color(t.dim),
-                                ),
-                        )
-                        .child(div().flex_1().min_w_0().child(self.tool_row(e, cx)))
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(px(11.5))
-                                .text_color(t.dim)
-                                .child(match e.children.len() {
-                                    1 => "1 step".to_string(),
-                                    n => format!("{n} steps"),
-                                }),
-                        );
-                    let mut col = v_flex().gap(px(4.)).child(head);
-                    if open {
-                        let skip = e.children.len().saturating_sub(8);
-                        if skip > 0 {
-                            col = col.child(
-                                div()
-                                    .ml(px(30.))
-                                    .text_size(px(11.5))
-                                    .text_color(t.dim)
-                                    .child(format!(
-                                        "… {skip} earlier steps (open it in the panel for all)"
-                                    )),
-                            );
-                        }
-                        for c in e.children.iter().skip(skip) {
-                            col = col.child(
-                                div()
-                                    .ml(px(26.))
-                                    .pl(px(8.))
-                                    .border_l_2()
-                                    .border_color(t.line2)
-                                    .child(self.tool_row(c, cx)),
-                            );
-                        }
-                    }
-                    col.into_any_element()
-                }
+                Item::Tool(e) if e.name == "task" => self.sub_card(e, cx),
                 Item::Tool(e) => self.tool_row(e, cx),
                 Item::Notice { error, text } => div()
                     .text_size(px(12.5))
@@ -1704,4 +1774,21 @@ fn is_image_file(p: &std::path::Path) -> bool {
     std::fs::File::open(p)
         .and_then(|mut f| f.read(&mut head))
         .is_ok_and(|n| pigeon_core::image::is_image(&head[..n]))
+}
+
+/// `explore · Find the layout` → ("explore", "Find the layout").
+fn sub_kind(summary: &str) -> (String, String) {
+    match summary.split_once(" · ") {
+        Some((k, d)) if !k.contains(' ') => (k.to_string(), d.to_string()),
+        _ => ("sub-agent".to_string(), summary.to_string()),
+    }
+}
+
+/// Rail icon for a sub-agent: a magnifier for explore, a map for plan.
+fn sub_icon(summary: &str) -> IconName {
+    match sub_kind(summary).0.as_str() {
+        "explore" => IconName::Search,
+        "plan" => IconName::Map,
+        _ => IconName::Bot,
+    }
 }

@@ -129,8 +129,11 @@ fn snapshot_shell_sessions() {
             ];
             s
         });
-        cx.new(|cx| crate::views::shell::Shell::with_store(store, window, cx))
-            .into()
+        let shell = cx.new(|cx| crate::views::shell::Shell::with_store(store, window, cx));
+        if std::env::var("SNAP_HOME").is_err() {
+            shell.update(cx, |s, cx| s.open_agent("a1".into(), window, cx));
+        }
+        shell.into()
     });
 }
 

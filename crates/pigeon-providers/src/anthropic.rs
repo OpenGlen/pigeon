@@ -46,7 +46,7 @@ impl Anthropic {
     /// `cache_control` for breakpoints (with the configured lifetime).
     fn cache(&self) -> Value {
         match self.spec.cache_ttl.as_deref() {
-            Some(ttl) if ttl == "1h" => json!({"type": "ephemeral", "ttl": "1h"}),
+            Some("1h") => json!({"type": "ephemeral", "ttl": "1h"}),
             _ => json!({"type": "ephemeral"}),
         }
     }

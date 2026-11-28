@@ -303,6 +303,20 @@ pub trait Tool: Send + Sync {
     async fn call(&self, input: Value, ctx: &ToolCtx) -> ToolOutput;
 }
 
+/// Tools that appear while the agent runs (e.g. MCP servers connecting).
+#[async_trait]
+pub trait ToolSource: Send + Sync {
+    /// Tool definitions to send with the next request.
+    fn specs(&self) -> Vec<ToolSpec>;
+    fn get(&self, name: &str) -> Option<Arc<dyn Tool>>;
+    /// Text for the end of the system prompt (instructions, deferred tool names).
+    fn prompt_section(&self) -> Option<String> {
+        None
+    }
+    /// Wait (briefly) for tools that are still starting, before the first request.
+    async fn ready(&self) {}
+}
+
 #[derive(Clone, Default)]
 pub struct ToolRegistry {
     tools: BTreeMap<String, Arc<dyn Tool>>,

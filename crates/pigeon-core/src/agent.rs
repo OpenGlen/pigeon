@@ -76,6 +76,8 @@ pub struct Agent {
     pub prompter: Option<Arc<dyn crate::events::UserPrompter>>,
     /// Lets the `task` tool give sub-agents their own model.
     pub model_resolver: Option<crate::services::ModelResolver>,
+    /// Tools that appear at runtime (MCP servers).
+    pub tool_sources: Vec<Arc<dyn crate::tool::ToolSource>>,
 }
 
 struct ToolCallReq {
@@ -108,6 +110,7 @@ impl Agent {
             extra_records: Mutex::new(Vec::new()),
             prompter: None,
             model_resolver: None,
+            tool_sources: Vec::new(),
         }
     }
 
@@ -184,14 +187,42 @@ impl Agent {
             })
             .filter(|m| !m.content.is_empty())
             .collect();
+        let mut system = self.config.system_prompt.clone();
+        for s in &self.tool_sources {
+            if let Some(extra) = s.prompt_section() {
+                system.push_str("\n\n");
+                system.push_str(&extra);
+            }
+        }
         ProviderRequest {
             model: self.config.model.clone(),
-            system: self.config.system_prompt.clone(),
+            system,
             messages,
-            tools: self.tools.specs(),
+            tools: self.all_specs(),
             max_tokens: self.config.max_tokens,
             effort: self.config.effort,
         }
+    }
+
+    /// Built-in tools, then runtime tools (each list in a stable order).
+    pub fn all_specs(&self) -> Vec<crate::provider::ToolSpec> {
+        let mut specs = self.tools.specs();
+        for s in &self.tool_sources {
+            let mut more = s.specs();
+            more.sort_by(|a, b| a.name.cmp(&b.name));
+            specs.extend(
+                more.into_iter()
+                    .filter(|m| self.tools.get(&m.name).is_none()),
+            );
+        }
+        specs
+    }
+
+    /// A tool by name: built-in first, then runtime sources.
+    pub fn find_tool(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        self.tools
+            .get(name)
+            .or_else(|| self.tool_sources.iter().find_map(|s| s.get(name)))
     }
 
     /// Estimated tokens of the next request, by part.
@@ -235,6 +266,13 @@ impl Agent {
 
     async fn run_inner(&mut self, prompt: String, cancel: CancellationToken) -> StopReason {
         let started = Instant::now();
+        // Give runtime tools (MCP servers) a moment to finish starting.
+        for s in self.tool_sources.clone() {
+            tokio::select! {
+                _ = s.ready() => {}
+                _ = cancel.cancelled() => break,
+            }
+        }
         self.push(Message::user_text(prompt));
         let mut last_sig = String::new();
         let mut repeats = 0u32;
@@ -448,13 +486,12 @@ impl Agent {
                 results[i] = Some((err_block(&call.id, &msg), None));
                 continue;
             }
-            let Some(tool) = self.tools.get(&call.name) else {
+            let Some(tool) = self.find_tool(&call.name) else {
                 self.emit_started(&call, None);
                 let msg = format!(
                     "There is no tool named {}. Available tools: {}.",
                     call.name,
-                    self.tools
-                        .specs()
+                    self.all_specs()
                         .iter()
                         .map(|s| s.name.clone())
                         .collect::<Vec<_>>()

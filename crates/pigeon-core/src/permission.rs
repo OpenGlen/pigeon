@@ -72,7 +72,8 @@ impl Rule {
     }
 
     pub fn matches(&self, tool: &str, subject: &str) -> bool {
-        if self.tool != tool && self.tool != "*" {
+        // The tool part may end in `*`, e.g. `mcp__github__*`.
+        if self.tool != tool && !wildcard(&self.tool, tool) {
             return false;
         }
         match &self.pattern {
@@ -193,6 +194,13 @@ impl PermissionState {
     /// Rule to remember when the user picks "allow for this session".
     /// Write tools switch to accept-edits instead (handled by the caller).
     pub fn session_rule_for(tool: &str, kind: ToolKind, subject: &str) -> Option<Rule> {
+        // MCP tools are allowed by name.
+        if tool.starts_with("mcp__") {
+            return Some(Rule {
+                tool: tool.into(),
+                pattern: None,
+            });
+        }
         match kind {
             ToolKind::Execute => {
                 let words: Vec<&str> = subject.split_whitespace().collect();
@@ -222,6 +230,20 @@ impl PermissionState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_wildcards_for_mcp() {
+        let r = Rule::parse("mcp__github__*");
+        assert!(r.matches("mcp__github__get_issue", "mcp__github__get_issue"));
+        assert!(!r.matches("mcp__gitlab__get_issue", "x"));
+        assert!(Rule::parse("mcp__a__b").matches("mcp__a__b", "mcp__a__b"));
+        assert_eq!(
+            PermissionState::session_rule_for("mcp__a__b", ToolKind::Execute, "mcp__a__b")
+                .unwrap()
+                .to_string(),
+            "mcp__a__b"
+        );
+    }
 
     #[test]
     fn wildcard_matching() {

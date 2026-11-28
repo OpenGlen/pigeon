@@ -42,6 +42,36 @@ pub struct Config {
     pub daemon: DaemonConfig,
     pub skills: SkillsConfig,
     pub subagents: SubagentsConfig,
+    pub mcp: McpConfig,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct McpConfig {
+    /// Server names that are switched off (also Claude Code's servers).
+    pub disabled: Vec<String>,
+    /// `auto` (default), `always` or `never`: load MCP tool definitions on demand.
+    pub tool_search: Option<String>,
+    /// Seconds to wait for servers before the first request (default 20).
+    pub startup_timeout: Option<u64>,
+    pub servers: BTreeMap<String, McpServerEntry>,
+}
+
+/// One MCP server: `command` (+ `args`, `env`, `cwd`) for a local server, or
+/// `url` (+ `headers`, `oauth`) for a remote one. `${VAR}`, `${VAR:-default}`
+/// and `${keychain:name}` are expanded in strings.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct McpServerEntry {
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub cwd: Option<String>,
+    pub url: Option<String>,
+    pub headers: BTreeMap<String, String>,
+    pub oauth: Option<bool>,
+    /// Seconds a tool call may take (default 120).
+    pub timeout: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -197,6 +227,20 @@ fn merge(base: &mut Config, o: Config) {
     }
     base.permissions.allow.extend(o.permissions.allow);
     base.permissions.deny.extend(o.permissions.deny);
+    for name in o.mcp.disabled {
+        if !base.mcp.disabled.contains(&name) {
+            base.mcp.disabled.push(name);
+        }
+    }
+    if o.mcp.tool_search.is_some() {
+        base.mcp.tool_search = o.mcp.tool_search;
+    }
+    if o.mcp.startup_timeout.is_some() {
+        base.mcp.startup_timeout = o.mcp.startup_timeout;
+    }
+    for (k, v) in o.mcp.servers {
+        base.mcp.servers.insert(k, v);
+    }
     for (k, v) in o.subagents.models {
         base.subagents.models.insert(k, v);
     }

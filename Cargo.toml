@@ -18,6 +18,7 @@ pigeon-tui = { path = "crates/pigeon-tui" }
 pigeon-protocol = { path = "crates/pigeon-protocol" }
 pigeon-daemon = { path = "crates/pigeon-daemon" }
 pigeon-client = { path = "crates/pigeon-client" }
+pigeon-mcp = { path = "crates/pigeon-mcp" }
 
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "fs", "signal", "net"] }
 tokio-util = "0.7"

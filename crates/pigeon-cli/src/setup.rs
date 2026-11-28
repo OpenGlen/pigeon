@@ -16,6 +16,9 @@ use crate::args::Args;
 
 pub struct Built {
     pub agent: Agent,
+    /// The agent's MCP servers, if any are configured (shown by the TUI's /mcp).
+    #[allow(dead_code)]
+    pub mcp: Option<pigeon_mcp::McpHub>,
     pub events: mpsc::UnboundedReceiver<AgentEvent>,
     pub runtime: Arc<Runtime>,
     /// True when no model could be chosen; the TUI opens the picker.
@@ -184,6 +187,10 @@ pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> 
         interactive,
     };
     let mut agent = Agent::new(provider, tools, perms, ctx, config, tx);
+    let mcp = pigeon_mcp::start_for(&dirs, &cwd, &cfg, &agent.config.model_label);
+    if let Some(h) = &mcp {
+        pigeon_mcp::attach(&mut agent, h);
+    }
     let rt = runtime.clone();
     agent.model_resolver = Some(Arc::new(move |m: &str| {
         let (p, c) = rt.provider(m)?;
@@ -201,6 +208,7 @@ pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> 
     );
     Ok(Built {
         agent,
+        mcp,
         events: rx,
         runtime,
         needs_model,

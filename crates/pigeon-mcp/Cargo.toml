@@ -1,0 +1,52 @@
+[package]
+name = "pigeon-mcp"
+description = "Pigeon's MCP client: servers, tools, resources, prompts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pigeon-core.workspace = true
+pigeon-config.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+futures.workspace = true
+reqwest.workspace = true
+toml.workspace = true
+toml_edit.workspace = true
+keyring.workspace = true
+directories.workspace = true
+rmcp = { version = "3.12", default-features = false, features = [
+    "client",
+    "transport-child-process",
+    "transport-streamable-http-client-reqwest",
+    "reqwest",
+    "auth",
+    "which-command",
+    # for the test server binary
+    "server",
+    "transport-io",
+    "macros",
+    "schemars",
+    "base64",
+] }
+schemars = "1"
+http = "1"
+base64 = "0.22"
+
+[dev-dependencies]
+tempfile.workspace = true
+pigeon-tools.workspace = true
+
+# A small MCP server used by the tests (not shipped in packages).
+[[bin]]
+name = "pigeon-mcp-test-server"
+path = "src/bin/test_server.rs"
+test = false
+doc = false

@@ -21,6 +21,7 @@ pigeon-config.workspace = true
 pigeon-tui.workspace = true
 pigeon-protocol.workspace = true
 pigeon-client.workspace = true
+pigeon-mcp.workspace = true
 pigeon-daemon.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

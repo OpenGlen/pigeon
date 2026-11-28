@@ -2,6 +2,7 @@ mod args;
 mod commands;
 mod headless;
 mod logging;
+mod mcp;
 mod remote;
 mod setup;
 
@@ -40,6 +41,7 @@ async fn real_main(args: Args) -> Result<i32> {
         Some(Cmd::Sessions) => return commands::sessions(&dirs, &cwd).map(|_| 0),
         Some(Cmd::Skills { cmd }) => return commands::skills(&dirs, &cwd, cmd).map(|_| 0),
         Some(Cmd::Subagents) => return commands::subagents(&dirs, &cwd).map(|_| 0),
+        Some(Cmd::Mcp { cmd }) => return mcp::run(cmd, &dirs, &cwd).await,
         Some(Cmd::Inspect { session }) => {
             return commands::inspect(&dirs, &cwd, session).map(|_| 0);
         }

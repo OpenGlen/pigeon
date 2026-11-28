@@ -17,21 +17,29 @@ pub const READ_ONLY: &[&str] = &[
 ];
 
 /// Claude Code tool names to Pigeon's; `None` for tools Pigeon doesn't have.
-pub fn map_tool(name: &str) -> Option<&'static str> {
-    Some(match name.trim() {
-        "Read" | "read_file" => "read_file",
-        "Write" | "write_file" => "write_file",
-        "Edit" | "MultiEdit" | "edit_file" => "edit_file",
-        "Bash" | "shell" => "shell",
-        "Grep" | "grep" => "grep",
-        "Glob" | "LS" | "glob" => "glob",
-        "WebFetch" | "web_fetch" => "web_fetch",
-        "WebSearch" | "web_search" => "web_search",
-        "TodoWrite" | "todo_write" => "todo_write",
-        "AskUserQuestion" | "ask_user" => "ask_user",
-        "Skill" | "skill" => "skill",
-        _ => return None,
-    })
+pub fn map_tool(name: &str) -> Option<String> {
+    let name = name.trim();
+    // MCP tools keep their names (`mcp__server__tool`, or `mcp__server__*`).
+    if name.starts_with("mcp__") {
+        return Some(name.to_string());
+    }
+    Some(
+        match name {
+            "Read" | "read_file" => "read_file",
+            "Write" | "write_file" => "write_file",
+            "Edit" | "MultiEdit" | "edit_file" => "edit_file",
+            "Bash" | "shell" => "shell",
+            "Grep" | "grep" => "grep",
+            "Glob" | "LS" | "glob" => "glob",
+            "WebFetch" | "web_fetch" => "web_fetch",
+            "WebSearch" | "web_search" => "web_search",
+            "TodoWrite" | "todo_write" => "todo_write",
+            "AskUserQuestion" | "ask_user" => "ask_user",
+            "Skill" | "skill" => "skill",
+            _ => return None,
+        }
+        .to_string(),
+    )
 }
 
 /// Claude Code model aliases to Anthropic models; `inherit` or empty means the parent's.
@@ -103,7 +111,7 @@ pub fn read_def(path: &Path, source: Source) -> Option<SubAgentDef> {
         let mut out: Vec<String> = Vec::new();
         for t in v.as_list() {
             match map_tool(&t) {
-                Some(p) if !out.iter().any(|x| x == p) => out.push(p.to_string()),
+                Some(p) if !out.contains(&p) => out.push(p),
                 Some(_) => {}
                 None => {
                     tracing::warn!("sub-agent {name}: tool {t} isn't available in Pigeon; skipped")
@@ -220,7 +228,14 @@ mod tests {
         let r = defs.iter().find(|d| d.name == "reviewer").unwrap();
         assert_eq!(
             r.tools.as_deref(),
-            Some(&["read_file".to_string(), "grep".into(), "shell".into()][..])
+            Some(
+                &[
+                    "read_file".to_string(),
+                    "grep".into(),
+                    "shell".into(),
+                    "mcp__github__get_pr".into()
+                ][..]
+            )
         );
         assert_eq!(r.model.as_deref(), Some("anthropic:claude-haiku-5-5"));
         assert_eq!(r.prompt, "Be strict.");

@@ -154,6 +154,11 @@ impl Agent {
         }
     }
 
+    /// A sender for this agent's event stream (for messages from outside the loop).
+    pub fn events_sender(&self) -> mpsc::UnboundedSender<AgentEvent> {
+        self.events.clone()
+    }
+
     fn emit(&self, e: AgentEvent) {
         let _ = self.events.send(e);
     }
@@ -744,6 +749,7 @@ impl Agent {
                 config: self.config.clone(),
                 ctx: self.ctx.clone(),
                 resolver: self.model_resolver.clone(),
+                tool_sources: self.tool_sources.clone(),
                 session_path: self.session_path().map(|p| p.to_path_buf()),
                 events: self.events.clone(),
             }));

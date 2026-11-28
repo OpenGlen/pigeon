@@ -75,6 +75,46 @@ async fn dispatch(
             }
             methods::APPROVALS_LIST => serde_json::to_value(d.list_approvals()).unwrap(),
             methods::QUESTIONS_LIST => serde_json::to_value(d.list_questions()).unwrap(),
+            methods::MCP_LIST => {
+                let p: ProjectRef = params(req.params)?;
+                to(d.mcp_list(p.project.as_deref())
+                    .map(|v| serde_json::to_value(v).unwrap()))?
+            }
+            methods::MCP_TEST => {
+                let p: pigeon_protocol::McpName = params(req.params)?;
+                to(d.mcp_test(p.project.as_deref(), &p.name)
+                    .await
+                    .map(|v| serde_json::to_value(v).unwrap()))?
+            }
+            methods::MCP_SET => {
+                let p: pigeon_protocol::McpSet = params(req.params)?;
+                to(d.mcp_set(p).map(|_| json!({"ok": true})))?
+            }
+            methods::MCP_REMOVE => {
+                let p: pigeon_protocol::McpName = params(req.params)?;
+                to(d.mcp_remove(p.project.as_deref(), &p.name)
+                    .map(|r| json!({"removed": r})))?
+            }
+            methods::MCP_SET_ENABLED => {
+                let p: pigeon_protocol::McpName = params(req.params)?;
+                to(d.mcp_set_enabled(&p.name, p.enabled.unwrap_or(true))
+                    .map(|_| json!({"ok": true})))?
+            }
+            methods::MCP_LOGIN => {
+                let p: pigeon_protocol::McpName = params(req.params)?;
+                to(d.mcp_login(p.project.as_deref(), &p.name)
+                    .await
+                    .map(|url| json!({"url": url})))?
+            }
+            methods::MCP_LOGOUT => {
+                let p: pigeon_protocol::McpName = params(req.params)?;
+                json!({"removed": pigeon_mcp::auth::logout(&p.name)})
+            }
+            methods::MCP_LOG => {
+                let p: pigeon_protocol::McpName = params(req.params)?;
+                json!({"log": pigeon_mcp::log_tail(&d.0.opts.dirs, &p.name, p.lines.unwrap_or(60))})
+            }
+            methods::MCP_PRESETS => serde_json::to_value(d.mcp_presets()).unwrap(),
             methods::SKILLS_LIST => {
                 let p: ProjectRef = params(req.params)?;
                 to(d.skills(p.project.as_deref())

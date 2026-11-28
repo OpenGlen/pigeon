@@ -28,6 +28,13 @@ async fn start() -> Env {
         data: tmp.path().join("data"),
         state: tmp.path().join("state"),
     };
+    // Tests must not start the developer's own MCP servers.
+    std::fs::create_dir_all(tmp.path().join("cfg")).unwrap();
+    std::fs::write(
+        tmp.path().join("cfg/config.toml"),
+        "[mcp]\nimport_claude = false\n",
+    )
+    .unwrap();
     let endpoint = tmp.path().join("pigeond.sock");
     let factory: pigeon_daemon::ProviderFactory = Arc::new(|model: &str| -> Arc<dyn Provider> {
         match model {

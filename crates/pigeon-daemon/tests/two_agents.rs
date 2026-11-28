@@ -32,6 +32,13 @@ async fn start() -> Env {
         data: tmp.path().join("data"),
         state: tmp.path().join("state"),
     };
+    // Tests must not start the developer's own MCP servers.
+    std::fs::create_dir_all(tmp.path().join("cfg")).unwrap();
+    std::fs::write(
+        tmp.path().join("cfg/config.toml"),
+        "[mcp]\nimport_claude = false\n",
+    )
+    .unwrap();
     let endpoint = tmp.path().join("pigeond.sock");
     let factory: pigeon_daemon::ProviderFactory = Arc::new(|model: &str| -> Arc<dyn Provider> {
         match model {
@@ -82,6 +89,13 @@ async fn start() -> Env {
                 ),
                 MockProvider::text("child wrote sub.txt"),
                 MockProvider::text("parent done"),
+            ])),
+            "mock:mcp" => Arc::new(MockProvider::new(vec![
+                MockProvider::tool_calls(&[
+                    ("m1", "mcp__test__echo", json!({"text": "from pigeond"})),
+                    ("m2", "mcp__test__store", json!({"key": "k"})),
+                ]),
+                MockProvider::text("used mcp"),
             ])),
             other => panic!("unexpected model {other}"),
         }
@@ -776,5 +790,131 @@ async fn skills_and_subagents_over_the_socket() {
             .iter()
             .all(|n| defs.iter().any(|d| d.name == *n))
     );
+    env.daemon.0.shutdown.cancel();
+}
+
+/// The MCP test server from pigeon-mcp (built by `cargo test --workspace`).
+fn mcp_test_server() -> Option<std::path::PathBuf> {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/debug/pigeon-mcp-test-server");
+    p.exists().then(|| p.canonicalize().unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_servers_through_the_service() {
+    use pigeon_protocol::{McpServerInfo, McpTestReport};
+    let Some(bin) = mcp_test_server() else {
+        eprintln!("skipped: build pigeon-mcp-test-server first (cargo build -p pigeon-mcp)");
+        return;
+    };
+    let env = start().await;
+    let client = Client::connect(&env.endpoint).await.unwrap();
+    let project = env.project.display().to_string();
+    let _: Value = client
+        .call(methods::MCP_SET, json!({"project": project, "name": "test", "entry": {"command": bin.display().to_string()}}))
+        .await
+        .unwrap();
+    let list: Vec<McpServerInfo> = client
+        .call(methods::MCP_LIST, json!({"project": project}))
+        .await
+        .unwrap();
+    assert_eq!(
+        list.len(),
+        1,
+        "Claude Code's servers are not imported in tests"
+    );
+    assert!(list[0].editable && list[0].enabled && list[0].kind == "stdio");
+    let r: McpTestReport = client
+        .call(
+            methods::MCP_TEST,
+            json!({"project": project, "name": "test"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.state, "ready");
+    assert_eq!(r.tools.len(), 5);
+
+    // An agent uses it: echo is read-only, store asks.
+    let mut events = client.subscribe(Subscribe::default()).await.unwrap();
+    let a: AgentInfo = client
+        .call(
+            methods::AGENTS_CREATE,
+            CreateAgent {
+                project: project.clone(),
+                prompt: Some("use mcp".into()),
+                model: Some("mock:mcp".into()),
+                mode: None,
+                title: None,
+            },
+        )
+        .await
+        .unwrap();
+    let e = next_matching(&mut events, |e| e.kind == kinds::APPROVAL_ADDED).await;
+    let ap: ApprovalInfo = serde_json::from_value(e.data).unwrap();
+    assert_eq!(ap.request.tool, "mcp__test__store");
+    let _: Value = client
+        .call(
+            methods::APPROVALS_ANSWER,
+            AnswerApproval {
+                approval_id: ap.id,
+                answer: Answer::AllowOnce,
+                note: None,
+            },
+        )
+        .await
+        .unwrap();
+    next_matching(&mut events, |e| is_status(e, &a.id, AgentStatus::Done)).await;
+    let agents: Vec<AgentInfo> = client.call(methods::AGENTS_LIST, json!({})).await.unwrap();
+    let info = agents.iter().find(|x| x.id == a.id).unwrap();
+    assert_eq!(info.mcp.len(), 1);
+    assert_eq!(
+        (info.mcp[0].state.as_str(), info.mcp[0].tools),
+        ("ready", 5)
+    );
+    let h: pigeon_protocol::History = client
+        .call(methods::AGENTS_HISTORY, json!({"agent_id": a.id}))
+        .await
+        .unwrap();
+    let outs: Vec<String> = h
+        .messages
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .filter_map(|b| match b {
+            pigeon_core::Block::ToolResult { output, .. } => Some(output.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(outs, vec!["echo: from pigeond", "stored k"]);
+    let _: Value = client
+        .call(methods::AGENTS_ARCHIVE, json!({"agent_id": a.id}))
+        .await
+        .unwrap();
+
+    // Turn it off, then remove it.
+    let _: Value = client
+        .call(
+            methods::MCP_SET_ENABLED,
+            json!({"name": "test", "enabled": false}),
+        )
+        .await
+        .unwrap();
+    let list: Vec<McpServerInfo> = client
+        .call(methods::MCP_LIST, json!({"project": project}))
+        .await
+        .unwrap();
+    assert!(!list[0].enabled);
+    let removed: Value = client
+        .call(
+            methods::MCP_REMOVE,
+            json!({"project": project, "name": "test"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(removed["removed"], true);
+    let list: Vec<McpServerInfo> = client
+        .call(methods::MCP_LIST, json!({"project": project}))
+        .await
+        .unwrap();
+    assert!(list.is_empty());
     env.daemon.0.shutdown.cancel();
 }

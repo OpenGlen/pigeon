@@ -23,8 +23,8 @@ use pigeon_core::{
     StopReason, ToolCtx,
 };
 use pigeon_protocol::{
-    AgentInfo, AgentStatus, Answer, ApprovalInfo, DaemonStatus, LedgerSummary, ProviderSummary,
-    RecentStep, RuleInfo, SessionSummary, kinds,
+    AgentInfo, AgentStatus, Answer, ApprovalInfo, DaemonStatus, LedgerSummary, McpState,
+    ProviderSummary, RecentStep, RuleInfo, SessionSummary, kinds,
 };
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -70,6 +70,30 @@ struct AgentSlot {
     calls: HashMap<String, (String, String)>,
     /// Cost of sub-agents (possibly on other models), in USD.
     sub_cost: f64,
+    /// This agent's MCP servers.
+    mcp: Option<pigeon_mcp::McpHub>,
+}
+
+/// Protocol form of a hub status.
+fn mcp_state(s: &pigeon_mcp::ServerStatus) -> McpState {
+    use pigeon_mcp::Status;
+    let (state, detail, tools) = match &s.status {
+        Status::Disabled => ("disabled", None, 0),
+        Status::Connecting => ("connecting", None, 0),
+        Status::Ready { tools, .. } => ("ready", None, *tools),
+        Status::NeedsAuth => (
+            "needs_auth",
+            Some(format!("pigeon mcp login {}", s.name)),
+            0,
+        ),
+        Status::Failed { error } => ("failed", Some(error.clone()), 0),
+    };
+    McpState {
+        name: s.name.clone(),
+        state: state.into(),
+        detail,
+        tools,
+    }
 }
 
 pub struct Inner {
@@ -535,6 +559,175 @@ impl Daemon {
         rules::set_setting(&self.0.opts.dirs.config_file(), path, val)
     }
 
+    // ------------------------------------------------------------ MCP servers
+
+    fn mcp_cwd(project: Option<&str>) -> Result<PathBuf> {
+        match project {
+            Some(p) => Self::project_path(p),
+            None => Ok(std::env::current_dir()?),
+        }
+    }
+
+    pub fn mcp_list(&self, project: Option<&str>) -> Result<Vec<pigeon_protocol::McpServerInfo>> {
+        use pigeon_mcp::Transport;
+        let cwd = Self::mcp_cwd(project)?;
+        Ok(pigeon_mcp::config::discover(&self.0.opts.dirs, &cwd)
+            .into_iter()
+            .map(|s| {
+                let (kind, entry) = match &s.transport {
+                    Transport::Stdio {
+                        command,
+                        args,
+                        env,
+                        cwd,
+                    } => (
+                        "stdio",
+                        pigeon_protocol::McpEntry {
+                            command: Some(command.clone()),
+                            args: args.clone(),
+                            env: env.clone(),
+                            cwd: cwd.clone(),
+                            timeout: Some(s.timeout),
+                            ..Default::default()
+                        },
+                    ),
+                    Transport::Http {
+                        url,
+                        headers,
+                        oauth,
+                    } => (
+                        "http",
+                        pigeon_protocol::McpEntry {
+                            url: Some(url.clone()),
+                            headers: headers.clone(),
+                            oauth: *oauth,
+                            timeout: Some(s.timeout),
+                            ..Default::default()
+                        },
+                    ),
+                    Transport::Sse { url } => (
+                        "sse",
+                        pigeon_protocol::McpEntry {
+                            url: Some(url.clone()),
+                            ..Default::default()
+                        },
+                    ),
+                };
+                pigeon_protocol::McpServerInfo {
+                    signed_in: kind == "http" && pigeon_mcp::auth::has_token(&s.name),
+                    name: s.name,
+                    source: s.source.label().into(),
+                    editable: s.source.editable(),
+                    enabled: s.enabled,
+                    kind: kind.into(),
+                    entry,
+                }
+            })
+            .collect())
+    }
+
+    pub async fn mcp_test(
+        &self,
+        project: Option<&str>,
+        name: &str,
+    ) -> Result<pigeon_protocol::McpTestReport> {
+        let cwd = Self::mcp_cwd(project)?;
+        let r = pigeon_mcp::test_server(&self.0.opts.dirs, &cwd, name).await?;
+        let st = mcp_state(&pigeon_mcp::ServerStatus {
+            name: r.name.clone(),
+            status: r.status.clone(),
+            source: pigeon_mcp::ServerSource::PigeonGlobal,
+        });
+        Ok(pigeon_protocol::McpTestReport {
+            name: r.name,
+            state: st.state,
+            detail: st.detail,
+            tools: r.tools,
+            prompts: r.prompts,
+            resources: r.resources,
+            log: r.log,
+        })
+    }
+
+    fn mcp_file(&self, project: Option<&str>) -> Result<PathBuf> {
+        Ok(match project {
+            Some(p) => Self::project_path(p)?.join(".pigeon/config.toml"),
+            None => self.0.opts.dirs.config_file(),
+        })
+    }
+
+    /// Add or replace one of Pigeon's own servers.
+    pub fn mcp_set(&self, req: pigeon_protocol::McpSet) -> Result<()> {
+        let e = req.entry;
+        let entry = pigeon_config::McpServerEntry {
+            command: e.command.filter(|c| !c.trim().is_empty()),
+            args: e.args,
+            env: e.env,
+            cwd: e.cwd.filter(|c| !c.trim().is_empty()),
+            url: e.url.filter(|u| !u.trim().is_empty()),
+            headers: e.headers,
+            oauth: e.oauth.then_some(true),
+            timeout: e.timeout,
+        };
+        pigeon_mcp::edit::set_server(&self.mcp_file(req.project.as_deref())?, &req.name, &entry)
+    }
+
+    pub fn mcp_remove(&self, project: Option<&str>, name: &str) -> Result<bool> {
+        pigeon_mcp::edit::remove_server(&self.mcp_file(project)?, name)
+    }
+
+    pub fn mcp_set_enabled(&self, name: &str, enabled: bool) -> Result<()> {
+        pigeon_mcp::edit::set_enabled(&self.0.opts.dirs.config_file(), name, enabled)
+    }
+
+    /// Start an OAuth sign-in; returns the URL to open. `mcp.login_done` follows.
+    pub async fn mcp_login(&self, project: Option<&str>, name: &str) -> Result<String> {
+        let cwd = Self::mcp_cwd(project)?;
+        let s = pigeon_mcp::config::discover(&self.0.opts.dirs, &cwd)
+            .into_iter()
+            .find(|s| s.name == name)
+            .ok_or_else(|| anyhow!("no MCP server named {name}"))?;
+        let pigeon_mcp::Transport::Http { url, .. } = &s.transport else {
+            bail!("{name} is a local server; it doesn't need a sign-in");
+        };
+        let login = pigeon_mcp::auth::login(
+            name,
+            &pigeon_mcp::config::expand(url),
+            std::time::Duration::from_secs(300),
+        )
+        .await?;
+        let bus = Arc::downgrade(&self.0);
+        let n = name.to_string();
+        let finish = login.finish;
+        tokio::spawn(async move {
+            let r = finish.await.map_err(anyhow::Error::from).and_then(|r| r);
+            if let Some(inner) = bus.upgrade() {
+                inner.bus.publish(
+                    kinds::MCP_LOGIN_DONE,
+                    None,
+                    json!({"name": n, "ok": r.is_ok(), "error": r.err().map(|e| format!("{e:#}"))}),
+                );
+            }
+        });
+        Ok(login.url)
+    }
+
+    pub fn mcp_presets(&self) -> Vec<pigeon_protocol::McpPreset> {
+        pigeon_mcp::edit::presets(false)
+            .into_iter()
+            .map(|p| pigeon_protocol::McpPreset {
+                id: p.id,
+                name: p.name,
+                description: p.description,
+                entry: pigeon_protocol::McpEntry {
+                    command: p.entry.command,
+                    args: p.entry.args,
+                    ..Default::default()
+                },
+            })
+            .collect()
+    }
+
     // ------------------------------------------------------------ skills and sub-agents
 
     /// Skills for a project folder (global ones are always included).
@@ -797,6 +990,33 @@ impl Daemon {
             agent_id: id.clone(),
             inner: Arc::downgrade(&self.0),
         }));
+        let mcp = pigeon_mcp::start_for(&self.0.opts.dirs, &project, &cfg, &label);
+        if let Some(h) = &mcp {
+            pigeon_mcp::attach(&mut agent, h);
+            // Keep AgentInfo.mcp current and tell clients.
+            let weak = Arc::downgrade(&self.0);
+            let aid = id.clone();
+            h.set_status_listener(move |st| {
+                let Some(inner) = weak.upgrade() else { return };
+                let info = {
+                    let mut agents = inner.agents.lock().unwrap();
+                    let Some(slot) = agents.get_mut(&aid) else {
+                        return;
+                    };
+                    let new = mcp_state(&st);
+                    match slot.info.mcp.iter_mut().find(|m| m.name == new.name) {
+                        Some(m) => *m = new,
+                        None => slot.info.mcp.push(new),
+                    }
+                    slot.info.clone()
+                };
+                inner.bus.publish(
+                    kinds::AGENT_UPDATED,
+                    Some(&aid),
+                    serde_json::to_value(&info).unwrap_or(Value::Null),
+                );
+            });
+        }
         agent.model_resolver = Some(match &self.0.opts.provider_factory {
             Some(f) => {
                 let f = f.clone();
@@ -842,6 +1062,10 @@ impl Daemon {
                 .as_deref()
                 .map(session::load_todos)
                 .unwrap_or_default(),
+            mcp: mcp
+                .as_ref()
+                .map(|h| h.statuses().iter().map(mcp_state).collect())
+                .unwrap_or_default(),
         };
         let mut info = info;
         info.cost = pigeon_config::pricing::cost(&info.model, &info.usage);
@@ -859,6 +1083,7 @@ impl Daemon {
                 runtime,
                 calls: HashMap::new(),
                 sub_cost: 0.0,
+                mcp,
             },
         );
         self.spawn_forwarder(id.clone(), rx);
@@ -923,8 +1148,9 @@ impl Daemon {
                 return;
             }
             slot.busy = true;
-            slot.agent.clone()
+            (slot.agent.clone(), slot.mcp.clone())
         };
+        let (agent, hub) = agent;
         let d = self.clone();
         let id = id.to_string();
         tokio::spawn(async move {
@@ -950,6 +1176,20 @@ impl Daemon {
                 };
                 // Status changes come from the agent's own events (TurnStarted /
                 // TurnFinished) in the event relay, so they stay in order with its messages.
+                // MCP prompts (`/mcp__server__prompt …`) and `@server:uri` resources.
+                let prompt = match &hub {
+                    Some(h) => {
+                        let p = match h.expand_prompt(&prompt).await {
+                            Some(Ok(text)) => text,
+                            Some(Err(e)) => {
+                                format!("{prompt}\n\n(The MCP prompt could not be loaded: {e:#})")
+                            }
+                            None => prompt,
+                        };
+                        h.expand_mentions(&p).await
+                    }
+                    None => prompt,
+                };
                 agent.lock().await.run(prompt, cancel).await;
                 d.touch();
             }
@@ -1210,7 +1450,11 @@ impl Daemon {
 
     pub fn archive(&self, id: &str) -> Result<()> {
         self.stop(id)?;
-        self.0.agents.lock().unwrap().remove(id);
+        let slot = self.0.agents.lock().unwrap().remove(id);
+        // Stop its MCP servers.
+        if let Some(h) = slot.and_then(|s| s.mcp) {
+            tokio::spawn(async move { h.shutdown().await });
+        }
         // Drop its pending approvals.
         let ids: Vec<String> = self
             .0

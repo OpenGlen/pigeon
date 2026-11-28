@@ -53,6 +53,45 @@ impl UserPrompter for LabelledPrompter {
     }
 }
 
+/// The parent's MCP tools, narrowed to what a sub-agent definition allows.
+struct FilteredSource {
+    inner: Arc<dyn pigeon_core::ToolSource>,
+    allow: Option<Vec<String>>,
+}
+
+impl FilteredSource {
+    fn allowed(&self, name: &str) -> bool {
+        self.allow.as_ref().is_none_or(|list| {
+            list.iter()
+                .any(|p| p == name || p.strip_suffix('*').is_some_and(|pre| name.starts_with(pre)))
+        })
+    }
+}
+
+#[async_trait]
+impl pigeon_core::ToolSource for FilteredSource {
+    fn specs(&self) -> Vec<ToolSpec> {
+        self.inner
+            .specs()
+            .into_iter()
+            .filter(|s| self.allowed(&s.name))
+            .collect()
+    }
+    fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        if self.allowed(name) {
+            self.inner.get(name)
+        } else {
+            None
+        }
+    }
+    fn prompt_section(&self) -> Option<String> {
+        self.inner.prompt_section()
+    }
+    async fn ready(&self) {
+        self.inner.ready().await
+    }
+}
+
 fn last_answer(messages: &[Message]) -> String {
     messages
         .iter()
@@ -231,6 +270,16 @@ async fn run_child(
         config,
         tx,
     );
+    child.tool_sources = parent
+        .tool_sources
+        .iter()
+        .map(|src| {
+            Arc::new(FilteredSource {
+                inner: src.clone(),
+                allow: def.tools.clone(),
+            }) as Arc<dyn pigeon_core::ToolSource>
+        })
+        .collect();
     child.permission_handler = parent.permission_handler.clone().map(|h| {
         Arc::new(LabelledApprovals {
             inner: h,

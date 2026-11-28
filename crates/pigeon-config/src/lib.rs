@@ -54,6 +54,8 @@ pub struct McpConfig {
     pub tool_search: Option<String>,
     /// Seconds to wait for servers before the first request (default 20).
     pub startup_timeout: Option<u64>,
+    /// Also use Claude Code's servers (~/.claude.json, .mcp.json). Default true.
+    pub import_claude: Option<bool>,
     pub servers: BTreeMap<String, McpServerEntry>,
 }
 
@@ -234,6 +236,9 @@ fn merge(base: &mut Config, o: Config) {
     }
     if o.mcp.tool_search.is_some() {
         base.mcp.tool_search = o.mcp.tool_search;
+    }
+    if o.mcp.import_claude.is_some() {
+        base.mcp.import_claude = o.mcp.import_claude;
     }
     if o.mcp.startup_timeout.is_some() {
         base.mcp.startup_timeout = o.mcp.startup_timeout;

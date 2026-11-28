@@ -45,6 +45,15 @@ pub mod methods {
     pub const SKILLS_LIST: &str = "skills.list";
     pub const SKILLS_SET_ENABLED: &str = "skills.set_enabled";
     pub const SUBAGENTS_LIST: &str = "subagents.list";
+    pub const MCP_LIST: &str = "mcp.list";
+    pub const MCP_TEST: &str = "mcp.test";
+    pub const MCP_SET: &str = "mcp.set";
+    pub const MCP_REMOVE: &str = "mcp.remove";
+    pub const MCP_SET_ENABLED: &str = "mcp.set_enabled";
+    pub const MCP_LOGIN: &str = "mcp.login";
+    pub const MCP_LOGOUT: &str = "mcp.logout";
+    pub const MCP_LOG: &str = "mcp.log";
+    pub const MCP_PRESETS: &str = "mcp.presets";
 }
 
 /// Event kinds carried in [`EventEnvelope::kind`].
@@ -57,6 +66,8 @@ pub mod kinds {
     pub const APPROVAL_ADDED: &str = "approval.added";
     /// `data`: [`QuestionInfo`]
     pub const QUESTION_ADDED: &str = "question.added";
+    /// `data`: `{name, ok, error}` when a sign-in started with `mcp.login` finishes.
+    pub const MCP_LOGIN_DONE: &str = "mcp.login_done";
     /// `data`: `{id, answer}`
     pub const QUESTION_RESOLVED: &str = "question.resolved";
     pub const APPROVAL_RESOLVED: &str = "approval.resolved";
@@ -230,6 +241,93 @@ pub struct AgentInfo {
     /// The agent's task list (`todo_write`).
     #[serde(default)]
     pub todos: Vec<pigeon_core::Todo>,
+    /// The agent's MCP servers.
+    #[serde(default)]
+    pub mcp: Vec<McpState>,
+}
+
+/// One MCP server of one agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpState {
+    pub name: String,
+    /// `connecting`, `ready`, `needs_auth`, `failed` or `disabled`
+    pub state: String,
+    pub detail: Option<String>,
+    pub tools: usize,
+}
+
+/// A configured MCP server, as written in its config file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpEntry {
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
+    pub cwd: Option<String>,
+    pub url: Option<String>,
+    #[serde(default)]
+    pub headers: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub oauth: bool,
+    pub timeout: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct McpServerInfo {
+    pub name: String,
+    /// Where it is configured (e.g. `global`, `Claude (user)`).
+    pub source: String,
+    /// Pigeon's own config (can be edited and removed here).
+    pub editable: bool,
+    pub enabled: bool,
+    /// `stdio`, `http` or `sse`
+    pub kind: String,
+    pub entry: McpEntry,
+    /// A remote server with a stored sign-in.
+    pub signed_in: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct McpTestReport {
+    pub name: String,
+    pub state: String,
+    pub detail: Option<String>,
+    /// (tool, description, read-only)
+    pub tools: Vec<(String, String, bool)>,
+    pub prompts: Vec<String>,
+    pub resources: Vec<String>,
+    pub log: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct McpPreset {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub entry: McpEntry,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct McpSet {
+    /// A project folder; `None` changes the global config.
+    #[serde(default)]
+    pub project: Option<String>,
+    pub name: String,
+    pub entry: McpEntry,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct McpName {
+    #[serde(default)]
+    pub project: Option<String>,
+    pub name: String,
+    /// For `mcp.set_enabled`.
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    /// For `mcp.log`.
+    #[serde(default)]
+    pub lines: Option<usize>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

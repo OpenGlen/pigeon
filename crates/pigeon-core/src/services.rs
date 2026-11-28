@@ -27,6 +27,8 @@ pub struct ParentHandle {
     pub config: crate::agent::AgentConfig,
     pub ctx: crate::tool::ToolCtx,
     pub resolver: Option<ModelResolver>,
+    /// The parent's runtime tools (MCP servers).
+    pub tool_sources: Vec<Arc<dyn crate::tool::ToolSource>>,
     /// The parent's session file; child transcripts go next to it.
     pub session_path: Option<std::path::PathBuf>,
     pub events: mpsc::UnboundedSender<AgentEvent>,

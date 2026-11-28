@@ -209,6 +209,25 @@ fn status(f: &mut Frame, app: &App, r: Rect) {
         None => format!(" ctx {} ", human_tokens(app.ctx_tokens)),
     };
     spans.push(seg(ctx));
+    // MCP servers that aren't ready yet (or failed).
+    if let Some(h) = &app.mcp {
+        let st = h.statuses();
+        let on: Vec<_> = st
+            .iter()
+            .filter(|s| s.status != pigeon_mcp::Status::Disabled)
+            .collect();
+        let ready = on
+            .iter()
+            .filter(|s| matches!(s.status, pigeon_mcp::Status::Ready { .. }))
+            .count();
+        if ready < on.len() {
+            spans.push(sep.clone());
+            spans.push(Span::styled(
+                format!(" MCP {ready}/{} · /mcp ", on.len()),
+                Style::default().fg(t.warn).bg(bar_bg),
+            ));
+        }
+    }
     spans.push(sep.clone());
     if let Some((i, o, c)) = price(&app.model_label) {
         let u = &app.usage;

@@ -196,6 +196,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/cost", "tokens and estimated cost for this session"),
     ("/copy", "copy the last reply"),
     ("/debug", "open the Events tab"),
+    (
+        "/mcp",
+        "MCP servers: status; /mcp retry NAME, /mcp login NAME",
+    ),
     ("/help", "keys and commands"),
     ("/exit", "quit"),
 ];
@@ -1249,6 +1253,7 @@ impl App {
                 }
             }
             "/clear" => self.clear(),
+            "/mcp" => self.mcp_command(arg),
             "/context" => {
                 self.viewer.tab = Tab::Context;
                 self.show_viewer = true;
@@ -2082,6 +2087,98 @@ impl App {
         out
     }
 
+    fn mcp_command(&mut self, arg: &str) {
+        let Some(hub) = self.mcp.clone() else {
+            self.toast(if self.remote.is_some() {
+                "MCP servers of attached agents are shown in the desktop app and `pigeon agents`."
+            } else {
+                "No MCP servers. Add one with `pigeon mcp add` or `pigeon mcp add-preset playwright`."
+            });
+            return;
+        };
+        let (cmd, name) = arg
+            .split_once(' ')
+            .map(|(a, b)| (a, b.trim()))
+            .unwrap_or((arg, ""));
+        match cmd {
+            "retry" if !name.is_empty() => {
+                let n = name.to_string();
+                tokio::spawn(async move { hub.connect(&n).await });
+                self.toast(format!("Reconnecting {name}…"));
+            }
+            "login" if !name.is_empty() => {
+                let server = pigeon_mcp::config::discover(&self.dirs, &self.cwd)
+                    .into_iter()
+                    .find(|s| s.name == name);
+                let Some(pigeon_mcp::Transport::Http { url, .. }) = server.map(|s| s.transport)
+                else {
+                    self.toast(format!("{name} isn't a remote server."));
+                    return;
+                };
+                let n = name.to_string();
+                let tx = self.agent.try_lock().ok().map(|a| a.events_sender());
+                tokio::spawn(async move {
+                    let say = |m: String| {
+                        if let Some(t) = &tx {
+                            let _ = t.send(pigeon_core::AgentEvent::Warning(m));
+                        }
+                    };
+                    match pigeon_mcp::auth::login(
+                        &n,
+                        &pigeon_mcp::config::expand(&url),
+                        std::time::Duration::from_secs(300),
+                    )
+                    .await
+                    {
+                        Ok(login) => {
+                            say(format!(
+                                "Sign in to {n} in your browser. If it didn't open: {}",
+                                login.url
+                            ));
+                            open_browser(&login.url);
+                            match login.finish.await {
+                                Ok(Ok(())) => {
+                                    say(format!("Signed in to {n}. Connecting…"));
+                                    hub.connect(&n).await;
+                                }
+                                Ok(Err(e)) => say(format!("Sign-in to {n} failed: {e:#}")),
+                                Err(e) => say(format!("Sign-in to {n} failed: {e}")),
+                            }
+                        }
+                        Err(e) => say(format!("Could not start the sign-in to {n}: {e:#}")),
+                    }
+                });
+            }
+            _ => {
+                let mut lines = vec!["MCP servers:".to_string()];
+                for s in hub.statuses() {
+                    let st = match &s.status {
+                        pigeon_mcp::Status::Ready {
+                            tools,
+                            prompts,
+                            resources,
+                        } => format!(
+                            "ready · {tools} tools, {prompts} prompts, {resources} resources"
+                        ),
+                        pigeon_mcp::Status::Connecting => "connecting…".into(),
+                        pigeon_mcp::Status::Disabled => "off".into(),
+                        pigeon_mcp::Status::NeedsAuth => {
+                            format!("needs sign-in · /mcp login {}", s.name)
+                        }
+                        pigeon_mcp::Status::Failed { error } => format!(
+                            "failed · {} · /mcp retry {}",
+                            error.lines().next().unwrap_or(""),
+                            s.name
+                        ),
+                    };
+                    lines.push(format!("  {}  ({})  {st}", s.name, s.source.label()));
+                }
+                lines.push("Logs: `pigeon mcp logs NAME`. Manage: `pigeon mcp`.".into());
+                self.notice(Level::Info, lines.join("\n"));
+            }
+        }
+    }
+
     fn close_question(&mut self) {
         if self.question.take().is_some_and(|q| q.typing) {
             self.editor
@@ -2584,4 +2681,19 @@ pub fn items_from_history(msgs: &[Message]) -> Vec<Item> {
         }
     }
     items
+}
+
+/// Open a URL in the default browser.
+fn open_browser(url: &str) {
+    #[cfg(target_os = "macos")]
+    let cmd = "open";
+    #[cfg(target_os = "windows")]
+    let cmd = "explorer";
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let cmd = "xdg-open";
+    let _ = std::process::Command::new(cmd)
+        .arg(url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }

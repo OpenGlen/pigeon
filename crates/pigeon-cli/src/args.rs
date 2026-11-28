@@ -91,6 +91,11 @@ pub enum Cmd {
     Sessions,
     /// Sub-agents the `task` tool can start here
     Subagents,
+    /// MCP servers (tools from other programs and services)
+    Mcp {
+        #[command(subcommand)]
+        cmd: Option<McpCmd>,
+    },
     /// Skills available in this directory
     Skills {
         #[command(subcommand)]
@@ -230,4 +235,66 @@ pub enum SkillsCmd {
     Disable { name: String },
     /// Switch a skill back on
     Enable { name: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum McpCmd {
+    /// List servers with their source and whether they are on (the default)
+    List,
+    /// Add a server: `pigeon mcp add NAME -- COMMAND ARGS…` or `pigeon mcp add NAME --url URL`
+    Add {
+        name: String,
+        /// Remote server address (streamable HTTP)
+        #[arg(long)]
+        url: Option<String>,
+        /// HTTP header, e.g. --header "Authorization: Bearer ${keychain:github}"
+        #[arg(long = "header")]
+        headers: Vec<String>,
+        /// Sign in with OAuth (then run `pigeon mcp login NAME`)
+        #[arg(long)]
+        oauth: bool,
+        /// Environment variable for a local server, e.g. --env KEY=value
+        #[arg(long = "env")]
+        env: Vec<String>,
+        /// Seconds a tool call may take (default 120)
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// Save in this project's .pigeon/config.toml instead of the global config
+        #[arg(long)]
+        project: bool,
+        /// The command and its arguments (after --)
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
+    /// Add a ready-made server: playwright or chrome-devtools
+    AddPreset {
+        preset: String,
+        /// Run the browser without a window
+        #[arg(long)]
+        headless: bool,
+        #[arg(long)]
+        project: bool,
+    },
+    /// Remove a server from Pigeon's config
+    Remove {
+        name: String,
+        #[arg(long)]
+        project: bool,
+    },
+    /// Turn a server on (also Claude Code's)
+    Enable { name: String },
+    /// Turn a server off (also Claude Code's)
+    Disable { name: String },
+    /// Connect to a server and show its tools, prompts and resources
+    Test { name: String },
+    /// Sign in to a remote server (opens your browser)
+    Login { name: String },
+    /// Forget a remote server's sign-in
+    Logout { name: String },
+    /// Show the end of a server's log
+    Logs {
+        name: String,
+        #[arg(short = 'n', long, default_value_t = 40)]
+        lines: usize,
+    },
 }

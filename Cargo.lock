@@ -6260,6 +6260,7 @@ dependencies = [
  "pigeon-client",
  "pigeon-config",
  "pigeon-core",
+ "pigeon-mcp",
  "pigeon-protocol",
  "pigeon-providers",
  "pigeon-tools",

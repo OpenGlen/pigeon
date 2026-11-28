@@ -183,6 +183,12 @@ pub fn discover_with_home(dirs: &Dirs, cwd: &Path, home: Option<&Path>) -> Vec<S
             found.push((n.clone(), t, ServerSource::PigeonGlobal, e.timeout));
         }
     }
+    let use_claude = project
+        .mcp
+        .import_claude
+        .or(global.mcp.import_claude)
+        .unwrap_or(true);
+    let home = home.filter(|_| use_claude);
     let claude: Option<Value> = home
         .map(|h| h.join(".claude.json"))
         .and_then(|p| std::fs::read_to_string(p).ok())
@@ -200,7 +206,7 @@ pub fn discover_with_home(dirs: &Dirs, cwd: &Path, home: Option<&Path>) -> Vec<S
             }
         }
     }
-    for a in cwd.ancestors() {
+    for a in cwd.ancestors().filter(|_| use_claude) {
         let f = a.join(".mcp.json");
         if let Ok(text) = std::fs::read_to_string(&f) {
             if let Ok(v) = serde_json::from_str::<Value>(&text) {

@@ -1385,6 +1385,17 @@ impl Agent {
             }));
         }
         ctx.services = Some(services.clone());
+        // One command at a time among sessions on tickets. Taken only now, so a
+        // question waiting for its answer holds nobody up.
+        let _command = match &self.ctx.command_lock {
+            Some(l) if tool.kind_for(&call.input) == ToolKind::Execute => {
+                tokio::select! {
+                    g = l.clone().lock_owned() => Some(g),
+                    _ = cancel.cancelled() => None,
+                }
+            }
+            _ => None,
+        };
         let span = info_span!("tool", name = %call.name, id = %call.id);
         let mut out = tool.call(call.input.clone(), &ctx).instrument(span).await;
         drop(ctx);

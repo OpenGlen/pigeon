@@ -86,6 +86,12 @@ impl Tool for Shell {
             .get("run_in_background")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let unattended = ctx.settings.contains_key(pigeon_core::tool::UNATTENDED);
+        if unattended && background {
+            return ToolOutput::error(
+                "Commands can't be left running while you work on a ticket. Run it to its end, or do without it.",
+            );
+        }
         let proc = match ctx.processes.start(
             &ctx.executor,
             &command,
@@ -134,6 +140,12 @@ impl Tool for Shell {
                 ctx.processes.forget(&proc.id);
                 s.push_str("\n[cancelled by the user]");
                 (true, "cancelled".to_string())
+            }
+            pigeon_core::process::Wait::TimedOut if unattended => {
+                proc.stop();
+                ctx.processes.forget(&proc.id);
+                s.push_str(&format!("\n[stopped after {timeout} s]"));
+                (true, format!("stopped after {timeout} s"))
             }
             pigeon_core::process::Wait::TimedOut => {
                 // Like a background process from now on.

@@ -163,6 +163,8 @@ pub struct Inner {
     settled: tokio::sync::broadcast::Sender<Settled>,
     /// Sessions working on a ticket, by session id.
     ticket_runs: Mutex<HashMap<String, TicketRunState>>,
+    /// One per project: its ticket sessions run commands one at a time.
+    command_locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
     /// Wakes the scheduler.
     work: tokio::sync::Notify,
     work_due: std::sync::atomic::AtomicBool,
@@ -302,6 +304,7 @@ impl Daemon {
             shutdown: CancellationToken::new(),
             settled: tokio::sync::broadcast::channel(256).0,
             ticket_runs: Mutex::default(),
+            command_locks: Mutex::default(),
             work: tokio::sync::Notify::new(),
             work_due: Default::default(),
             launching: AtomicUsize::new(0),
@@ -1178,6 +1181,16 @@ impl Daemon {
             settings.insert("searxng_url".to_string(), u.clone());
         }
         if opts.ticket.is_some() {
+            ctx.claims = Some(scheduler::file_claims(self, &id, &project));
+            ctx.command_lock = Some(
+                self.0
+                    .command_locks
+                    .lock()
+                    .unwrap()
+                    .entry(project.clone())
+                    .or_default()
+                    .clone(),
+            );
             settings.insert(pigeon_core::tool::UNATTENDED.into(), "1".into());
         }
         ctx.settings = Arc::new(settings);

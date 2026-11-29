@@ -129,6 +129,13 @@ pub trait Executor: Send + Sync {
     fn kill_tree(&self, _pid: u32) {}
 }
 
+/// Keeps sessions that work on tickets at the same time off each other's files.
+pub trait FileClaims: Send + Sync {
+    /// May this session change `path` now? It has the file from here on. An
+    /// error says who has it.
+    fn take(&self, path: &Path) -> Result<(), String>;
+}
+
 /// In `ToolCtx::settings` when a session works on a ticket on its own: tools
 /// don't offer extras (such as installing something) it would wait for.
 pub const UNATTENDED: &str = "unattended";
@@ -146,6 +153,10 @@ pub struct ToolCtx {
     /// Shared by every agent in a process: serializes writes to one path and
     /// notices when two agents edit the same file.
     pub file_guard: Arc<FileGuard>,
+    /// Set for sessions that work on a ticket.
+    pub claims: Option<Arc<dyn FileClaims>>,
+    /// Set for those too: commands run one at a time in a project.
+    pub command_lock: Option<Arc<tokio::sync::Mutex<()>>>,
     /// Which agent this context belongs to (for conflict reports).
     pub agent_id: String,
     pub cancel: CancellationToken,
@@ -245,6 +256,8 @@ impl ToolCtx {
             settings: Arc::new(BTreeMap::new()),
             services: None,
             read_roots: Arc::new(Vec::new()),
+            claims: None,
+            command_lock: None,
             code_intel: None,
             on_stop: Arc::new(Mutex::new(Vec::new())),
             debug_stop: None,
@@ -347,6 +360,9 @@ impl FileGuard {
     /// Record that `agent` wrote `path`. Returns the other agent if a
     /// different one wrote it recently.
     pub fn record_write(&self, path: &Path, agent: &str) -> Option<String> {
+        fn root(id: &str) -> &str {
+            id.split('/').next().unwrap_or(id)
+        }
         let key = normalize(path);
         let previous = self
             .writers
@@ -354,7 +370,8 @@ impl FileGuard {
             .unwrap()
             .insert(key.clone(), (agent.to_string(), Instant::now()));
         let other = previous
-            .filter(|(a, t)| a != agent && t.elapsed() < CONFLICT_WINDOW)
+            // A session and its sub-agents (`id/name`) are one.
+            .filter(|(a, t)| root(a) != root(agent) && t.elapsed() < CONFLICT_WINDOW)
             .map(|(a, _)| a);
         if let Some(o) = &other
             && let Some(cb) = self.on_conflict.lock().unwrap().as_ref()
@@ -548,6 +565,12 @@ mod tests {
             Some("one")
         );
         assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(g.record_write(Path::new("/p/b.rs"), "one"), None);
+        assert_eq!(g.record_write(Path::new("/p/b.rs"), "one/general"), None);
+        assert!(
+            g.record_write(Path::new("/p/b.rs"), "two/general")
+                .is_some()
+        );
         assert!(Arc::ptr_eq(
             &g.lock_for(Path::new("/p/a.rs")),
             &g.lock_for(Path::new("/p/x/../a.rs"))

@@ -141,6 +141,9 @@ impl Tool for EditFile {
             Err(e) => return ToolOutput::error(e),
         };
         let shown = ctx.display_path(&p.path);
+        if let Some(why) = crate::util::claimed(ctx, &p.path) {
+            return ToolOutput::error(why);
+        }
         if let Err(e) = ctx.executor.write(&p.path, p.new.as_bytes()).await {
             return ToolOutput::error(format!("cannot write {shown}: {e}"));
         }

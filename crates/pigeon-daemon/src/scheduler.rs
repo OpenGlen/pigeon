@@ -1,6 +1,7 @@
 //! Works on tickets: starts a session for a step when nothing stands in its
 //! way, and decides how it ended when the session comes to rest.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
@@ -17,7 +18,7 @@ use serde_json::{Value, json};
 use crate::{Daemon, Inner, Settled, SpawnOptions, TicketRunState};
 
 /// Tickets worked on at the same time in one project.
-pub const PARALLEL: usize = 1;
+pub const PARALLEL: usize = 3;
 
 const GO: &str = "Work on your ticket now, as described in your instructions. Report every sub-step with \
 ticket_update as you finish it, and end with a short summary of what you did.";
@@ -599,6 +600,75 @@ impl Daemon {
     }
 }
 
+/// Files of the tickets being worked on in one project.
+struct Claims {
+    daemon: Weak<Inner>,
+    agent: String,
+    project: PathBuf,
+}
+
+/// The path as tickets list it: relative to the project, links resolved as far
+/// as the path exists. Outside the project, the whole path.
+fn claim_path(project: &Path, path: &Path) -> String {
+    let path = pigeon_core::tool::normalize(path);
+    let real = path
+        .ancestors()
+        .find_map(|a| {
+            let base = a.canonicalize().ok()?;
+            let rest = path.strip_prefix(a).ok()?;
+            Some(if rest.as_os_str().is_empty() {
+                base
+            } else {
+                base.join(rest)
+            })
+        })
+        .unwrap_or(path);
+    let root = project
+        .canonicalize()
+        .unwrap_or_else(|_| project.to_path_buf());
+    match real.strip_prefix(&root) {
+        Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
+        Err(_) => real.to_string_lossy().replace('\\', "/"),
+    }
+}
+
+impl pigeon_core::tool::FileClaims for Claims {
+    fn take(&self, path: &Path) -> Result<(), String> {
+        let Some(inner) = self.daemon.upgrade() else {
+            return Err("the service is shutting down".into());
+        };
+        let run = inner
+            .ticket_runs
+            .lock()
+            .unwrap()
+            .get(&self.agent)
+            .map(|r| r.run.clone());
+        // Not at work on its ticket: an ordinary session.
+        let Some(run) = run else { return Ok(()) };
+        let shown = claim_path(&self.project, path);
+        match inner.tickets.take_file(&run, &shown) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(n)) => Err(format!(
+                "{shown} belongs to ticket #{n}, which is being worked on now. Don't change it another way. If your step can't do \
+                 without it, report that as `blocked` and end your turn."
+            )),
+            Err(e) => Err(format!("{e:#}")),
+        }
+    }
+}
+
+pub(crate) fn file_claims(
+    d: &Daemon,
+    agent: &str,
+    project: &Path,
+) -> Arc<dyn pigeon_core::tool::FileClaims> {
+    Arc::new(Claims {
+        daemon: Arc::downgrade(&d.0),
+        agent: agent.to_string(),
+        project: project.to_path_buf(),
+    })
+}
+
 /// The tool for a ticket's session.
 pub(crate) fn ticket_tool(d: &Daemon, agent: &str) -> Arc<dyn Tool> {
     Arc::new(TicketUpdate {
@@ -720,6 +790,26 @@ mod tests {
             written_reports("ticket_update: {\"done\": [3, 4]}")[0]["done"],
             json!([3, 4])
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn paths_are_claimed_by_where_they_lead() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("proj");
+        std::fs::create_dir_all(p.join("src")).unwrap();
+        std::os::unix::fs::symlink(p.join("src"), p.join("link")).unwrap();
+        std::os::unix::fs::symlink(t.path(), p.join("out")).unwrap();
+        for (path, want) in [
+            ("src/a.rs", "src/a.rs"),
+            ("link/a.rs", "src/a.rs"),
+            ("./src/../src/new/b.rs", "src/new/b.rs"),
+            ("brand/new.rs", "brand/new.rs"),
+        ] {
+            assert_eq!(claim_path(&p, &p.join(path)), want);
+        }
+        assert!(claim_path(&p, &p.join("out/x")).starts_with('/'));
+        assert!(claim_path(&p, Path::new("/etc/x")).starts_with('/'));
     }
 
     #[test]

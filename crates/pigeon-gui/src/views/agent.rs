@@ -817,6 +817,9 @@ impl AgentView {
                 )
                 .child(steps)
                 .child(div().text_size(px(12.)).text_color(t.muted).child(order))
+                .child(div().text_size(px(12.)).text_color(t.dim).child(
+                    "Up to 3 sessions work in this folder at once, each on its own files. Their commands run one at a time, but a command can still change any file.",
+                ))
                 .child(
                     h_flex()
                         .gap(px(6.))

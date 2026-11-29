@@ -254,6 +254,9 @@ impl Tool for WriteFile {
             Err(e) => return ToolOutput::error(e),
         };
         let shown = ctx.display_path(&path);
+        if let Some(why) = crate::util::claimed(ctx, &path) {
+            return ToolOutput::error(why);
+        }
         if let Err(e) = ctx.executor.write(&path, content.as_bytes()).await {
             return ToolOutput::error(format!("cannot write {shown}: {e}"));
         }

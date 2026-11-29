@@ -59,9 +59,20 @@ pub fn changed_since_read(shown: &str) -> String {
     )
 }
 
+/// Why this session can't change `path` now, if it can't.
+pub fn claimed(ctx: &pigeon_core::ToolCtx, path: &std::path::Path) -> Option<String> {
+    ctx.claims.as_ref().and_then(|c| c.take(path).err())
+}
+
 /// A note for the model when another agent wrote the same file recently.
 pub fn conflict_note(ctx: &pigeon_core::ToolCtx, path: &std::path::Path) -> String {
-    match ctx.file_guard.record_write(path, &ctx.agent_id) {
+    // Sessions on tickets are kept apart by their claims, and a later step may
+    // well change what an earlier one wrote.
+    let who = match &ctx.claims {
+        Some(_) => "ticket sessions",
+        None => &ctx.agent_id,
+    };
+    match ctx.file_guard.record_write(path, who) {
         Some(other) => format!(
             " Note: agent {other} also edited this file in the last 10 minutes; check that your changes don't conflict with theirs."
         ),

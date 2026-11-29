@@ -34,6 +34,10 @@ enum Act {
     Blocked,
     /// Writes to a file (path) before ending.
     Write(&'static str),
+    /// Runs a command that writes when it starts and ends to `log`.
+    Command,
+    /// Leaves a command running.
+    Background,
     /// Reports on a sub-step that isn't its own.
     Meddle,
 }
@@ -165,6 +169,22 @@ impl Provider for Scripted {
             }
             (Act::Write(p), true) => MockProvider::tool_calls(&[
                 ("w1", "write_file", json!({"path": p, "content": title})),
+                ("u1", "ticket_update", json!({"done": subs})),
+            ]),
+            (Act::Command, true) => MockProvider::tool_calls(&[
+                (
+                    "c1",
+                    "shell",
+                    json!({"command": "echo start >> log; sleep 0.15; echo end >> log"}),
+                ),
+                ("u1", "ticket_update", json!({"done": subs})),
+            ]),
+            (Act::Background, true) => MockProvider::tool_calls(&[
+                (
+                    "c1",
+                    "shell",
+                    json!({"command": "touch ran; sleep 5", "run_in_background": true}),
+                ),
                 ("u1", "ticket_update", json!({"done": subs})),
             ]),
             (Act::CutOff, _) => {
@@ -674,5 +694,200 @@ async fn a_session_that_forgets_to_report_is_reminded_once() {
     e.begin(root).await.unwrap();
     e.until(root, "A", TicketStatus::NeedsYou).await;
     assert_eq!(e.s.seen.lock().unwrap()["A"].len() - before, 2);
+    e.end().await;
+}
+
+fn wide() -> Value {
+    json!([
+        {"key": "a", "title": "A", "files": ["src/a"], "substeps": ["a one"]},
+        {"key": "b", "title": "B", "files": ["src/b"]},
+        {"key": "c", "title": "C", "files": ["src"]},
+        {"key": "d", "title": "D", "files": ["docs"], "depends_on": ["a"]},
+        {"key": "v", "title": "Verify"}
+    ])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn independent_steps_run_together_and_overlapping_ones_do_not() {
+    let e = start().await;
+    for t in ["A", "B", "C", "D"] {
+        e.s.hold(t);
+    }
+    let root = e.plan(wide()).await;
+    e.begin(root).await.unwrap();
+    // C's folder holds A's and B's files; D waits for A.
+    e.until_started(&["A", "B"]).await;
+    e.s.release("A");
+    e.until(root, "A", TicketStatus::Done).await;
+    e.until_started(&["A", "B", "D"]).await;
+    e.s.release("B");
+    e.until(root, "B", TicketStatus::Done).await;
+    e.until_started(&["A", "B", "D", "C"]).await;
+    e.s.release("C");
+    e.s.release("D");
+    e.until(root, "P", TicketStatus::Done).await;
+    assert_eq!(e.s.started().last().unwrap(), "Verify");
+    e.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn at_most_three_and_a_failure_stops_only_what_depends_on_it() {
+    let e = start().await;
+    let steps: Vec<Value> = (0..5)
+        .map(|i| json!({"key": format!("s{i}"), "title": format!("S{i}"), "files": [format!("f{i}")], "substeps": ["x"]}))
+        .chain([json!({"key": "after", "title": "After", "files": ["z"], "depends_on": ["s0"]})])
+        .collect();
+    for i in 0..5 {
+        e.s.hold(&format!("S{i}"));
+    }
+    e.s.act("S0", Act::CutOff);
+    let root = e.plan(json!(steps)).await;
+    e.begin(root).await.unwrap();
+    e.until_started(&["S0", "S1", "S2"]).await;
+    e.s.release("S0");
+    e.until(root, "S0", TicketStatus::NeedsYou).await;
+    e.until_started(&["S0", "S1", "S2", "S3"]).await;
+    for i in 1..5 {
+        e.s.release(&format!("S{i}"));
+        e.until(root, &format!("S{i}"), TicketStatus::Done).await;
+    }
+    e.until_started(&["S0", "S1", "S2", "S3", "S4"]).await;
+    assert_eq!(e.get(root, "After").await.lane, Lane::Blocked);
+    e.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_that_must_run_alone_is_not_starved() {
+    let e = start().await;
+    for t in ["A", "Alone", "Late"] {
+        e.s.hold(t);
+    }
+    let first = e
+        .plan(json!([{"key": "a", "title": "A", "files": ["a"]}, {"key": "x", "title": "Alone"}]))
+        .await;
+    let second = e
+        .plan(json!([{"key": "l", "title": "Late", "files": ["l"]}]))
+        .await;
+    e.begin(first).await.unwrap();
+    e.until_started(&["A"]).await;
+    // Late could run next to A, but Alone is older and waits for the folder.
+    e.begin(second).await.unwrap();
+    e.until_started(&["A"]).await;
+    e.s.release("A");
+    e.until_started(&["A", "Alone"]).await;
+    e.s.release("Alone");
+    e.s.release("Late");
+    e.until(first, "P", TicketStatus::Done).await;
+    e.until(second, "P", TicketStatus::Done).await;
+    e.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_cannot_write_what_another_ticket_has() {
+    let e = start().await;
+    let file = |p: &str| std::path::Path::new(&e.project).join(p);
+    e.s.hold("A");
+    e.s.act("B", Act::Write("a"));
+    let root = e
+        .plan(json!([{"key": "a", "title": "A", "files": ["a"]}, {"key": "b", "title": "B", "files": ["b"]}]))
+        .await;
+    e.begin(root).await.unwrap();
+    e.until(root, "B", TicketStatus::Done).await;
+    assert!(!file("a").exists(), "B wrote A's file");
+    let seen = e.s.seen.lock().unwrap()["B"].last().unwrap().clone();
+    let said: String = seen
+        .messages
+        .iter()
+        .flat_map(|m| &m.content)
+        .filter_map(|b| match b {
+            pigeon_core::Block::ToolResult { output, .. } => Some(output.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(said.contains("belongs to ticket #2"), "{said}");
+    e.s.release("A");
+    e.until(root, "P", TicketStatus::Done).await;
+    // A file nobody has can be taken (so the check above can fail).
+    e.s.act("B", Act::Write("free"));
+    e.s.hold("A");
+    let root = e
+        .plan(json!([{"key": "a", "title": "A", "files": ["a"]}, {"key": "b", "title": "B", "files": ["b"]}]))
+        .await;
+    e.begin(root).await.unwrap();
+    e.until(root, "B", TicketStatus::Done).await;
+    assert!(file("free").exists());
+    assert_eq!(e.get(root, "B").await.files, ["b", "free"]);
+    e.s.release("A");
+    e.until(root, "P", TicketStatus::Done).await;
+    e.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commands_of_ticket_sessions_run_one_at_a_time() {
+    let e = start().await;
+    let log = std::path::Path::new(&e.project).join("log");
+    std::fs::write(
+        e.dir.path().join("cfg/config.toml"),
+        "model = \"mock:m\"\n[mcp]\nimport_claude = false\n[permissions]\nallow = [\"shell\"]\n",
+    )
+    .unwrap();
+    let steps: Vec<Value> = (0..3)
+        .map(|i| json!({"key": format!("s{i}"), "title": format!("S{i}"), "files": [format!("f{i}")]}))
+        .collect();
+    for i in 0..3 {
+        e.s.act(&format!("S{i}"), Act::Command);
+        e.s.hold(&format!("S{i}"));
+    }
+    let root = e.plan(json!(steps)).await;
+    e.begin(root).await.unwrap();
+    e.until_started(&["S0", "S1", "S2"]).await;
+    // All three ask for their command at the same moment.
+    for i in 0..3 {
+        e.s.gated.lock().unwrap().remove(&format!("S{i}"));
+    }
+    e.s.gate.notify_waiters();
+    e.until(root, "P", TicketStatus::Done).await;
+    let got = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(got, "start\nend\n".repeat(3), "they ran one after another");
+    // And none can be left running.
+    e.s.act("S0", Act::Background);
+    let root = e
+        .plan(json!([{"key": "s0", "title": "S0", "files": ["f0"]}]))
+        .await;
+    e.begin(root).await.unwrap();
+    e.until(root, "P", TicketStatus::Done).await;
+    assert!(!std::path::Path::new(&e.project).join("ran").exists());
+    e.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unanswered_question_holds_up_no_other_session() {
+    let e = start().await;
+    e.s.act("A", Act::Command);
+    e.s.act("B", Act::Command);
+    let root = e
+        .plan(json!([{"key": "a", "title": "A", "files": ["a"]}, {"key": "b", "title": "B", "files": ["b"]}]))
+        .await;
+    e.begin(root).await.unwrap();
+    // Both ask to run a command. Only B's is answered.
+    let mut asks: Vec<ApprovalInfo> = vec![];
+    for _ in 0..500 {
+        asks = e.c.call(methods::APPROVALS_LIST, json!({})).await.unwrap();
+        if asks.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(asks.len(), 2);
+    let b = asks.iter().find(|a| a.agent_title.ends_with(" B")).unwrap();
+    let _: Value =
+        e.c.call(
+            methods::APPROVALS_ANSWER,
+            json!({"approval_id": b.id, "answer": "allow_once"}),
+        )
+        .await
+        .unwrap();
+    e.until(root, "B", TicketStatus::Done).await;
+    assert_eq!(e.get(root, "A").await.status, TicketStatus::Running);
     e.end().await;
 }

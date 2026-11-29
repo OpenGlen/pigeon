@@ -81,6 +81,19 @@ pub fn split_within_turn(messages: &[Message], keep_steps: usize) -> usize {
     }
 }
 
+/// Cut long tool output, for a summary request that didn't fit.
+pub fn shorten_outputs(messages: &mut [Message], max_chars: usize) {
+    for b in messages.iter_mut().flat_map(|m| m.content.iter_mut()) {
+        if let Block::ToolResult { output, images, .. } = b {
+            images.clear();
+            if let Some((i, _)) = output.char_indices().nth(max_chars) {
+                output.truncate(i);
+                output.push_str("\n[cut to fit the context]");
+            }
+        }
+    }
+}
+
 /// The conversation after compaction: the summary (with notes) goes in front of
 /// the first kept message, which is a user message.
 pub fn apply(summary: &str, notes: &str, kept: Vec<Message>) -> Vec<Message> {

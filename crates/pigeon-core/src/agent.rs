@@ -50,6 +50,8 @@ pub struct AgentConfig {
     pub keep_images: usize,
     /// Tokens the model takes in.
     pub context_window: u64,
+    /// The window is only a default: nothing is known about the model.
+    pub context_window_guessed: bool,
     pub compaction: crate::compact::CompactSettings,
     /// A sub-agent (its Stop hook event is SubagentStop).
     pub subagent: bool,
@@ -72,6 +74,7 @@ impl Default for AgentConfig {
             vision: true,
             keep_images: 5,
             context_window: 128_000,
+            context_window_guessed: false,
             compaction: crate::compact::CompactSettings::default(),
             subagent: false,
             budget: crate::budget::Budget::default(),
@@ -100,6 +103,11 @@ pub struct Agent {
     quiet: bool,
     /// Message count when automatic compaction last failed.
     compact_failed_at: Option<usize>,
+    /// Set when automatic compaction freed too little: (the window it was for,
+    /// tokens at which to try again).
+    compact_guard: Option<(u64, u64)>,
+    /// The model the "context window is a guess" warning was given for.
+    window_warned: Option<String>,
     /// The user's hooks (commands run on events).
     pub hooks: Option<Arc<dyn crate::hooks::Hooks>>,
     /// Where model usage is logged (daily budget, reports).
@@ -149,6 +157,8 @@ impl Agent {
             tool_sources: Vec::new(),
             quiet: false,
             compact_failed_at: None,
+            compact_guard: None,
+            window_warned: None,
             hooks: None,
             usage_sink: None,
             budget_warned: (false, false),
@@ -360,7 +370,18 @@ impl Agent {
         self.quiet = true;
         let r = self.stream_response(req, cancel).await;
         self.quiet = false;
-        let (blocks, _, stop) = r?;
+        let (blocks, _, stop) = match r {
+            // Even the older part is too long: shorten its tool output.
+            Err(e) if is_context_error(&format!("{e:#}")) => {
+                crate::compact::shorten_outputs(&mut older, 1000);
+                let req = self.request_for(&older);
+                self.quiet = true;
+                let r = self.stream_response(req, cancel).await;
+                self.quiet = false;
+                r?
+            }
+            r => r?,
+        };
         if stop == StopReason::Cancelled {
             anyhow::bail!("cancelled");
         }
@@ -406,7 +427,60 @@ impl Agent {
             after,
             auto,
         });
+        self.guard_compaction(after, auto);
         Ok((before, after))
+    }
+
+    /// Tokens at which automatic compaction starts.
+    fn compact_trigger(&self) -> f64 {
+        self.config.compaction.threshold * self.config.context_window as f64
+    }
+
+    /// After a compaction that left the context nearly full, hold off the next
+    /// one: otherwise every step or two would compact again.
+    fn guard_compaction(&mut self, after: u64, auto: bool) {
+        let window = self.config.context_window;
+        if window == 0 || (after as f64) < 0.75 * self.compact_trigger() {
+            self.compact_guard = None;
+            return;
+        }
+        if !auto {
+            return;
+        }
+        let ceiling = (window as f64 * self.config.compaction.threshold.max(0.95)) as u64;
+        // With a guessed window, carry on until the provider says it's full.
+        // With a known one, use what's left of it, unless there's nothing left.
+        let resume = if self.config.context_window_guessed || after >= ceiling / 10 * 9 {
+            u64::MAX
+        } else {
+            ceiling
+        };
+        let first = self.compact_guard.is_none_or(|(w, _)| w != window);
+        self.compact_guard = Some((window, resume));
+        if first {
+            let label = &self.config.model_label;
+            self.emit(AgentEvent::Warning(format!(
+                "Compacting freed little: {after} of {window} tokens are still in use, so Pigeon will compact less often. \
+                 If {label} takes more than that, set `context_window` under [models.\"{label}\"] in the config; \
+                 otherwise start a new session or switch to a model with a larger context."
+            )));
+        }
+    }
+
+    /// Say once per model that its context window is a guess.
+    fn warn_guessed_window(&mut self) {
+        let label = self.config.model_label.clone();
+        if !self.config.context_window_guessed
+            || self.config.subagent
+            || self.window_warned.as_ref() == Some(&label)
+        {
+            return;
+        }
+        self.emit(AgentEvent::Warning(format!(
+            "Pigeon doesn't know {label}'s context window and assumes {} tokens. Set `context_window` under [models.\"{label}\"] in the config.",
+            self.config.context_window
+        )));
+        self.window_warned = Some(label);
     }
 
     fn needs_compaction(&self) -> bool {
@@ -415,11 +489,18 @@ impl Agent {
         self.compact_failed_at != Some(self.messages.len())
             && c.auto
             && self.config.context_window > 0
-            && self.context_used() as f64 >= c.threshold * self.config.context_window as f64
+            && {
+                let used = self.context_used();
+                used as f64 >= self.compact_trigger()
+                    && self
+                        .compact_guard
+                        .is_none_or(|(w, at)| w != self.config.context_window || used >= at)
+            }
     }
 
     pub fn clear(&mut self) {
         self.messages.clear();
+        self.compact_guard = None;
         self.last_input_tokens = 0;
         self.record(Record::Clear);
     }
@@ -625,6 +706,7 @@ impl Agent {
         let mut first = Message::user_text(prompt);
         first.content.extend(images.into_iter().map(Block::Image));
         self.push(first);
+        self.warn_guessed_window();
         let mut stop_continues = 0u32;
         let mut context_retry = false;
         let mut last_sig = String::new();
@@ -686,6 +768,14 @@ impl Agent {
                     // Too long for the model: compact and try once more.
                     if !context_retry && is_context_error(&msg) {
                         context_retry = true;
+                        // The guess was too large: less than this fits.
+                        if self.config.context_window_guessed {
+                            self.config.context_window = self
+                                .config
+                                .context_window
+                                .min(self.context_used())
+                                .max(8_000);
+                        }
                         warn!(error = %msg, "context too long; compacting");
                         if self.compact(None, true, &cancel).await.is_ok() {
                             continue;
@@ -696,6 +786,7 @@ impl Agent {
                     return self.finish(StopReason::Other("error".into()), started);
                 }
             };
+            context_retry = false;
             info!(turn, ms = t0.elapsed().as_millis() as u64, stop = %stop.label(), "model response");
 
             let msg = Message::assistant(blocks);
@@ -1333,6 +1424,9 @@ fn is_context_error(msg: &str) -> bool {
         || m.contains("prompt is too long")
         || m.contains("too many tokens")
         || m.contains("maximum context")
+        // DashScope, Gemini.
+        || m.contains("range of input length")
+        || (m.contains("input token count") && m.contains("exceed"))
 }
 
 /// Keep only the newest `keep` images; older ones become a short note

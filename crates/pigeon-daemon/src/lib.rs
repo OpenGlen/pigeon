@@ -1058,6 +1058,8 @@ impl Daemon {
             } else {
                 runtime.context_window(&label).await
             },
+            context_window_guessed: self.0.opts.provider_factory.is_none()
+                && pigeon_config::pricing::window_guessed(&label),
             compaction: {
                 let (auto, threshold, keep_recent_turns) = pigeon_config::compaction(&cfg);
                 pigeon_core::compact::CompactSettings {
@@ -1839,6 +1841,7 @@ impl Daemon {
                 let mut a = agent.lock().await;
                 a.config.vision = v;
                 a.config.context_window = w;
+                a.config.context_window_guessed = pigeon_config::pricing::window_guessed(&l);
             });
         }
         let info = {

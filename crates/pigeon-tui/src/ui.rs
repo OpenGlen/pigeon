@@ -201,8 +201,13 @@ fn status(f: &mut Frame, app: &App, r: Rect) {
     )];
     let ctx = match context_window(&app.model_label) {
         Some(w) => format!(
-            " ctx {} / {} ",
+            " ctx {} / {}{} ",
             human_tokens(app.ctx_tokens),
+            if pigeon_config::pricing::window_guessed(&app.model_label) {
+                "~"
+            } else {
+                ""
+            },
             human_tokens(w)
         ),
         None => format!(" ctx {} ", human_tokens(app.ctx_tokens)),

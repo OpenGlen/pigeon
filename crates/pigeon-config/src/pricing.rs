@@ -36,21 +36,31 @@ pub fn cost(label: &str, usage: &pigeon_core::Usage) -> Option<f64> {
     )
 }
 
-static WINDOWS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, u64>>> =
-    std::sync::OnceLock::new();
+static WINDOWS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, (u64, bool)>>,
+> = std::sync::OnceLock::new();
 
-/// Remember a model's context window once it's been looked up.
-pub fn remember_window(label: &str, tokens: u64) {
+/// Remember a model's context window once it's been looked up, and whether
+/// it's only the default for unknown models.
+pub fn remember_window(label: &str, tokens: u64, guessed: bool) {
     WINDOWS
         .get_or_init(Default::default)
         .lock()
         .unwrap()
-        .insert(label.to_string(), tokens);
+        .insert(label.to_string(), (tokens, guessed));
+}
+
+/// Whether the remembered window is only the default for unknown models.
+pub fn window_guessed(label: &str) -> bool {
+    WINDOWS
+        .get()
+        .and_then(|m| m.lock().unwrap().get(label).copied())
+        .is_some_and(|(_, guessed)| guessed)
 }
 
 /// Context window in tokens, if known (looked up earlier, or from the table).
 pub fn context_window(label: &str) -> Option<u64> {
-    if let Some(w) = WINDOWS
+    if let Some((w, _)) = WINDOWS
         .get()
         .and_then(|m| m.lock().unwrap().get(label).copied())
     {

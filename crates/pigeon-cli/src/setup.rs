@@ -221,6 +221,7 @@ pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> 
         subagent: false,
         budget: cfg.budget.budget(),
         context_window: runtime.context_window(&label).await,
+        context_window_guessed: pigeon_config::pricing::window_guessed(&label),
         compaction: {
             let (auto, threshold, keep_recent_turns) = pigeon_config::compaction(&cfg);
             pigeon_core::compact::CompactSettings {

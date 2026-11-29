@@ -1381,6 +1381,7 @@ impl App {
                     let mut a = agent.lock().await;
                     a.config.vision = v;
                     a.config.context_window = w;
+                    a.config.context_window_guessed = pigeon_config::pricing::window_guessed(&l);
                 });
                 self.model_label = choice.label.clone();
                 self.model_id = choice.model;

@@ -28,6 +28,8 @@ pub fn known_window(kind: Kind, model: &str) -> Option<u64> {
     }
     Some(match () {
         _ if has("gpt-4.1") => 1_000_000,
+        // Alibaba's docs give 1M for this one; other omni models aren't documented.
+        _ if has("qwen3.8-omni-flash") && !has("realtime") => 1_000_000,
         _ if has("gpt-5") => 400_000,
         _ if has("gpt-4o") || has("o3") || has("o4") => 128_000,
         _ if has("qwen-long")
@@ -154,6 +156,14 @@ mod tests {
         assert_eq!(
             known_window(Kind::OpenAiCompat, "anthropic/claude-sonnet-5"),
             Some(1_000_000)
+        );
+        assert_eq!(
+            known_window(Kind::OpenAiCompat, "qwen3.8-omni-flash"),
+            Some(1_000_000)
+        );
+        assert_eq!(
+            known_window(Kind::OpenAiCompat, "qwen3.8-omni-flash-realtime"),
+            None
         );
         assert_eq!(known_window(Kind::OpenAiCompat, "mystery-7b"), None);
     }

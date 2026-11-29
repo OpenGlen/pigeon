@@ -188,3 +188,113 @@ async fn no_compaction_when_off_or_far_from_the_limit() {
     a.run("next".into(), CancellationToken::new()).await;
     assert_eq!(p.requests.lock().unwrap().len(), 1);
 }
+
+/// Many steps in one turn, with a summary too big for the window.
+fn steps(n: usize) -> Vec<Vec<pigeon_core::Event>> {
+    (0..n)
+        .map(|i| {
+            MockProvider::tool_call(
+                &format!("c{i}"),
+                "missing",
+                serde_json::json!({"n": i, "pad": "y".repeat(400)}),
+            )
+        })
+        .collect()
+}
+
+fn warnings(rx: &mut tokio::sync::mpsc::UnboundedReceiver<AgentEvent>) -> (usize, Vec<String>) {
+    let (mut n, mut w) = (0, Vec::new());
+    while let Ok(e) = rx.try_recv() {
+        match e {
+            AgentEvent::Compacted { .. } => n += 1,
+            AgentEvent::Warning(s) => w.push(s),
+            _ => {}
+        }
+    }
+    (n, w)
+}
+
+#[tokio::test]
+async fn ineffective_compaction_does_not_repeat() {
+    for guessed in [true, false] {
+        // The summary alone is 1800 tokens; compaction starts at 2000 of 4000.
+        let mut script = vec![MockProvider::text(&"s".repeat(7200))];
+        script.extend(steps(6));
+        script.push(MockProvider::text("final"));
+        let p = Arc::new(MockProvider::new(script));
+        let (mut a, mut rx) = agent(p, 4000);
+        a.config.context_window_guessed = guessed;
+        a.run("next".into(), CancellationToken::new()).await;
+        assert_eq!(a.messages.last().unwrap().text(), "final");
+        let (n, w) = warnings(&mut rx);
+        assert_eq!(n, 1, "guessed: {guessed}");
+        assert_eq!(
+            w.iter().filter(|w| w.contains("freed little")).count(),
+            1,
+            "{w:?}"
+        );
+        assert_eq!(
+            w.iter().filter(|w| w.contains("doesn't know")).count(),
+            guessed as usize,
+            "{w:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_known_window_compacts_again_when_nearly_full() {
+    let mut script = vec![MockProvider::text(&"s".repeat(7200))];
+    script.extend(steps(1));
+    script.push(MockProvider::tool_call(
+        "big",
+        "missing",
+        serde_json::json!({"pad": "y".repeat(8000)}),
+    ));
+    script.push(MockProvider::text(SUMMARY));
+    script.push(MockProvider::text("final"));
+    let p = Arc::new(MockProvider::new(script));
+    let (mut a, mut rx) = agent(p, 4000);
+    a.run("next".into(), CancellationToken::new()).await;
+    let (n, _) = warnings(&mut rx);
+    assert_eq!(n, 2);
+}
+
+#[tokio::test]
+async fn recovers_from_more_than_one_overflow_and_lowers_a_guess() {
+    let mut script = vec![MockProvider::context_error(), MockProvider::text(SUMMARY)];
+    script.extend(steps(2));
+    script.push(MockProvider::context_error());
+    script.push(MockProvider::text(SUMMARY));
+    script.push(MockProvider::text("final"));
+    let p = Arc::new(MockProvider::new(script));
+    let (mut a, mut rx) = agent(p, 128_000);
+    a.config.context_window_guessed = true;
+    // Enough to keep the window above its 8k floor.
+    a.messages[0] = Message::user_text("x".repeat(80_000));
+    a.run("next".into(), CancellationToken::new()).await;
+    assert_eq!(a.messages.last().unwrap().text(), "final");
+    assert_eq!(warnings(&mut rx).0, 2);
+    assert!(a.config.context_window < 30_000);
+}
+
+#[tokio::test]
+async fn shortens_tool_output_when_the_summary_request_overflows() {
+    let p = Arc::new(MockProvider::new(vec![
+        MockProvider::context_error(),
+        MockProvider::context_error(),
+        MockProvider::text(SUMMARY),
+        MockProvider::text("final"),
+    ]));
+    let (mut a, _) = agent(p.clone(), 1_000_000);
+    a.messages[0].content.push(pigeon_core::Block::ToolResult {
+        id: "t".into(),
+        output: "é".repeat(5000),
+        is_error: false,
+        images: vec![],
+    });
+    a.run("next".into(), CancellationToken::new()).await;
+    assert_eq!(a.messages.last().unwrap().text(), "final");
+    let reqs = p.requests.lock().unwrap();
+    let len = |i: usize| -> usize { reqs[i].messages.iter().map(|m| m.char_len()).sum() };
+    assert!(len(2) + 3000 < len(1), "{} {}", len(1), len(2));
+}

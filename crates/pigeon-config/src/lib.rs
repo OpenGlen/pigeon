@@ -722,24 +722,33 @@ pub fn computer_options(cfg: &Config) -> Option<(bool, u64)> {
     ))
 }
 
+/// Assumed for models nothing is known about. If it's too large, the agent
+/// compacts and retries when the provider rejects the request.
+pub const DEFAULT_WINDOW: u64 = 128_000;
+
 /// The model's context window: config, then what the provider reports, then a
-/// table of known models, then 32k. Remembered for `pricing::context_window`.
+/// table of known models, then [`DEFAULT_WINDOW`] (a guess, see
+/// `pricing::window_guessed`). Remembered for `pricing::context_window`.
 pub async fn model_context_window(
     cfg: &Config,
     choice: &ModelChoice,
     http: &pigeon_providers::reqwest::Client,
 ) -> u64 {
+    let mut guessed = false;
     let w = match cfg.models.get(&choice.label).and_then(|m| m.context_window) {
         Some(w) => w,
         None => {
             match pigeon_providers::limits::probe_window(&choice.spec, &choice.model, http).await {
                 Some(w) => w,
                 None => pigeon_providers::limits::known_window(choice.spec.kind, &choice.model)
-                    .unwrap_or(32_000),
+                    .unwrap_or_else(|| {
+                        guessed = true;
+                        DEFAULT_WINDOW
+                    }),
             }
         }
     };
-    pricing::remember_window(&choice.label, w);
+    pricing::remember_window(&choice.label, w, guessed);
     w
 }
 

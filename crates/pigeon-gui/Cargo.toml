@@ -36,6 +36,7 @@ notify-rust = "4"
 image.workspace = true
 
 [dev-dependencies]
+pigeon-tickets.workspace = true
 # Offscreen rendering for snapshot tests (no window on screen).
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false, features = ["test-support", "wayland"] }

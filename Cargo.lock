@@ -6984,6 +6984,7 @@ dependencies = [
  "pigeon-core",
  "pigeon-hooks",
  "pigeon-protocol",
+ "pigeon-tickets",
  "serde",
  "serde_json",
  "tokio",

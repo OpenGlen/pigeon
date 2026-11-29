@@ -548,3 +548,61 @@ fn snapshot_plan_card() {
         view.into()
     });
 }
+
+fn board_tickets() -> Vec<pigeon_protocol::tickets::Ticket> {
+    use pigeon_protocol::tickets::TicketStatus;
+    let db = pigeon_tickets::Tickets::in_memory().unwrap();
+    let root = db.create("/home/user/work/shop", &plan_draft()).unwrap();
+    let mut second = plan_draft();
+    second.title = "Faster checkout".into();
+    let second = db
+        .create("/home/user/work/shop", &second.following(None))
+        .unwrap();
+    let t = db.tree(second).unwrap();
+    db.set_status(t[1].id, TicketStatus::Done).unwrap();
+    let mut all = db.list(None).unwrap();
+    // As if sessions worked on it.
+    let t = db.tree(root).unwrap();
+    for k in &mut all {
+        if k.id == t[1].id {
+            k.status = TicketStatus::Running;
+            k.lane = pigeon_protocol::tickets::Lane::InProgress;
+        }
+        if k.root == second && k.title == "Settings toggle" {
+            k.status = TicketStatus::NeedsYou;
+            k.lane = pigeon_protocol::tickets::Lane::NeedsYou;
+            k.note = "It ran out of turns".into();
+        }
+    }
+    all
+}
+
+#[test]
+#[ignore = "renders with the GPU; run with --ignored"]
+fn snapshot_board() {
+    let tickets = board_tickets();
+    let find = |title: &str| tickets.iter().find(|t| t.title == title).unwrap().id;
+    for (name, open) in [
+        ("board", None),
+        ("board-step", Some(find("Logo variant"))),
+        ("board-plan", Some(find("Add dark mode"))),
+    ] {
+        let tickets = tickets.clone();
+        render(name, 1280.0, 800.0, move |window, cx| {
+            let store = cx.new(|_| {
+                let mut s = Store::offline();
+                let mut a = agent("a1", "Add dark mode", None);
+                a.status = pigeon_protocol::AgentStatus::Done;
+                s.agents.push(a);
+                s.tickets = tickets;
+                s
+            });
+            let shell = cx.new(|cx| crate::views::shell::Shell::with_store(store, window, cx));
+            shell.update(cx, |s, cx| {
+                s.open_agent("a1".into(), window, cx);
+                s.open_board(open, window, cx);
+            });
+            shell.into()
+        });
+    }
+}

@@ -76,6 +76,8 @@ pub enum Route {
     /// A live session.
     Agent(String),
     Approvals,
+    /// The current project's tickets.
+    Board,
     /// A saved session, read-only (with "Continue this session").
     Replay(String),
     Settings,
@@ -87,6 +89,7 @@ impl Route {
             Route::Home => "Start",
             Route::Agent(_) | Route::Replay(_) => "Sessions",
             Route::Approvals => "Approvals",
+            Route::Board => "Tickets",
             Route::Settings => "Settings",
         }
     }
@@ -143,6 +146,7 @@ pub struct Shell {
     approvals: Entity<ApprovalsView>,
     approvals_focus: FocusHandle,
     replay: Option<Entity<ReplayView>>,
+    board: Entity<crate::views::kanban::BoardView>,
     settings: Entity<SettingsView>,
     palette: Option<Entity<PaletteView>>,
     /// Project groups showing all their earlier sessions.
@@ -212,6 +216,27 @@ impl Shell {
             },
         )
         .detach();
+        let board = {
+            let st = store.clone();
+            cx.new(|cx| crate::views::kanban::BoardView::new(st, cx))
+        };
+        cx.subscribe_in(
+            &board,
+            window,
+            |this, _, ev: &crate::views::kanban::BoardEvent, window, cx| {
+                let crate::views::kanban::BoardEvent::OpenSession { agent, path } = ev;
+                // Live sessions open; ended ones are shown read-only.
+                let live = agent
+                    .clone()
+                    .filter(|a| this.store.read(cx).agent(a).is_some());
+                match (live, path) {
+                    (Some(a), _) => this.open_agent(a, window, cx),
+                    (None, Some(p)) => this.open_replay(p.clone(), cx),
+                    _ => {}
+                }
+            },
+        )
+        .detach();
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
         // Expire toasts.
         cx.spawn(async move |this, cx| {
@@ -241,6 +266,7 @@ impl Shell {
             approvals,
             approvals_focus: cx.focus_handle(),
             replay: None,
+            board,
             settings,
             palette: None,
             expanded: HashSet::new(),
@@ -280,10 +306,22 @@ impl Shell {
             Route::Approvals => window.focus(&self.approvals_focus, cx),
             Route::Settings => self.settings.update(cx, |v, cx| v.refresh(cx)),
             Route::Home => self.store.update(cx, |s, cx| s.refresh_history(cx)),
+            Route::Board => {
+                let p = self.current_project(cx);
+                self.board.update(cx, |b, cx| b.show(p, cx));
+            }
             _ => {}
         }
         self.route = route;
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn open_board(&mut self, ticket: Option<i64>, window: &mut Window, cx: &mut Context<Self>) {
+        self.go(Route::Board, window, cx);
+        if let Some(id) = ticket {
+            self.board.update(cx, |b, _| b.open_ticket(id));
+        }
     }
 
     fn settings_at(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
@@ -442,6 +480,12 @@ impl Shell {
                 "Go to Approvals",
                 "Ctrl 2",
                 Action::Go(Route::Approvals),
+            ),
+            cmd(
+                IconName::LayoutDashboard,
+                "Tickets",
+                "",
+                Action::Go(Route::Board),
             ),
             cmd(
                 IconName::Settings,
@@ -925,6 +969,9 @@ impl Shell {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.project = Some(p.clone());
                     this.switcher_open = false;
+                    if this.route == Route::Board {
+                        this.board.update(cx, |b, cx| b.show(p.clone(), cx));
+                    }
                     cx.notify();
                 }))
                 .child(ui::dot(dot))
@@ -1153,6 +1200,18 @@ impl Shell {
                     .gap(px(2.))
                     .border_t_1()
                     .border_color(t.line)
+                    .child(
+                        self.side_link(
+                            "side-board",
+                            IconName::LayoutDashboard,
+                            "Tickets",
+                            self.route == Route::Board,
+                            None,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.go(Route::Board, window, cx)),
+                        ),
+                    )
                     .child(
                         self.side_link(
                             "side-approvals",
@@ -1492,6 +1551,7 @@ impl Render for Shell {
                 None => self.home(cx),
             },
             Route::Settings => self.settings.clone().into_any_element(),
+            Route::Board => self.board.clone().into_any_element(),
             Route::Approvals => div()
                 .size_full()
                 .key_context("Approvals")

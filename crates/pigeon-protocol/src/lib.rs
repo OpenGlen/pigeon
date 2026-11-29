@@ -14,6 +14,8 @@ use serde_json::Value;
 /// Bumped when a change breaks older clients.
 pub const PROTOCOL_VERSION: u32 = 1;
 
+pub mod tickets;
+
 pub mod methods {
     pub const DAEMON_STATUS: &str = "daemon.status";
     pub const DAEMON_SHUTDOWN: &str = "daemon.shutdown";
@@ -67,6 +69,16 @@ pub mod methods {
     pub const MEMORY_ADD: &str = "memory.add";
     /// `{project, name, global}`.
     pub const MEMORY_DELETE: &str = "memory.delete";
+    /// `ListTickets` → `[Ticket]`
+    pub const TICKETS_LIST: &str = "tickets.list";
+    /// `TicketRef` → the ticket's whole tree, main ticket first
+    pub const TICKETS_GET: &str = "tickets.get";
+    /// `ApprovePlan` → the main `Ticket`
+    pub const TICKETS_APPROVE: &str = "tickets.approve";
+    /// `UpdateTicket`
+    pub const TICKETS_UPDATE: &str = "tickets.update";
+    /// `ResolveBlocker`
+    pub const TICKETS_RESOLVE: &str = "tickets.resolve_blocker";
     /// Stop computer use now (stops the agent's turn).
     pub const COMPUTER_STOP: &str = "computer.stop";
 }
@@ -86,6 +98,8 @@ pub mod kinds {
     /// `data`: `{id, answer}`
     pub const QUESTION_RESOLVED: &str = "question.resolved";
     pub const APPROVAL_RESOLVED: &str = "approval.resolved";
+    /// `data`: [`crate::tickets::TicketsChanged`]
+    pub const TICKET_UPDATED: &str = "ticket.updated";
     pub const FILE_CONFLICT: &str = "file.conflict";
     /// The client fell behind and missed events; it should re-fetch lists.
     pub const LAGGED: &str = "lagged";
@@ -256,6 +270,9 @@ pub struct AgentInfo {
     /// The agent's task list (`todo_write`).
     #[serde(default)]
     pub todos: Vec<pigeon_core::Todo>,
+    /// A finished plan waiting for the user's approval.
+    #[serde(default)]
+    pub plan: Option<pigeon_core::plan::PlanDraft>,
     /// The agent's MCP servers.
     #[serde(default)]
     pub mcp: Vec<McpState>,

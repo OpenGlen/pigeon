@@ -515,3 +515,36 @@ fn snapshot_model_picker() {
         });
     }
 }
+
+fn plan_draft() -> pigeon_core::plan::PlanDraft {
+    pigeon_core::plan::PlanDraft::from_input(&json!({"title": "Add dark mode", "plan": "# Dark mode\n\nThe complete plan.", "steps": [
+        {"key": "tokens", "title": "Theme tokens", "details": "Add dark values", "files": ["src/tokens.rs"], "depends_on": [],
+         "substeps": [{"title": "tokens.rs: add dark values"}, {"title": "test: contrast"}]},
+        {"key": "toggle", "title": "Settings toggle", "files": ["src/settings.rs"], "depends_on": ["tokens"], "substeps": []},
+        {"key": "logo", "title": "Logo variant", "files": ["assets/logo.svg"], "depends_on": [], "substeps": [], "blockers": ["the dark logo file"]}
+    ]}))
+    .unwrap()
+    .following(None)
+}
+
+#[test]
+#[ignore = "renders with the GPU; run with --ignored"]
+fn snapshot_plan_card() {
+    render("plan-card", 1280.0, 800.0, |window, cx| {
+        let store = cx.new(|_| {
+            let mut s = Store::offline();
+            let mut a = agent("a1", "Add dark mode", None);
+            a.status = pigeon_protocol::AgentStatus::Done;
+            a.plan = Some(plan_draft());
+            s.agents.push(a);
+            let mut tl = Timeline::default();
+            tl.loaded = true;
+            tl.items.push(Item::User("Plan a dark mode".into()));
+            tl.items.push(Item::Assistant("Here is the plan.".into()));
+            s.timelines.insert("a1".into(), tl);
+            s
+        });
+        let view = cx.new(|cx| crate::views::agent::AgentView::new(store, "a1".into(), window, cx));
+        view.into()
+    });
+}

@@ -1,0 +1,19 @@
+[package]
+name = "pigeon-tickets"
+description = "Pigeon's tickets: approved plans, their steps and who works on them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pigeon-core.workspace = true
+pigeon-protocol.workspace = true
+rusqlite.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

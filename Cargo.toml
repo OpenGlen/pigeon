@@ -21,6 +21,7 @@ pigeon-tui = { path = "crates/pigeon-tui" }
 pigeon-protocol = { path = "crates/pigeon-protocol" }
 pigeon-daemon = { path = "crates/pigeon-daemon" }
 pigeon-client = { path = "crates/pigeon-client" }
+pigeon-tickets = { path = "crates/pigeon-tickets" }
 pigeon-mcp = { path = "crates/pigeon-mcp" }
 pigeon-lsp = { path = "crates/pigeon-lsp" }
 pigeon-dap = { path = "crates/pigeon-dap" }

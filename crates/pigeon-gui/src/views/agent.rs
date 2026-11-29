@@ -674,6 +674,101 @@ impl AgentView {
         col
     }
 
+    /// A finished plan: make tickets of it, or go on planning.
+    fn plan_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = tokens();
+        let store = self.store.read(cx);
+        let info = store.agent(&self.id)?;
+        let p = info.plan.clone()?;
+        let key = (p.id.clone(), p.revision);
+        if info.status.is_active() || store.plans_hidden.contains(&key) {
+            return None;
+        }
+        let mut steps = v_flex().gap(px(5.));
+        for (i, s) in p.steps.iter().enumerate() {
+            steps = steps.child(
+                h_flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .w(px(18.))
+                            .flex_none()
+                            .text_color(t.dim)
+                            .child(format!("{}", i + 1)),
+                    )
+                    .child(div().flex_1().min_w_0().child(s.title.clone()))
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(px(260.))
+                            .text_size(px(12.))
+                            .text_color(if s.blockers.is_empty() {
+                                t.dim
+                            } else {
+                                t.yellow
+                            })
+                            .child(p.step_note(i)),
+                    ),
+            );
+        }
+        let subs: usize = p.steps.iter().map(|s| s.substeps.len()).sum();
+        let order = if p.from_checklist {
+            "One step after another, as the plan doesn't say what depends on what".to_string()
+        } else {
+            format!("Order: {}", p.order())
+        };
+        let (agent, plan) = (self.id.clone(), p.clone());
+        Some(
+            v_flex()
+                .gap(px(10.))
+                .p(px(14.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(t.line2)
+                .bg(t.s2)
+                .child(
+                    v_flex()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("Plan: {}", p.title)),
+                        )
+                        .child(div().text_size(px(12.)).text_color(t.dim).child(format!(
+                            "1 main ticket, {} step tickets, {subs} sub-steps",
+                            p.steps.len()
+                        ))),
+                )
+                .child(steps)
+                .child(div().text_size(px(12.)).text_color(t.muted).child(order))
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .child(
+                            Button::new("plan-create")
+                                .primary()
+                                .label("Create tickets")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.store
+                                        .update(cx, |s, cx| s.approve_plan(&agent, &plan, cx));
+                                })),
+                        )
+                        .child(Button::new("plan-keep").label("Keep planning").on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                let key = key.clone();
+                                this.store.update(cx, |s, cx| {
+                                    s.plans_hidden.insert(key);
+                                    cx.notify();
+                                });
+                                this.focus_composer(window, cx);
+                            }),
+                        )),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn approval_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = tokens();
         let p = self.store.read(cx).pending_for(&self.id)?.clone();
@@ -1493,6 +1588,9 @@ impl Render for AgentView {
                     .child(text.clone())
                     .into_any_element(),
             });
+        }
+        if let Some(card) = self.plan_card(cx) {
+            tl = tl.child(card);
         }
         if let Some(card) = self.approval_card(cx) {
             tl = tl.child(card);

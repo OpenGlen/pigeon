@@ -303,6 +303,38 @@ impl PlanDraft {
         Ok(out)
     }
 
+    /// What a step waits for, as the user reads it: "after 1, 2 · needs: a key".
+    pub fn step_note(&self, i: usize) -> String {
+        let s = &self.steps[i];
+        let mut out = Vec::new();
+        let after: Vec<usize> = (0..self.steps.len())
+            .filter(|&j| s.depends_on.contains(&self.steps[j].key))
+            .map(|j| j + 1)
+            .collect();
+        if after.len() > 1 && after.len() == self.steps.len() - 1 {
+            out.push("after all others".to_string());
+        } else if !after.is_empty() {
+            let l: Vec<String> = after.iter().map(usize::to_string).collect();
+            out.push(format!("after {}", l.join(", ")));
+        }
+        out.extend(s.blockers.iter().map(|b| format!("needs: {b}")));
+        out.join(" · ")
+    }
+
+    /// The order of work in one line: "1, 3 together → 2 → 4".
+    pub fn order(&self) -> String {
+        self.waves()
+            .unwrap_or_default()
+            .iter()
+            .map(|w| {
+                let l: Vec<String> = w.iter().map(|i| (i + 1).to_string()).collect();
+                let together = if w.len() > 1 { " together" } else { "" };
+                format!("{}{together}", l.join(", "))
+            })
+            .collect::<Vec<_>>()
+            .join(" → ")
+    }
+
     /// The plan as a task list.
     pub fn todos(&self) -> Vec<Todo> {
         self.steps
@@ -359,6 +391,10 @@ mod tests {
         assert_eq!(d.steps[3].depends_on, ["tokens", "toggle", "logo"]);
         assert_eq!(d.waves().unwrap(), vec![vec![0, 2], vec![1], vec![3]]);
         assert_eq!(d.todos()[0].subtasks.len(), 2);
+        assert_eq!(d.order(), "1, 3 together → 2 → 4");
+        assert_eq!(d.step_note(1), "after 1");
+        assert_eq!(d.step_note(2), "needs: the dark logo file");
+        assert_eq!(d.step_note(3), "after all others");
         let back: PlanDraft = serde_json::from_value(serde_json::to_value(&d).unwrap()).unwrap();
         assert_eq!(back, d);
     }

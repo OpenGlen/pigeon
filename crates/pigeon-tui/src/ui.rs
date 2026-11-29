@@ -522,15 +522,25 @@ fn chat_lines(app: &App, w: usize) -> Vec<Line<'static>> {
                     Level::Warn => ("! ", t.warn),
                     Level::Error => ("✕ ", t.error),
                 };
-                out.extend(wrap(
-                    vec![Span::styled(text.clone(), Style::default().fg(color))],
-                    w,
-                    vec![Span::styled(
-                        format!("  {mark}"),
-                        Style::default().fg(color),
-                    )],
-                    vec![Span::raw("    ")],
-                ));
+                for (i, line) in text.lines().enumerate() {
+                    // The first line has the mark; indented lines stay indented.
+                    let body = line.trim_start();
+                    let pad = " ".repeat(line.len() - body.len());
+                    let first = if i == 0 {
+                        vec![Span::styled(
+                            format!("  {mark}"),
+                            Style::default().fg(color),
+                        )]
+                    } else {
+                        vec![Span::raw(format!("    {pad}"))]
+                    };
+                    out.extend(wrap(
+                        vec![Span::styled(body.to_string(), Style::default().fg(color))],
+                        w,
+                        first,
+                        vec![Span::raw(format!("    {pad}"))],
+                    ));
+                }
             }
             Item::Tool(tool) => {
                 let selected = app.selected_tool == Some(idx);
@@ -1540,6 +1550,45 @@ fn overlay(f: &mut Frame, app: &App, area: Rect) {
                 l,
                 "↑↓ choose · Enter save · Esc cancel",
                 Some(*sel + 2),
+            )
+        }
+        Overlay::Plan { sel } => {
+            let mut l = Vec::new();
+            if let Some(p) = &app.plan {
+                l.push(Line::from(Span::styled(
+                    clip(&p.title, 90),
+                    Style::default().fg(t.fg).add_modifier(Modifier::BOLD),
+                )));
+                l.push(Line::default());
+                for (i, s) in p.steps.iter().enumerate() {
+                    l.push(Line::from(vec![
+                        Span::styled(format!("{:>3}  {:<50}", i + 1, clip(&s.title, 49)), norm),
+                        Span::styled(clip(&p.step_note(i), 36), dim),
+                    ]));
+                }
+                l.push(Line::default());
+                l.push(Line::from(Span::styled(
+                    if p.from_checklist {
+                        "One step after another: the plan doesn't say what depends on what.".into()
+                    } else {
+                        clip(&format!("Order: {}", p.order()), 90)
+                    },
+                    dim,
+                )));
+                l.push(Line::default());
+            }
+            for (i, o) in ["Create tickets", "Keep planning"].iter().enumerate() {
+                l.push(Line::from(Span::styled(
+                    format!("{} {o}", if i == *sel { "❯" } else { " " }),
+                    if i == *sel { sel_st } else { norm },
+                )));
+            }
+            let line = l.len().saturating_sub(2) + *sel;
+            (
+                "Plan ready",
+                l,
+                "↑↓ choose · Enter confirm · Esc later (/plan)",
+                Some(line),
             )
         }
         Overlay::BypassConfirm { sel } => {

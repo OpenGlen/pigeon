@@ -5,6 +5,7 @@
 use std::sync::atomic::Ordering;
 
 use anyhow::{Result, bail};
+use pigeon_protocol::tickets::{ApprovePlan, ListTickets, ResolveBlocker, TicketRef, UpdateTicket};
 use pigeon_protocol::{
     AgentRef, AnswerApproval, CreateAgent, EventEnvelope, History, Notification, ProjectRef,
     Request, Response, RuleChange, SendMessage, SetMode, SetModel, Subscribe, codes, encode, kinds,
@@ -78,6 +79,27 @@ async fn dispatch(
                 let days = p["days"].as_u64().unwrap_or(7).clamp(1, 366) as u32;
                 serde_json::to_value(d.usage_report(days, p["by"].as_str().unwrap_or("day")))
                     .unwrap()
+            }
+            methods::TICKETS_LIST => {
+                let p: ListTickets = params(req.params)?;
+                to(d.tickets(p.project.as_deref()).map(|t| json!(t)))?
+            }
+            methods::TICKETS_GET => {
+                let p: TicketRef = params(req.params)?;
+                to(d.ticket_tree(p.id).map(|t| json!(t)))?
+            }
+            methods::TICKETS_APPROVE => {
+                let p: ApprovePlan = params(req.params)?;
+                to(d.approve_plan(p).map(|t| json!(t)))?
+            }
+            methods::TICKETS_UPDATE => {
+                let p: UpdateTicket = params(req.params)?;
+                to(d.update_ticket(p.id, &p.status).map(|t| json!(t)))?
+            }
+            methods::TICKETS_RESOLVE => {
+                let p: ResolveBlocker = params(req.params)?;
+                to(d.resolve_blocker(p.blocker, p.resolved)
+                    .map(|_| json!({"ok": true})))?
             }
             methods::AGENTS_COMPACT => {
                 let p: Value = params(req.params)?;
@@ -270,6 +292,7 @@ fn wanted(e: &EventEnvelope, agent: &Option<String>) -> bool {
             e.agent_id.as_deref() == Some(a.as_str())
                 || e.kind.starts_with("approval.")
                 || e.kind == kinds::FILE_CONFLICT
+                || e.kind == kinds::TICKET_UPDATED
         }
     }
 }

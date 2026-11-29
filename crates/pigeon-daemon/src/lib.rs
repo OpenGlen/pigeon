@@ -4,6 +4,7 @@
 pub mod bus;
 pub mod ledger;
 pub mod server;
+mod tickets;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -109,6 +110,7 @@ pub struct Inner {
     questions: Mutex<BTreeMap<String, PendingQuestion>>,
     pub bus: Arc<Bus>,
     ledger: Ledger,
+    tickets: pigeon_tickets::Tickets,
     file_guard: Arc<FileGuard>,
     pub clients: AtomicUsize,
     started: chrono::DateTime<chrono::Local>,
@@ -165,6 +167,11 @@ impl Daemon {
         } else {
             Ledger::open(&opts.dirs.data.join("ledger.sqlite"))?
         };
+        let tickets = if opts.memory_ledger {
+            pigeon_tickets::Tickets::in_memory()?
+        } else {
+            pigeon_tickets::Tickets::open(&opts.dirs.data.join("tickets.db"))?
+        };
         let bus = Arc::new(Bus::default());
         let file_guard = Arc::new(FileGuard::default());
         let b2 = bus.clone();
@@ -182,6 +189,7 @@ impl Daemon {
             questions: Mutex::new(BTreeMap::new()),
             bus,
             ledger,
+            tickets,
             file_guard,
             clients: AtomicUsize::new(0),
             started: chrono::Local::now(),
@@ -1194,6 +1202,7 @@ impl Daemon {
                 .as_deref()
                 .map(session::load_todos)
                 .unwrap_or_default(),
+            plan: resume.as_deref().and_then(session::load_plan),
             mcp: mcp
                 .as_ref()
                 .map(|h| h.statuses().iter().map(mcp_state).collect())
@@ -1465,6 +1474,10 @@ impl Daemon {
                 }
                 AgentEvent::Todos(t) => {
                     slot.info.todos = t.clone();
+                    changed = true;
+                }
+                AgentEvent::Plan(p) => {
+                    slot.info.plan = Some((**p).clone());
                     changed = true;
                 }
                 AgentEvent::Diagnostics(d) => {

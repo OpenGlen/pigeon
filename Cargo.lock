@@ -6933,6 +6933,7 @@ dependencies = [
  "pigeon-mcp",
  "pigeon-protocol",
  "pigeon-providers",
+ "pigeon-tickets",
  "pigeon-tools",
  "rusqlite",
  "serde",
@@ -7082,6 +7083,20 @@ dependencies = [
  "tokio",
  "tracing",
  "wiremock",
+]
+
+[[package]]
+name = "pigeon-tickets"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "pigeon-core",
+ "pigeon-protocol",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]

@@ -62,6 +62,10 @@ pub struct Store {
     pub projects: Vec<ProjectSummary>,
     pub sessions: Vec<SessionSummary>,
     pub providers: Vec<ProviderSummary>,
+    /// Every project's tickets.
+    pub tickets: Vec<pigeon_protocol::tickets::Ticket>,
+    /// Plans the user put off, by (id, revision).
+    pub plans_hidden: std::collections::HashSet<(String, u32)>,
     pub providers_loading: bool,
     /// Changes whenever `settings` was read or a save failed.
     pub settings_rev: u64,
@@ -113,6 +117,8 @@ impl Store {
             projects: Vec::new(),
             sessions: Vec::new(),
             providers: Vec::new(),
+            tickets: Vec::new(),
+            plans_hidden: Default::default(),
             providers_loading: false,
             settings_rev: 0,
             rules: Vec::new(),
@@ -142,6 +148,7 @@ impl Store {
                         let _ = this.update(cx, |s, cx| {
                             s.refresh(cx);
                             s.refresh_history(cx);
+                            s.refresh_tickets(cx);
                             s.refresh_providers(cx);
                             s.refresh_skills(None, cx);
                             s.call(
@@ -207,6 +214,10 @@ impl Store {
             let r = fut.await;
             let _ = this.update(cx, |s, cx| match r {
                 Ok(v) => done(s, v, cx),
+                Err(e) if format!("{e:#}").contains("unknown method") => s.toast(
+                    "The running session service is older than this app. Restart it: pigeon daemon stop",
+                    cx,
+                ),
                 Err(e) => s.toast(format!("{e:#}"), cx),
             });
         })
@@ -242,6 +253,60 @@ impl Store {
             },
         );
         self.refresh_summary(cx);
+    }
+
+    // -------------------------------------------------------------- tickets
+
+    pub fn refresh_tickets(&mut self, cx: &mut Context<Self>) {
+        if self.backend.is_none() {
+            return; // loaded on connect
+        }
+        self.call(
+            methods::TICKETS_LIST,
+            json!({}),
+            cx,
+            |s, v: Vec<pigeon_protocol::tickets::Ticket>, cx| {
+                s.tickets = v;
+                cx.notify();
+            },
+        );
+    }
+
+    /// Create the tickets of the plan the user is looking at.
+    pub fn approve_plan(
+        &mut self,
+        agent: &str,
+        plan: &pigeon_core::plan::PlanDraft,
+        cx: &mut Context<Self>,
+    ) {
+        self.call(
+            methods::TICKETS_APPROVE,
+            json!({"agent_id": agent, "draft_id": plan.id, "revision": plan.revision}),
+            cx,
+            |s, t: pigeon_protocol::tickets::Ticket, cx| {
+                s.toast(format!("Created {} {}", t.label(), t.title), cx);
+                s.refresh_tickets(cx);
+            },
+        );
+    }
+
+    /// Move a ticket by hand: `open`, `done` or `cancelled`.
+    pub fn set_ticket(&mut self, id: i64, status: &str, cx: &mut Context<Self>) {
+        self.call(
+            methods::TICKETS_UPDATE,
+            json!({"id": id, "status": status}),
+            cx,
+            |s, _: Value, cx| s.refresh_tickets(cx),
+        );
+    }
+
+    pub fn resolve_blocker(&mut self, blocker: i64, resolved: bool, cx: &mut Context<Self>) {
+        self.call(
+            methods::TICKETS_RESOLVE,
+            json!({"blocker": blocker, "resolved": resolved}),
+            cx,
+            |s, _: Value, cx| s.refresh_tickets(cx),
+        );
     }
 
     /// Projects and recent sessions (for the Projects and Sessions screens).
@@ -576,7 +641,11 @@ impl Store {
                 let path = e.data["path"].as_str().unwrap_or("a file");
                 self.toast = Some((format!("Two sessions edited {path}"), Instant::now()));
             }
-            kinds::LAGGED => self.refresh(cx),
+            kinds::TICKET_UPDATED => self.refresh_tickets(cx),
+            kinds::LAGGED => {
+                self.refresh(cx);
+                self.refresh_tickets(cx);
+            }
             _ => {}
         }
         cx.notify();

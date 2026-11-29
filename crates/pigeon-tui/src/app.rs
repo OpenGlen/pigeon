@@ -189,6 +189,10 @@ pub enum Overlay {
     BypassConfirm {
         sel: usize,
     },
+    /// A finished plan: make tickets of it?
+    Plan {
+        sel: usize,
+    },
     /// `# note`: where to save it.
     Remember {
         text: String,
@@ -212,6 +216,8 @@ pub struct Popup {
 pub const COMMANDS: &[(&str, &str)] = &[
     ("/model", "switch model or provider"),
     ("/mode", "change permission mode"),
+    ("/plan", "the plan waiting for approval"),
+    ("/tickets", "this project's tickets"),
     ("/theme", "change theme"),
     ("/resume", "open a previous session"),
     (
@@ -322,6 +328,9 @@ pub struct App {
     pub todos: Vec<pigeon_core::Todo>,
     /// The plan waiting for approval.
     pub plan: Option<pigeon_core::plan::PlanDraft>,
+    event_tx: tokio::sync::mpsc::UnboundedSender<AgentEvent>,
+    /// Not shown to the user yet.
+    pub plan_new: bool,
     pub question: Option<QuestionState>,
     /// Skills for this project (`/name` starts one).
     pub skills: Vec<pigeon_core::skills::SkillEntry>,
@@ -439,6 +448,7 @@ impl App {
         );
         let perms = agent.permissions.clone();
         let plan = agent.plan.clone();
+        let event_tx = agent.events_sender();
         let model_label = agent.config.model_label.clone();
         let model_id = agent.config.model.clone();
         let session_id = agent.session_id().unwrap_or("").to_string();
@@ -523,6 +533,8 @@ impl App {
             remote: None,
             todos,
             plan,
+            plan_new: false,
+            event_tx,
             question: None,
             skills: Vec::new(),
             mcp: None,
@@ -1040,6 +1052,10 @@ impl App {
                     self.computer = None;
                 }
                 self.busy = false;
+                if self.plan_new && self.overlay.is_none() {
+                    self.plan_new = false;
+                    self.overlay = Some(Overlay::Plan { sel: 0 });
+                }
                 self.streaming = false;
                 self.cancel = None;
                 self.ask = None;
@@ -1119,7 +1135,10 @@ impl App {
                 }
                 self.todos = t;
             }
-            AgentEvent::Plan(p) => self.plan = Some(*p),
+            AgentEvent::Plan(p) => {
+                self.plan = Some(*p);
+                self.plan_new = true;
+            }
             AgentEvent::TurnStarted { .. } | AgentEvent::RequestSent { .. } => {}
         }
     }
@@ -1278,6 +1297,99 @@ impl App {
         }));
     }
 
+    /// The service: the attached one, or the one on this computer (started if needed).
+    async fn service(
+        remote: Option<Arc<pigeon_client::Client>>,
+    ) -> anyhow::Result<Arc<pigeon_client::Client>> {
+        match remote {
+            Some(c) => Ok(c),
+            None => Ok(Arc::new(
+                pigeon_client::Client::connect_or_start(&pigeon_protocol::default_endpoint())
+                    .await?,
+            )),
+        }
+    }
+
+    /// Where background work reports to this screen.
+    fn events_tx(&self) -> tokio::sync::mpsc::UnboundedSender<AgentEvent> {
+        match &self.remote {
+            Some(r) => r.tx.clone(),
+            None => self.event_tx.clone(),
+        }
+    }
+
+    fn approve_plan(&mut self) {
+        let Some(plan) = self.plan.take() else { return };
+        let agent_id = self.remote.as_ref().and_then(|r| r.id());
+        let client = self.remote.as_ref().map(|r| r.client.clone());
+        let agent = self.agent.clone();
+        let tx = self.events_tx();
+        let project = self.cwd.display().to_string();
+        tokio::spawn(async move {
+            let local = agent_id.is_none();
+            let mut params = serde_json::json!({"agent_id": agent_id, "draft_id": plan.id, "revision": plan.revision});
+            if local {
+                params["draft"] = serde_json::json!(plan);
+                params["project"] = serde_json::json!(project);
+            }
+            let r: anyhow::Result<pigeon_protocol::tickets::Ticket> = async {
+                Self::service(client)
+                    .await?
+                    .call(pigeon_protocol::methods::TICKETS_APPROVE, params)
+                    .await
+            }
+            .await;
+            match r {
+                Ok(t) => {
+                    if local {
+                        agent.lock().await.plan_approved(&plan.id);
+                    }
+                    let _ = tx.send(AgentEvent::Warning(format!(
+                        "Created {} {} and its tickets. `/tickets` lists them.",
+                        t.label(),
+                        t.title
+                    )));
+                }
+                Err(e) => {
+                    let _ = tx.send(AgentEvent::Error(service_error(
+                        "Could not create the tickets",
+                        &e,
+                    )));
+                    // Still waiting for approval.
+                    let _ = tx.send(AgentEvent::Plan(Box::new(plan)));
+                }
+            }
+        });
+    }
+
+    fn show_tickets(&mut self) {
+        let client = self.remote.as_ref().map(|r| r.client.clone());
+        let tx = self.events_tx();
+        let project = self.cwd.display().to_string();
+        tokio::spawn(async move {
+            let r: anyhow::Result<Vec<pigeon_protocol::tickets::Ticket>> = async {
+                Self::service(client)
+                    .await?
+                    .call(
+                        pigeon_protocol::methods::TICKETS_LIST,
+                        serde_json::json!({"project": project}),
+                    )
+                    .await
+            }
+            .await;
+            let _ = tx.send(match r {
+                Ok(t) if t.is_empty() => {
+                    AgentEvent::Warning("This project has no tickets yet.".into())
+                }
+                Ok(t) => AgentEvent::Warning(format!(
+                    "Tickets\n{}",
+                    pigeon_protocol::tickets::tree_text(&t).trim_end()
+                )),
+                Err(e) => AgentEvent::Error(service_error("Could not list the tickets", &e)),
+            });
+        });
+    }
+
     pub fn model_rows(&self, mp: &ModelPicker) -> Vec<ModelRow> {
         model_rows(mp.entries.as_deref(), &mp.filter, &self.model_label)
     }
@@ -1350,6 +1462,12 @@ impl App {
         match name {
             "/model" if !arg.is_empty() => self.switch_model(arg),
             "/model" => self.open_models(),
+            "/plan" => match self.plan {
+                Some(_) if !self.busy => self.overlay = Some(Overlay::Plan { sel: 0 }),
+                Some(_) => self.toast("Wait for the session to finish first."),
+                None => self.toast("No plan is waiting. Ask for one in Plan only mode."),
+            },
+            "/tickets" => self.show_tickets(),
             "/mode" => match arg.parse::<Mode>() {
                 Ok(Mode::Bypass) => self.overlay = Some(Overlay::BypassConfirm { sel: 0 }),
                 Ok(m) => self.set_mode(m),
@@ -2902,6 +3020,18 @@ impl App {
                 KeyCode::Esc => self.overlay = None,
                 _ => {}
             },
+            Overlay::Plan { sel } => match k.code {
+                KeyCode::Up | KeyCode::Down => *sel = 1 - *sel,
+                KeyCode::Enter => {
+                    let create = *sel == 0;
+                    self.overlay = None;
+                    if create {
+                        self.approve_plan();
+                    }
+                }
+                KeyCode::Esc => self.overlay = None,
+                _ => {}
+            },
             Overlay::BypassConfirm { sel } => match k.code {
                 KeyCode::Up | KeyCode::Down => *sel = 1 - *sel,
                 KeyCode::Enter => {
@@ -3261,6 +3391,16 @@ pub fn image_paths(text: &str) -> Vec<std::path::PathBuf> {
         out.push(path);
     }
     out
+}
+
+fn service_error(what: &str, e: &anyhow::Error) -> String {
+    if format!("{e:#}").contains("unknown method") {
+        format!(
+            "{what}: the running service is older than this pigeon. Restart it: pigeon daemon stop"
+        )
+    } else {
+        format!("{what}: {e:#}")
+    }
 }
 
 /// The model picker's rows: every provider's models by readable name, the one in

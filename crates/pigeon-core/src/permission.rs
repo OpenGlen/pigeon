@@ -21,6 +21,26 @@ impl Mode {
             Mode::Bypass => "bypass",
         }
     }
+    pub const ALL: [Mode; 4] = [Mode::Default, Mode::AcceptEdits, Mode::Plan, Mode::Bypass];
+
+    /// The mode's name as people read it.
+    pub const fn title(&self) -> &'static str {
+        match self {
+            Mode::Default => "Ask first",
+            Mode::AcceptEdits => "Accept edits",
+            Mode::Plan => "Plan only",
+            Mode::Bypass => "Don't ask",
+        }
+    }
+    /// What the mode means, in a few words.
+    pub const fn about(&self) -> &'static str {
+        match self {
+            Mode::Default => "Asks before edits, commands and web requests",
+            Mode::AcceptEdits => "Edits files freely; asks before commands and web requests",
+            Mode::Plan => "Reads and plans; changes nothing",
+            Mode::Bypass => "Does everything without asking",
+        }
+    }
     /// Next mode for Shift+Tab. Bypass is never entered by cycling.
     pub fn next(&self) -> Mode {
         match self {

@@ -19,7 +19,7 @@ use crate::state::Store;
 use crate::state::timeline::{Item, ToolEntry, ToolState};
 use crate::theme::{MONO_FONT, tokens};
 use crate::ui::{self, Status};
-use crate::views::board::{MODES, mode_label, status_label, status_of, verb};
+use crate::views::board::{mode_label, status_label, status_of, verb};
 use pigeon_core::tool_label;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1682,7 +1682,9 @@ impl Render for AgentView {
                     cx.notify();
                 }))
                 .child(ui::section_inline("Permission mode").px(px(8.)).py(px(4.)));
-            for (id, label, about) in MODES {
+            for (id, label, about) in
+                pigeon_core::Mode::ALL.map(|m| (m.label(), m.title(), m.about()))
+            {
                 let on = id == current_mode;
                 m = m.child(
                     h_flex()
@@ -1785,7 +1787,7 @@ impl Render for AgentView {
                     .child(
                         chip(
                             "model-chip",
-                            &crate::views::choices::model_name(&info.model),
+                            &pigeon_core::model_name(&info.model),
                             Some(IconName::ChevronUp),
                         )
                         .tooltip({

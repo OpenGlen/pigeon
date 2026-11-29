@@ -266,7 +266,7 @@ impl SkillsView {
                                 .child(
                                     d.model
                                         .as_deref()
-                                        .map(crate::views::choices::model_name)
+                                        .map(pigeon_core::model_name)
                                         .unwrap_or_else(|| "Same model as the session".into()),
                                 ),
                         ),

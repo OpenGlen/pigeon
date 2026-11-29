@@ -588,7 +588,7 @@ impl Shell {
             for m in &p.models {
                 items.push(row(
                     &p.label,
-                    crate::views::choices::model_title(m),
+                    pigeon_core::model_title(m),
                     m,
                     &format!("{}:{m}", p.name),
                 ));
@@ -598,7 +598,7 @@ impl Shell {
         if let Some(c) = current.as_deref().filter(|c| !c.is_empty())
             && !items.iter().any(|i| i.current)
         {
-            let name = crate::views::choices::model_name(c);
+            let name = pigeon_core::model_name(c);
             items.insert(0, row("Current", name, c, c));
         }
         // Keeps the session id for typed entries even when nothing is listed.

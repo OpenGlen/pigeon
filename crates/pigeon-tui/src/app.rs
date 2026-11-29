@@ -169,6 +169,8 @@ pub struct ModelRow {
     pub detail: String,
     pub pick: Option<String>,
     pub header: bool,
+    /// The model in use.
+    pub current: bool,
 }
 
 pub enum Overlay {
@@ -564,7 +566,7 @@ impl App {
         if let Ok(mut a) = self.agent.try_lock() {
             a.record_mode(m);
         }
-        self.toast(format!("Mode: {}", m.label()));
+        self.toast(format!("Mode: {}", m.title()));
     }
 
     pub fn tick(&mut self) {
@@ -1153,10 +1155,7 @@ impl App {
         if lines.len() == 1 {
             lines.push("  none configured".into());
         }
-        lines.push(format!(
-            "\nmode {} asks before running commands",
-            p.mode.label()
-        ));
+        lines.push(format!("\nmode: {}", p.mode.title()));
         lines.join("\n")
     }
 
@@ -1275,70 +1274,7 @@ impl App {
     }
 
     pub fn model_rows(&self, mp: &ModelPicker) -> Vec<ModelRow> {
-        let mut rows = Vec::new();
-        let f = mp.filter.to_lowercase();
-        if f.contains(':') {
-            rows.push(ModelRow {
-                label: format!("Use {}", mp.filter),
-                detail: "model id typed above".into(),
-                pick: Some(mp.filter.clone()),
-                header: false,
-            });
-        }
-        let Some(entries) = &mp.entries else {
-            return rows;
-        };
-        for e in entries {
-            let status = match (&e.models, &e.key) {
-                (Ok(_), Some(src)) => format!("✓ key: {src}"),
-                (Ok(_), None) => format!("● {}", e.base_url),
-                (Err(err), _) => format!("✗ {err}"),
-            };
-            let models: Vec<&pigeon_providers::models::ModelInfo> = match &e.models {
-                Ok(m) => m
-                    .iter()
-                    .filter(|m| {
-                        f.is_empty() || format!("{}:{}", e.name, m.id).to_lowercase().contains(&f)
-                    })
-                    .collect(),
-                Err(_) => vec![],
-            };
-            if !f.is_empty() && models.is_empty() && !e.name.contains(&f) {
-                continue;
-            }
-            rows.push(ModelRow {
-                label: e.label.clone(),
-                detail: status,
-                pick: None,
-                header: true,
-            });
-            for m in models.iter().take(if f.is_empty() { 12 } else { 50 }) {
-                let label = format!("{}:{}", e.name, m.id);
-                let current = label == self.model_label;
-                rows.push(ModelRow {
-                    detail: format!(
-                        "{}{}",
-                        m.detail.clone().unwrap_or_default(),
-                        if current { "  current" } else { "" }
-                    ),
-                    label: m.id.clone(),
-                    pick: Some(label),
-                    header: false,
-                });
-            }
-            if let Ok(m) = &e.models
-                && f.is_empty()
-                && m.len() > 12
-            {
-                rows.push(ModelRow {
-                    label: format!("… {} more, type to filter", m.len() - 12),
-                    detail: String::new(),
-                    pick: None,
-                    header: false,
-                });
-            }
-        }
-        rows
+        model_rows(mp.entries.as_deref(), &mp.filter, &self.model_label)
     }
 
     pub fn switch_model(&mut self, name: &str) {
@@ -1351,7 +1287,7 @@ impl App {
                 .unwrap_or_default();
             self.needs_model = false;
             self.overlay = None;
-            self.toast(format!("Model: {name}"));
+            self.toast(format!("Model: {}", pigeon_core::model_name(name)));
             if let Some(next) = self.queue.pop_front() {
                 self.chat_scroll = 0;
                 self.launch(next);
@@ -1387,7 +1323,7 @@ impl App {
                 self.model_id = choice.model;
                 self.needs_model = false;
                 self.overlay = None;
-                self.toast(format!("Model: {}", choice.label));
+                self.toast(format!("Model: {}", pigeon_core::model_name(&choice.label)));
                 if let Some(next) = self.queue.pop_front() {
                     self.chat_scroll = 0;
                     self.launch(next);
@@ -2939,7 +2875,7 @@ impl App {
                 KeyCode::Up => *sel = sel.saturating_sub(1),
                 KeyCode::Down => *sel = (*sel + 1).min(3),
                 KeyCode::Enter => {
-                    let m = [Mode::Default, Mode::AcceptEdits, Mode::Plan, Mode::Bypass][*sel];
+                    let m = Mode::ALL[*sel];
                     if m == Mode::Bypass {
                         self.overlay = Some(Overlay::BypassConfirm { sel: 0 });
                     } else {
@@ -3320,4 +3256,160 @@ pub fn image_paths(text: &str) -> Vec<std::path::PathBuf> {
         out.push(path);
     }
     out
+}
+
+/// The model picker's rows: every provider's models by readable name, the one in
+/// use (also when no provider lists it), and what was typed when it's an id of
+/// its own.
+pub fn model_rows(
+    entries: Option<&[pigeon_config::runtime::ProviderEntry]>,
+    filter: &str,
+    current: &str,
+) -> Vec<ModelRow> {
+    let words: Vec<String> = filter
+        .to_lowercase()
+        .split_whitespace()
+        .map(String::from)
+        .collect();
+    let hit = |hay: &str| {
+        let hay = hay.to_lowercase();
+        words.iter().all(|w| hay.contains(w))
+    };
+    let row = |label: String, detail: String, pick: String| ModelRow {
+        current: pick == current,
+        label,
+        detail,
+        pick: Some(pick),
+        header: false,
+    };
+    let header = |label: &str, detail: String| ModelRow {
+        label: label.into(),
+        detail,
+        pick: None,
+        header: true,
+        current: false,
+    };
+    let mut rows = Vec::new();
+    for e in entries.unwrap_or_default() {
+        let status = match (&e.models, &e.key) {
+            (Ok(_), Some(src)) => format!("✓ key: {src}"),
+            (Ok(_), None) => format!("● {}", e.base_url),
+            (Err(err), _) => format!("✗ {err}"),
+        };
+        let models: Vec<ModelRow> = e
+            .models
+            .iter()
+            .flatten()
+            .map(|m| {
+                let title = pigeon_core::model_title(&m.id);
+                let detail = match &m.detail {
+                    Some(d) if !d.is_empty() => format!("{} · {d}", m.id),
+                    _ => m.id.clone(),
+                };
+                row(title, detail, format!("{}:{}", e.name, m.id))
+            })
+            .filter(|r| {
+                hit(&format!(
+                    "{} {} {}",
+                    e.label,
+                    r.label,
+                    r.pick.as_deref().unwrap_or_default()
+                ))
+            })
+            .collect();
+        if models.is_empty() && !hit(&format!("{} {}", e.label, e.name)) {
+            continue;
+        }
+        rows.push(header(&e.label, status));
+        rows.extend(models);
+    }
+    let listed = rows.iter().any(|r| r.current);
+    let known = |id: &str| {
+        entries.unwrap_or_default().iter().any(|e| {
+            e.models
+                .iter()
+                .flatten()
+                .any(|m| format!("{}:{}", e.name, m.id) == id)
+        })
+    };
+    let name = pigeon_core::model_name(current);
+    if entries.is_some()
+        && !listed
+        && current.contains(':')
+        && !known(current)
+        && hit(&format!("{name} {current}"))
+    {
+        rows.insert(0, row(name, current.into(), current.into()));
+        rows.insert(0, header("Current", String::new()));
+    }
+    let typed = filter.trim();
+    if typed.contains(':') && !typed.contains(char::is_whitespace) && !known(typed) {
+        rows.push(row(
+            format!("Use {typed}"),
+            "provider:model, as typed".into(),
+            typed.into(),
+        ));
+    }
+    rows
+}
+
+#[cfg(test)]
+mod model_picker_tests {
+    use super::*;
+    use pigeon_config::runtime::ProviderEntry;
+    use pigeon_providers::models::ModelInfo;
+
+    fn entry(name: &str, label: &str, ids: &[&str]) -> ProviderEntry {
+        ProviderEntry {
+            name: name.into(),
+            label: label.into(),
+            key: None,
+            needs_key: false,
+            base_url: "x".into(),
+            models: Ok(ids
+                .iter()
+                .map(|i| ModelInfo {
+                    id: i.to_string(),
+                    detail: None,
+                })
+                .collect()),
+        }
+    }
+
+    #[test]
+    fn rows() {
+        let many: Vec<String> = (0..30).map(|i| format!("qwen-m{i}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let es = vec![
+            entry("ollama", "Ollama", &["gemma4:e2b", "gemma4:e4b"]),
+            entry("dashscope", "Alibaba DashScope", &many),
+        ];
+        let picks = |f: &str, cur: &str| -> Vec<String> {
+            model_rows(Some(&es), f, cur)
+                .into_iter()
+                .filter_map(|r| r.pick)
+                .collect()
+        };
+        assert_eq!(
+            picks("", "ollama:gemma4:e2b").len(),
+            32,
+            "nothing is cut off"
+        );
+        let rows = model_rows(Some(&es), "", "dashscope:qwen-m29");
+        let cur: Vec<_> = rows.iter().filter(|r| r.current).collect();
+        assert_eq!(cur.len(), 1);
+        assert_eq!(cur[0].label, "Qwen M29");
+        // An id with a tag isn't a provider: the listed model comes first.
+        assert_eq!(
+            picks("gemma4:e2b", "x:y"),
+            ["ollama:gemma4:e2b", "gemma4:e2b"]
+        );
+        assert_eq!(picks("ollama:gemma4:e2b", "x:y"), ["ollama:gemma4:e2b"]);
+        assert_eq!(picks("lab:mine", "x:y"), ["lab:mine"]);
+        assert_eq!(picks("ALIBABA m7", "x:y"), ["dashscope:qwen-m7"]);
+        // The model in use is there even if no provider lists it.
+        assert_eq!(picks("", "lab:mine")[0], "lab:mine");
+        assert!(model_rows(None, "", "lab:mine").is_empty());
+        assert_eq!(model_rows(None, "lab:mine", "").len(), 1);
+    }
 }

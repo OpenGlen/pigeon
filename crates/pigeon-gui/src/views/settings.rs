@@ -16,9 +16,7 @@ use gpui_kit::{
 use crate::state::Store;
 use crate::theme::{MONO_FONT, px, tokens, zoom};
 use crate::ui::{self, Status};
-use crate::views::choices::{
-    Choice, Choices, Custom, Group, custom_model, custom_url, model_title,
-};
+use crate::views::choices::{Choice, Choices, Custom, Group, custom_model, custom_url};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
@@ -185,7 +183,7 @@ fn model_groups(providers: &[pigeon_protocol::ProviderSummary], current: &str) -
         for m in &p.models {
             let value = format!("{}:{m}", p.name);
             listed |= value == current;
-            items.push(Choice::new(&value, &model_title(m), m).code());
+            items.push(Choice::new(&value, &pigeon_core::model_title(m), m).code());
         }
         groups.push(Group::new(&p.label, items));
     }
@@ -198,7 +196,7 @@ fn model_groups(providers: &[pigeon_protocol::ProviderSummary], current: &str) -
                 vec![
                     Choice::new(
                         current,
-                        &model_title(m),
+                        &pigeon_core::model_title(m),
                         &if p.is_empty() {
                             m.to_string()
                         } else {
@@ -216,9 +214,9 @@ fn model_groups(providers: &[pigeon_protocol::ProviderSummary], current: &str) -
 fn mode_groups() -> Vec<Group> {
     vec![Group::new(
         "",
-        crate::views::board::MODES
+        pigeon_core::Mode::ALL
             .iter()
-            .map(|(id, label, about)| Choice::new(id, label, about))
+            .map(|m| Choice::new(m.label(), m.title(), m.about()))
             .collect(),
     )]
 }

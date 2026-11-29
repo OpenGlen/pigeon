@@ -13,7 +13,7 @@ use crate::app::{
 };
 use crate::render::{clip, highlight, markdown, width, wrap};
 use crate::theme::Theme;
-use pigeon_core::{Mode, ToolKind, tool_label};
+use pigeon_core::{Mode, ToolKind, model_name, tool_label};
 
 const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 pub const NARROW: u16 = 100;
@@ -165,7 +165,11 @@ fn header(f: &mut Frame, app: &App, r: Rect) {
     if let Some(b) = &app.branch {
         left.push(Span::styled(format!(" ⎇ {b} "), Style::default().fg(t.dim)));
     }
-    let right = format!("{}  ·  session {} ", app.model_label, app.session_short());
+    let right = format!(
+        "{}  ·  session {} ",
+        model_name(&app.model_label),
+        app.session_short()
+    );
     let lw: usize = left.iter().map(|s| width(&s.content)).sum();
     let pad = (r.width as usize).saturating_sub(lw + width(&right));
     left.push(Span::raw(" ".repeat(pad)));
@@ -184,12 +188,13 @@ fn status(f: &mut Frame, app: &App, r: Rect) {
     } else {
         t.status_bg
     };
-    let (chip_bg, chip_label) = match mode {
-        Mode::Default => (t.accent, " default "),
-        Mode::AcceptEdits => (t.warn, " accept-edits "),
-        Mode::Plan => (t.accent2, " plan "),
-        Mode::Bypass => (t.error, " BYPASS "),
+    let chip_bg = match mode {
+        Mode::Default => t.accent,
+        Mode::AcceptEdits => t.warn,
+        Mode::Plan => t.accent2,
+        Mode::Bypass => t.error,
     };
+    let chip_label = format!(" {} ", mode.title());
     let sep = Span::styled("│", Style::default().fg(t.border).bg(bar_bg));
     let seg = |s: String| Span::styled(s, Style::default().fg(t.fg).bg(bar_bg));
     let mut spans = vec![Span::styled(
@@ -1309,7 +1314,7 @@ fn viewer(f: &mut Frame, app: &mut App, r: Rect) {
                     ))],
                 };
                 (
-                    format!("next request · {}", app.model_label),
+                    format!("next request · {}", model_name(&app.model_label)),
                     Style::default().fg(t.accent),
                     lines,
                     false,
@@ -1425,7 +1430,7 @@ fn overlay(f: &mut Frame, app: &App, area: Rect) {
                 ("Esc", "interrupt the agent · close · back to the prompt"),
                 (
                     "Shift+Tab",
-                    "cycle permission mode (default → accept-edits → plan)",
+                    "cycle permission mode (Ask first → Accept edits → Plan only)",
                 ),
                 ("Ctrl+P", "model picker"),
                 ("/", "commands (at the start of the prompt)"),
@@ -1482,18 +1487,7 @@ fn overlay(f: &mut Frame, app: &App, area: Rect) {
             ("Keys", l, "any key closes", None)
         }
         Overlay::Modes { sel } => {
-            let modes = [
-                (
-                    "default",
-                    "reads run; edits, commands and web requests ask first",
-                ),
-                (
-                    "accept-edits",
-                    "file edits run without asking; commands and web still ask",
-                ),
-                ("plan", "read-only: Pigeon investigates and proposes a plan"),
-                ("bypass", "everything runs without asking (asks to confirm)"),
-            ];
+            let modes = Mode::ALL.map(|m| (m.title(), m.about()));
             let l = modes
                 .iter()
                 .enumerate()
@@ -1562,7 +1556,7 @@ fn overlay(f: &mut Frame, app: &App, area: Rect) {
             ];
             for (i, o) in [
                 "No, keep the current mode",
-                "Yes, turn on bypass for this session",
+                "Yes, stop asking for this session",
             ]
             .iter()
             .enumerate()
@@ -1573,7 +1567,7 @@ fn overlay(f: &mut Frame, app: &App, area: Rect) {
                 )));
             }
             (
-                "Turn on bypass mode?",
+                "Turn on Don't ask mode?",
                 l,
                 "↑↓ choose · Enter confirm · Esc cancel",
                 None,
@@ -1598,7 +1592,10 @@ fn overlay(f: &mut Frame, app: &App, area: Rect) {
                             format!("{:<48}", clip(&s.title, 46)),
                             if on { sel_st } else { norm },
                         ),
-                        Span::styled(format!(" {:>3} turns · {}", s.turns, s.model), dim),
+                        Span::styled(
+                            format!(" {:>3} turns · {}", s.turns, model_name(&s.model)),
+                            dim,
+                        ),
                     ])
                 })
                 .collect();
@@ -1645,7 +1642,7 @@ fn overlay(f: &mut Frame, app: &App, area: Rect) {
                     Span::styled("▏", Style::default().fg(t.accent)),
                     Span::styled(
                         if mp.filter.is_empty() {
-                            "  type to filter, or provider:model to use any id"
+                            "  type to search, or provider:model for one that isn't listed"
                         } else {
                             ""
                         },
@@ -1668,14 +1665,13 @@ fn overlay(f: &mut Frame, app: &App, area: Rect) {
                     };
                     l.push(Line::from(vec![
                         Span::styled(
-                            format!("{:<16}", r.label),
+                            format!("{:<16} ", r.label),
                             Style::default().fg(t.fg).add_modifier(Modifier::BOLD),
                         ),
                         Span::styled(r.detail.clone(), st),
                     ]));
                 } else {
                     let on = i == mp.sel && r.pick.is_some();
-                    let current = r.detail.ends_with("current");
                     l.push(Line::from(vec![
                         Span::styled(
                             format!(
@@ -1691,13 +1687,10 @@ fn overlay(f: &mut Frame, app: &App, area: Rect) {
                                 norm
                             },
                         ),
+                        Span::styled(clip(&r.detail, if r.current { 34 } else { 44 }), dim),
                         Span::styled(
-                            r.detail.clone(),
-                            if current {
-                                Style::default().fg(t.accent)
-                            } else {
-                                dim
-                            },
+                            if r.current { "  ✓ in use" } else { "" },
+                            Style::default().fg(t.accent),
                         ),
                     ]));
                 }

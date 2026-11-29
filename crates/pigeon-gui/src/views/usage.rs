@@ -155,7 +155,7 @@ impl Render for UsageView {
                 .map(|r| Row {
                     key: match r.key.split_once(':') {
                         Some((p, _)) => {
-                            format!("{} · {p}", crate::views::choices::model_name(&r.key))
+                            format!("{} · {p}", pigeon_core::model_name(&r.key))
                         }
                         None => r.key.clone(),
                     },

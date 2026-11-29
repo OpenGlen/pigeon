@@ -21,6 +21,7 @@ pub mod compact;
 pub mod hooks;
 pub mod image;
 pub mod memory;
+pub mod names;
 pub use agent::{Agent, AgentConfig};
 pub use events::{
     AgentEvent, PermissionAsk, PermissionReply, Question, QuestionAsk, QuestionOption,
@@ -28,6 +29,7 @@ pub use events::{
 };
 pub use image::{ImageRef, ImageStore};
 pub use message::{Block, Message, Role};
+pub use names::{model_name, model_title};
 pub use permission::{DesktopPolicy, DesktopRule, Mode, PermissionState, Rule, Verdict};
 pub use provider::{
     Effort, Event, EventStream, Provider, ProviderRequest, StopReason, ToolSpec, Usage,

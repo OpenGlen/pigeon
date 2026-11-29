@@ -63,6 +63,8 @@ pub struct Store {
     pub sessions: Vec<SessionSummary>,
     pub providers: Vec<ProviderSummary>,
     pub providers_loading: bool,
+    /// Changes whenever `settings` was read or a save failed.
+    pub settings_rev: u64,
     pub rules: Vec<RuleInfo>,
     pub settings: Option<GlobalSettings>,
     pub toast: Option<(String, Instant)>,
@@ -112,6 +114,7 @@ impl Store {
             sessions: Vec::new(),
             providers: Vec::new(),
             providers_loading: false,
+            settings_rev: 0,
             rules: Vec::new(),
             settings: None,
             toast: None,
@@ -291,15 +294,7 @@ impl Store {
         }
         self.refresh_providers(cx);
         self.refresh_rules(cx);
-        self.call(
-            methods::CONFIG_GET,
-            json!({}),
-            cx,
-            |s, v: GlobalSettings, cx| {
-                s.settings = Some(v);
-                cx.notify();
-            },
-        );
+        self.fetch_settings(cx);
         self.refresh_summary(cx);
     }
 
@@ -368,23 +363,46 @@ impl Store {
         });
     }
 
+    /// Save one global setting. `settings_rev` changes when the answer is in,
+    /// also after a failure, so fields go back to what's really saved.
     pub fn set_setting(&mut self, key: &str, value: String, cx: &mut Context<Self>) {
-        let k = key.to_string();
+        let saved = match key {
+            "model" => "Saved the default model.".to_string(),
+            "mode" => "Saved the default permission mode.".to_string(),
+            "searxng_url" => "Saved the web search setting.".to_string(),
+            k => format!("Saved {k}."),
+        };
+        let Some(b) = self.backend.clone() else {
+            self.settings_rev += 1;
+            self.toast("Not connected to the session service yet.", cx);
+            return;
+        };
+        let fut = b.call::<Value>(methods::CONFIG_SET, json!({"key": key, "value": value}));
+        cx.spawn(async move |this, cx| {
+            let r = fut.await;
+            let _ = this.update(cx, |s, cx| match r {
+                Ok(_) => {
+                    s.toast(saved, cx);
+                    s.fetch_settings(cx);
+                }
+                Err(e) => {
+                    s.settings_rev += 1;
+                    s.toast(format!("{e:#}"), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn fetch_settings(&mut self, cx: &mut Context<Self>) {
         self.call(
-            methods::CONFIG_SET,
-            json!({"key": key, "value": value}),
+            methods::CONFIG_GET,
+            json!({}),
             cx,
-            move |s, _: Value, cx| {
-                s.toast(format!("Saved {k}."), cx);
-                s.call(
-                    methods::CONFIG_GET,
-                    json!({}),
-                    cx,
-                    |s, v: GlobalSettings, cx| {
-                        s.settings = Some(v);
-                        cx.notify();
-                    },
-                );
+            |s, v: GlobalSettings, cx| {
+                s.settings = Some(v);
+                s.settings_rev += 1;
+                cx.notify();
             },
         );
     }
@@ -456,17 +474,6 @@ impl Store {
                 cx.notify();
             },
         );
-    }
-
-    /// Every model the configured providers report, as `provider:model`.
-    pub fn all_models(&self) -> Vec<String> {
-        let mut v: Vec<String> = self
-            .providers
-            .iter()
-            .flat_map(|p| p.models.iter().map(move |m| format!("{}:{m}", p.name)))
-            .collect();
-        v.dedup();
-        v
     }
 
     pub fn refresh_summary(&mut self, cx: &mut Context<Self>) {

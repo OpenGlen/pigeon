@@ -2,9 +2,10 @@
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Window, actions, div,
 };
 
@@ -54,10 +55,12 @@ pub enum Action {
 
 #[derive(Clone)]
 pub struct Item {
-    pub group: &'static str,
+    pub group: String,
     pub icon: IconName,
     pub label: String,
     pub hint: String,
+    /// What's in use now.
+    pub current: bool,
     pub action: Action,
 }
 
@@ -72,7 +75,11 @@ pub struct PaletteView {
     title: String,
     items: Vec<Item>,
     selected: usize,
-    mono: bool,
+    /// Choosing a model: rows show the id, and a typed one can be used.
+    models: bool,
+    scroll: ScrollHandle,
+    /// The row last scrolled to.
+    scrolled: Option<usize>,
 }
 
 impl EventEmitter<PaletteEvent> for PaletteView {}
@@ -85,7 +92,11 @@ impl Focusable for PaletteView {
 
 /// Every word of the query must appear in the label or hint (case-insensitive).
 pub fn matches(item: &Item, query: &str) -> bool {
-    let hay = format!("{} {} {}", item.label, item.hint, item.group).to_lowercase();
+    let id = match &item.action {
+        Action::SetModel { model, .. } => model.as_str(),
+        _ => "",
+    };
+    let hay = format!("{} {} {} {id}", item.label, item.hint, item.group).to_lowercase();
     query
         .split_whitespace()
         .all(|w| hay.contains(&w.to_lowercase()))
@@ -96,7 +107,7 @@ impl PaletteView {
         title: &str,
         placeholder: &str,
         items: Vec<Item>,
-        mono: bool,
+        models: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -106,19 +117,23 @@ impl PaletteView {
             InputEvent::PressEnter { .. } => this.pick(cx),
             InputEvent::Change => {
                 this.selected = 0;
+                this.scrolled = None;
                 cx.notify();
             }
             _ => {}
         })
         .detach();
         input.update(cx, |s, cx| s.focus(window, cx));
+        let current = items.iter().position(|i| i.current);
         Self {
             input,
             focus: cx.focus_handle(),
             title: title.to_string(),
             items,
-            selected: 0,
-            mono,
+            selected: current.unwrap_or(0),
+            models,
+            scroll: ScrollHandle::new(),
+            scrolled: None,
         }
     }
 
@@ -127,7 +142,7 @@ impl PaletteView {
         self.items
             .iter()
             .filter(|i| matches(i, &q))
-            .take(60)
+            .take(if self.models { usize::MAX } else { 60 })
             .cloned()
             .collect()
     }
@@ -136,7 +151,7 @@ impl PaletteView {
         let v = self.visible(cx);
         if let Some(i) = v.get(self.selected.min(v.len().saturating_sub(1))) {
             cx.emit(PaletteEvent::Pick(i.action.clone()));
-        } else if self.mono {
+        } else if self.models {
             // Model picker: accept a typed `provider:model` that isn't listed.
             let typed = self.input.read(cx).value().trim().to_string();
             if typed.contains(':')
@@ -167,20 +182,34 @@ impl Render for PaletteView {
         let t = tokens();
         let items = self.visible(cx);
         let sel = self.selected.min(items.len().saturating_sub(1));
-        let mut list = v_flex().py(px(6.));
-        let mut last_group = "";
+        let mut list = v_flex()
+            .id("palette-list")
+            .flex_1()
+            .min_h_0()
+            .py(px(6.))
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll);
+        let mut last_group = String::new();
+        // Where the selected row is in the scrolled list (headings count too).
+        let (mut children, mut sel_child) = (0, 0);
         for (i, it) in items.iter().enumerate() {
             if it.group != last_group {
-                last_group = it.group;
+                last_group = it.group.clone();
+                children += 1;
                 list = list.child(
                     div()
                         .px(px(14.))
                         .pt(px(8.))
                         .pb(px(4.))
-                        .child(ui::section_inline(it.group)),
+                        .child(ui::section_inline(it.group.clone())),
                 );
             }
             let on = i == sel;
+            if on {
+                sel_child = children;
+            }
+            children += 1;
+            let current = self.models && it.current;
             let action = it.action.clone();
             let mut row = h_flex()
                 .id(SharedString::from(format!("pal-{i}")))
@@ -195,35 +224,45 @@ impl Render for PaletteView {
                     cx.listener(move |_, _, _, cx| cx.emit(PaletteEvent::Pick(action.clone()))),
                 )
                 .child(Icon::new(it.icon.clone()).size(px(14.)).text_color(t.dim))
-                .child({
-                    let d = div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(it.label.clone());
-                    if self.mono {
-                        d.font_family(MONO_FONT).text_size(px(12.5))
-                    } else {
-                        d
-                    }
-                })
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .min_w_0()
+                        .when(!self.models, |d| d.flex_1())
+                        .when(self.models, |d| d.flex_none().max_w(px(330.)))
+                        .truncate()
+                        .child(it.label.clone()),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_size(px(11.5))
                         .text_color(t.dim)
+                        .truncate()
+                        .when(self.models, |d| d.flex_1().font_family(MONO_FONT))
                         .child(it.hint.clone()),
-                );
+                )
+                .children(current.then(|| {
+                    h_flex()
+                        .flex_none()
+                        .gap(px(5.))
+                        .text_size(px(11.5))
+                        .text_color(t.muted)
+                        .child(Icon::new(IconName::Check).size(px(13.)))
+                        .child("In use")
+                }));
             if on {
                 row = row.bg(t.s4);
             }
             list = list.child(row);
         }
+        if self.scrolled != Some(sel) {
+            self.scrolled = Some(sel);
+            self.scroll.scroll_to_item(sel_child);
+        }
         if items.is_empty() {
             list = list.child(div().px(px(16.)).py(px(12.)).text_color(t.dim).child(
-                if self.mono {
-                    "No match. Press Enter to use what you typed (provider:model)."
+                if self.models {
+                    "No match. To use a model that isn't listed, type provider:model and press Enter."
                 } else {
                     "No match."
                 },
@@ -282,14 +321,7 @@ impl Render for PaletteView {
                                 ),
                             ),
                     )
-                    .child(
-                        div()
-                            .id("palette-list")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .child(list),
-                    )
+                    .child(list)
                     .child(
                         h_flex()
                             .px(px(14.))
@@ -314,10 +346,11 @@ mod tests {
     #[test]
     fn every_word_must_match() {
         let it = Item {
-            group: "Agents",
+            group: "Agents".into(),
             icon: IconName::Bot,
             label: "Fix the login bug".into(),
             hint: "pigeon".into(),
+            current: false,
             action: Action::NewAgent,
         };
         assert!(matches(&it, ""));

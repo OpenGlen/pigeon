@@ -150,7 +150,18 @@ impl Render for UsageView {
         let (by_day, by_project, by_model) = (
             s.usage_by_day.clone(),
             s.usage_by_project.clone(),
-            s.usage_by_model.clone(),
+            s.usage_by_model
+                .iter()
+                .map(|r| Row {
+                    key: match r.key.split_once(':') {
+                        Some((p, _)) => {
+                            format!("{} · {p}", crate::views::choices::model_name(&r.key))
+                        }
+                        None => r.key.clone(),
+                    },
+                    ..r.clone()
+                })
+                .collect::<Vec<_>>(),
         );
         let total: u64 = by_day.iter().map(|r| r.tokens).sum();
         let (cache_read, input): (u64, u64) = by_day.iter().fold((0, 0), |(c, i), r| {

@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::combobox::{Combobox, ComboboxEvent, ComboboxState};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{IconName, h_flex, v_flex};
 use gpui_kit::{
@@ -15,6 +16,9 @@ use gpui_kit::{
 use crate::state::Store;
 use crate::theme::{MONO_FONT, px, tokens, zoom};
 use crate::ui::{self, Status};
+use crate::views::choices::{
+    Choice, Choices, Custom, Group, custom_model, custom_url, model_title,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
@@ -102,13 +106,155 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl Q", "Quit"),
 ];
 
+/// A setting chosen from a dropdown.
+struct Field {
+    select: Entity<ComboboxState<Choices>>,
+    groups: Vec<Group>,
+    custom: Option<Custom>,
+}
+
+impl Field {
+    fn new(
+        key: &'static str,
+        custom: Option<Custom>,
+        window: &mut Window,
+        cx: &mut Context<SettingsView>,
+    ) -> Self {
+        let select = cx.new(|cx| {
+            ComboboxState::new(Choices::new(Vec::new(), custom), Vec::new(), window, cx)
+                .searchable(true)
+        });
+        cx.subscribe_in(
+            &select,
+            window,
+            move |this, select, e: &ComboboxEvent<Choices>, window, cx| match e {
+                ComboboxEvent::Change(v) => {
+                    if let Some(v) = v.first() {
+                        let v = v.to_string();
+                        this.store.update(cx, |s, cx| s.set_setting(key, v, cx));
+                    }
+                }
+                // Closed: start the next search from the whole list.
+                ComboboxEvent::Confirm(_) => select.update(cx, |s, cx| s.set_query("", window, cx)),
+            },
+        )
+        .detach();
+        Self {
+            select,
+            groups: Vec::new(),
+            custom,
+        }
+    }
+
+    /// Show `groups` with `value` chosen. Does nothing while neither changed,
+    /// so an open menu isn't disturbed.
+    fn sync(
+        &mut self,
+        groups: Vec<Group>,
+        value: &str,
+        reset: bool,
+        window: &mut Window,
+        cx: &mut Context<SettingsView>,
+    ) {
+        let changed = groups != self.groups;
+        if !changed && !reset {
+            return;
+        }
+        let (custom, value) = (self.custom, SharedString::from(value.to_string()));
+        self.groups = groups.clone();
+        self.select.update(cx, |s, cx| {
+            if changed {
+                s.set_items(Choices::new(groups, custom), window, cx);
+            }
+            s.set_selected_values(&[value], window, cx);
+            cx.notify();
+        });
+    }
+}
+
+/// The default-model menu: automatic, then every provider's models. A saved
+/// model no provider lists comes first, so it's always shown.
+fn model_groups(providers: &[pigeon_protocol::ProviderSummary], current: &str) -> Vec<Group> {
+    let mut groups = vec![Group::new(
+        "Default",
+        vec![Choice::new("", "Automatic", "The first local model")],
+    )];
+    let mut listed = current.is_empty();
+    for p in providers {
+        let mut items = Vec::new();
+        for m in &p.models {
+            let value = format!("{}:{m}", p.name);
+            listed |= value == current;
+            items.push(Choice::new(&value, &model_title(m), m).code());
+        }
+        groups.push(Group::new(&p.label, items));
+    }
+    if !listed {
+        let (p, m) = current.split_once(':').unwrap_or(("", current));
+        groups.insert(
+            0,
+            Group::new(
+                "Current",
+                vec![
+                    Choice::new(
+                        current,
+                        &model_title(m),
+                        &if p.is_empty() {
+                            m.to_string()
+                        } else {
+                            format!("{p} · {m}")
+                        },
+                    )
+                    .code(),
+                ],
+            ),
+        );
+    }
+    groups
+}
+
+fn mode_groups() -> Vec<Group> {
+    vec![Group::new(
+        "",
+        crate::views::board::MODES
+            .iter()
+            .map(|(id, label, about)| Choice::new(id, label, about))
+            .collect(),
+    )]
+}
+
+const LOCAL_SEARXNG: &str = "http://localhost:8888";
+
+fn search_groups(current: &str) -> Vec<Group> {
+    let mut items = vec![
+        Choice::new("", "Off", "Sessions can't search the web"),
+        Choice::new(LOCAL_SEARXNG, "SearXNG on this computer", LOCAL_SEARXNG).code(),
+    ];
+    if !items.iter().any(|c| c.value.as_ref() == current) {
+        let host = current.split("://").nth(1).unwrap_or(current);
+        items.push(
+            Choice::new(
+                current,
+                &format!("SearXNG at {}", host.trim_end_matches('/')),
+                current,
+            )
+            .code(),
+        );
+    }
+    // Headings are all sized like the first, so it needs one when a typed
+    // address adds a second group.
+    vec![Group::new("Search with", items)]
+}
+
 pub struct SettingsView {
     store: Entity<Store>,
     section: Section,
     keys: HashMap<String, Entity<InputState>>,
-    model: Entity<InputState>,
-    mode: Entity<InputState>,
-    searxng: Entity<InputState>,
+    model: Field,
+    mode: Field,
+    searxng: Field,
+    /// The `settings_rev` the dropdowns show.
+    shown_rev: Option<u64>,
     idle: Entity<InputState>,
     new_rule: Entity<InputState>,
     loaded_defaults: bool,
@@ -120,27 +266,16 @@ pub struct SettingsView {
 impl SettingsView {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe_in(&store, window, |this, store, window, cx| {
-            // Fill the default fields once the settings arrive.
+            // Fill the idle field once the settings arrive.
             if !this.loaded_defaults
                 && let Some(s) = store.read(cx).settings.clone()
             {
                 this.loaded_defaults = true;
-                let set = |e: &Entity<InputState>,
-                           v: Option<String>,
-                           window: &mut Window,
-                           cx: &mut Context<Self>| {
-                    e.update(cx, |st, cx| st.set_value(v.unwrap_or_default(), window, cx));
-                };
-                set(&this.model, s.model, window, cx);
-                set(&this.mode, s.mode, window, cx);
-                set(&this.searxng, s.searxng_url, window, cx);
-                set(
-                    &this.idle,
-                    s.idle_minutes.map(|n| n.to_string()),
-                    window,
-                    cx,
-                );
+                let idle = s.idle_minutes.map(|n| n.to_string()).unwrap_or_default();
+                this.idle
+                    .update(cx, |st, cx| st.set_value(idle, window, cx));
             }
+            this.sync_fields(window, cx);
             cx.notify();
         })
         .detach();
@@ -148,14 +283,11 @@ impl SettingsView {
             let ph = ph.to_string();
             cx.new(|cx| InputState::new(window, cx).placeholder(ph))
         };
-        Self {
-            model: input(
-                "e.g. dashscope:qwen-plus (empty: first local model)",
-                window,
-                cx,
-            ),
-            mode: input("default, accept-edits, plan or bypass", window, cx),
-            searxng: input("e.g. http://localhost:8888", window, cx),
+        let mut this = Self {
+            model: Field::new("model", Some(custom_model), window, cx),
+            mode: Field::new("mode", None, window, cx),
+            searxng: Field::new("searxng_url", Some(custom_url), window, cx),
+            shown_rev: None,
             idle: input("10", window, cx),
             new_rule: input(
                 "Rule, e.g. shell:cargo test*  or  web_fetch:docs.rs",
@@ -178,7 +310,32 @@ impl SettingsView {
             section: Section::Providers,
             keys: HashMap::new(),
             loaded_defaults: false,
-        }
+        };
+        this.sync_fields(window, cx);
+        this
+    }
+
+    /// Put the saved settings and the providers' models into the dropdowns.
+    fn sync_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let Some(s) = store.settings.clone() else {
+            return;
+        };
+        let reset = self.shown_rev != Some(store.settings_rev);
+        self.shown_rev = Some(store.settings_rev);
+        let model = s.model.unwrap_or_default();
+        // Claude Code's spellings are accepted in the file too.
+        let mode = s
+            .mode
+            .and_then(|m| m.parse::<pigeon_core::Mode>().ok())
+            .unwrap_or_default()
+            .label();
+        let url = s.searxng_url.unwrap_or_default();
+        let models = model_groups(&store.providers, &model);
+        self.model.sync(models, &model, reset, window, cx);
+        self.mode.sync(mode_groups(), mode, reset, window, cx);
+        self.searxng
+            .sync(search_groups(&url), &url, reset, window, cx);
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -469,39 +626,105 @@ impl SettingsView {
         col.into_any_element()
     }
 
+    /// A setting: its name and what it does on the left, the control on the right.
+    fn setting(
+        label: &str,
+        about: &str,
+        caution: bool,
+        control: impl IntoElement,
+    ) -> gpui_kit::Div {
+        let t = tokens();
+        h_flex()
+            .gap(px(24.))
+            .py(px(14.))
+            .border_b_1()
+            .border_color(t.line)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(label.to_string()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(if caution { t.yellow } else { t.muted })
+                            .child(about.to_string()),
+                    ),
+            )
+            .child(div().w(px(440.)).flex_none().child(control))
+    }
+
+    /// What the dropdowns show: (model, mode, web search).
+    #[cfg(test)]
+    pub fn shown(&self, cx: &gpui_kit::App) -> [Option<SharedString>; 3] {
+        [&self.model, &self.mode, &self.searxng].map(|f| f.select.read(cx).selected_value())
+    }
+
     fn defaults(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let field = |id: &'static str,
-                     key: &'static str,
-                     input: &Entity<InputState>,
-                     cx: &mut Context<Self>| {
-            let inp = input.clone();
-            h_flex()
-                .gap(px(8.))
-                .child(div().flex_1().child(Input::new(input).aria_label(key)))
-                .child(Button::new(id).label("Save").on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        let v = inp.read(cx).value().trim().to_string();
-                        this.store.update(cx, |s, cx| s.set_setting(key, v, cx));
-                    },
-                )))
+        let store = self.store.read(cx);
+        let loading = store.settings.is_none();
+        let bypass = store
+            .settings
+            .as_ref()
+            .and_then(|s| s.mode.as_deref())
+            .is_some_and(|m| m == "bypass");
+        let no_match = if store.providers_loading {
+            "Loading models…"
+        } else {
+            "No model found. Type provider:model to use one that isn't listed."
+        };
+        let menu = |f: &Field, search: &'static str, none: &'static str| {
+            Combobox::new(&f.select)
+                .placeholder(if loading { "Loading…" } else { "Choose…" })
+                .search_placeholder(search)
+                .disabled(loading)
+                .empty(move |_, _| {
+                    div()
+                        .p(px(14.))
+                        .text_size(px(12.5))
+                        .text_color(tokens().dim)
+                        .child(none)
+                })
         };
         v_flex()
-            .gap(px(12.))
             .child(Self::heading(
                 "Defaults",
-                "Used for new agents. Saved to your global config.toml; comments in it are kept.",
+                "What new sessions start with. Changes are saved as you make them.",
             ))
-            .child(Self::row(
+            .child(Self::setting(
                 "Model",
-                field("save-model", "model", &self.model, cx),
+                "Answers and does the work",
+                false,
+                menu(
+                    &self.model,
+                    "Search models, or type provider:model",
+                    no_match,
+                ),
             ))
-            .child(Self::row(
+            .child(Self::setting(
                 "Permission mode",
-                field("save-mode", "mode", &self.mode, cx),
+                if bypass {
+                    "New sessions edit files and run any command without asking"
+                } else {
+                    "What sessions may do without asking you"
+                },
+                bypass,
+                menu(&self.mode, "Search modes", "No mode found."),
             ))
-            .child(Self::row(
-                "Web search (SearXNG)",
-                field("save-searx", "searxng_url", &self.searxng, cx),
+            .child(Self::setting(
+                "Web search",
+                "Where sessions search, using a SearXNG server",
+                false,
+                menu(
+                    &self.searxng,
+                    "Search, or type an address (http://…)",
+                    "Type a full address, such as http://localhost:8888.",
+                ),
             ))
             .into_any_element()
     }

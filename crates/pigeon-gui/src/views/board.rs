@@ -39,3 +39,23 @@ pub fn verb(tool: &str) -> &'static str {
         _ => "Use tool",
     }
 }
+
+/// The permission modes, as (id, label, what it means).
+pub const MODES: [(&str, &str, &str); 4] = [
+    ("default", "Ask first", "Asks before edits and commands"),
+    (
+        "accept-edits",
+        "Accept edits",
+        "Edits files freely; asks before commands",
+    ),
+    ("plan", "Plan only", "Reads and plans; changes nothing"),
+    ("bypass", "Don't ask", "Does everything without asking"),
+];
+
+pub fn mode_label(id: &str) -> String {
+    MODES
+        .iter()
+        .find(|m| m.0 == id)
+        .map(|m| m.1.to_string())
+        .unwrap_or_else(|| id.to_string())
+}

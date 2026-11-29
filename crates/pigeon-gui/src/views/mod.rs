@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod approvals;
 pub mod board;
+pub mod choices;
 pub mod history;
 pub mod mcp;
 pub mod palette;

@@ -422,10 +422,11 @@ impl Shell {
 
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cmd = |icon, label: &str, hint: &str, action| Item {
-            group: "Commands",
+            group: "Commands".into(),
             icon,
             label: label.into(),
             hint: hint.into(),
+            current: false,
             action,
         };
         let mut items = vec![
@@ -482,10 +483,11 @@ impl Shell {
         }
         for k in self.store.read(cx).skills.iter().filter(|k| k.enabled) {
             items.push(Item {
-                group: "Skills",
+                group: "Skills".into(),
                 icon: IconName::Star,
                 label: format!("Skill: {}", k.name),
                 hint: k.description.chars().take(60).collect(),
+                current: false,
                 action: Action::Skill(k.name.clone()),
             });
         }
@@ -516,17 +518,18 @@ impl Shell {
         let store = self.store.read(cx);
         for a in &store.agents {
             items.push(Item {
-                group: "Sessions",
+                group: "Sessions".into(),
                 icon: IconName::Bot,
                 label: a.title.clone(),
                 hint: format!("{} · {}", group_name(&a.project), status_label(a.status))
                     .to_lowercase(),
+                current: false,
                 action: Action::OpenAgent(a.id.clone()),
             });
         }
         for s in store.sessions.iter().take(40) {
             items.push(Item {
-                group: "Earlier sessions",
+                group: "Earlier sessions".into(),
                 icon: IconName::BookOpen,
                 label: s.title.clone(),
                 hint: format!(
@@ -534,15 +537,17 @@ impl Shell {
                     group_name(&s.project),
                     crate::views::history::ago(&s.modified)
                 ),
+                current: false,
                 action: Action::Replay(s.path.clone()),
             });
         }
         for s in store.sessions.iter().take(10) {
             items.push(Item {
-                group: "Continue an earlier session",
+                group: "Continue an earlier session".into(),
                 icon: IconName::Play,
                 label: s.title.clone(),
                 hint: group_name(&s.project),
+                current: false,
                 action: Action::Resume(s.path.clone()),
             });
         }
@@ -556,7 +561,7 @@ impl Shell {
         );
     }
 
-    fn open_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let agent = match &self.route {
             Route::Agent(id) => Some(id.clone()),
             _ => None,
@@ -566,51 +571,53 @@ impl Shell {
             Some(id) => store.agent(id).map(|a| a.model.clone()),
             None => store.settings.as_ref().and_then(|s| s.model.clone()),
         };
-        let models = store.all_models();
         let loading = store.providers.is_empty();
+        let mut items: Vec<Item> = Vec::new();
+        let row = |group: &str, label: String, hint: &str, model: &str| Item {
+            group: group.to_string(),
+            icon: IconName::Bot,
+            label,
+            hint: hint.to_string(),
+            current: current.as_deref() == Some(model),
+            action: Action::SetModel {
+                agent: agent.clone(),
+                model: model.to_string(),
+            },
+        };
+        for p in &store.providers {
+            for m in &p.models {
+                items.push(row(
+                    &p.label,
+                    crate::views::choices::model_title(m),
+                    m,
+                    &format!("{}:{m}", p.name),
+                ));
+            }
+        }
+        // The model in use is always there, also when no provider lists it.
+        if let Some(c) = current.as_deref().filter(|c| !c.is_empty())
+            && !items.iter().any(|i| i.current)
+        {
+            let name = crate::views::choices::model_name(c);
+            items.insert(0, row("Current", name, c, c));
+        }
+        // Keeps the session id for typed entries even when nothing is listed.
+        if items.is_empty() {
+            items.push(row("", "Automatic".into(), "the first local model", ""));
+        }
         if loading {
             self.store.update(cx, |s, cx| s.refresh_providers(cx));
         }
-        let mut items: Vec<Item> = models
-            .into_iter()
-            .map(|m| Item {
-                group: "Models",
-                icon: IconName::Bot,
-                hint: if current.as_deref() == Some(m.as_str()) {
-                    "current".into()
-                } else {
-                    String::new()
-                },
-                action: Action::SetModel {
-                    agent: agent.clone(),
-                    model: m.clone(),
-                },
-                label: m,
-            })
-            .collect();
         let title = if agent.is_some() {
             "Model for this session"
         } else {
             "Default model"
         };
         let ph = if loading {
-            "Loading models… or type provider:model"
+            "Loading models…"
         } else {
-            "Filter models, or type provider:model"
+            "Search models"
         };
-        // Keep the session id for typed entries even when the list is empty.
-        if items.is_empty() {
-            items.push(Item {
-                group: "Models",
-                icon: IconName::Bot,
-                label: current.clone().unwrap_or_else(|| "no models listed".into()),
-                hint: "current".into(),
-                action: Action::SetModel {
-                    agent: agent.clone(),
-                    model: current.unwrap_or_default(),
-                },
-            });
-        }
         self.open_overlay(title, ph, items, true, window, cx);
     }
 

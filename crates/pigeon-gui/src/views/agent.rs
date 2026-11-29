@@ -19,7 +19,7 @@ use crate::state::Store;
 use crate::state::timeline::{Item, ToolEntry, ToolState};
 use crate::theme::{MONO_FONT, tokens};
 use crate::ui::{self, Status};
-use crate::views::board::{status_label, status_of, verb};
+use crate::views::board::{MODES, mode_label, status_label, status_of, verb};
 use pigeon_core::tool_label;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1783,14 +1783,25 @@ impl Render for AgentView {
                         ""
                     }))
                     .child(
-                        chip("model-chip", &info.model, Some(IconName::ChevronUp)).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                // From the focused composer the action reaches the shell.
-                                this.focus_composer(window, cx);
-                                window
-                                    .dispatch_action(Box::new(crate::views::shell::PickModel), cx);
-                            }),
-                        ),
+                        chip(
+                            "model-chip",
+                            &crate::views::choices::model_name(&info.model),
+                            Some(IconName::ChevronUp),
+                        )
+                        .tooltip({
+                            let id = info.model.clone();
+                            move |w, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(format!(
+                                    "Model: {id} (Ctrl M to change)"
+                                ))
+                                .build(w, cx)
+                            }
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            // From the focused composer the action reaches the shell.
+                            this.focus_composer(window, cx);
+                            window.dispatch_action(Box::new(crate::views::shell::PickModel), cx);
+                        })),
                     )
                     .child(
                         Button::new("send")
@@ -1865,26 +1876,6 @@ fn rail_label(text: &str, on: bool) -> gpui_kit::Div {
         .text_color(if on { t.text } else { t.dim })
         .whitespace_nowrap()
         .child(text.to_string())
-}
-
-/// The permission modes, as (id, label, what it means).
-const MODES: [(&str, &str, &str); 4] = [
-    ("default", "Ask first", "Asks before edits and commands"),
-    (
-        "accept-edits",
-        "Accept edits",
-        "Edits files freely; asks before commands",
-    ),
-    ("plan", "Plan only", "Reads and plans; changes nothing"),
-    ("bypass", "Don't ask", "Does everything without asking"),
-];
-
-fn mode_label(id: &str) -> String {
-    MODES
-        .iter()
-        .find(|m| m.0 == id)
-        .map(|m| m.1.to_string())
-        .unwrap_or_else(|| id.to_string())
 }
 
 /// A small clickable pill in the composer footer.

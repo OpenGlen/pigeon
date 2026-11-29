@@ -265,8 +265,9 @@ impl SkillsView {
                                 .text_color(t.muted)
                                 .child(
                                     d.model
-                                        .clone()
-                                        .unwrap_or_else(|| "same model as the agent".into()),
+                                        .as_deref()
+                                        .map(crate::views::choices::model_name)
+                                        .unwrap_or_else(|| "Same model as the session".into()),
                                 ),
                         ),
                 )

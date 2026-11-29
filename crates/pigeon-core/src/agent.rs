@@ -23,10 +23,12 @@ use crate::tool::{Tool, ToolCtx, ToolKind, ToolOutput, ToolRegistry};
 
 /// Added to the system prompt while the session is in plan mode.
 const PLAN_MODE_PROMPT: &str = "\n\n# Plan only mode\nYou can read and search but not change anything. When asked to plan, \
-write the plan with todo_write before you answer: one item per step, in order, and on every item `subtasks` with its \
-concrete changes (files, functions, tests). End with a verification step. Once the plan is written, stop: don't try \
-to make the changes (edits and commands are refused in this mode) and don't keep researching. Answer with a short \
-summary of the plan and any questions; the user switches mode to carry it out.";
+study the code, then hand the plan over with submit_plan before you answer: the complete plan as text, and one step per \
+piece of work that can be done and checked on its own. For every step give its substeps (concrete changes: files, functions, \
+tests), the files it changes, the steps it depends on, and as blockers anything only the user can provide. Steps that don't \
+depend on each other will be worked on at the same time, so don't leave out a dependency. End with a verification step. Once \
+the plan is handed over, stop: don't try to make the changes (edits and commands are refused in this mode) and don't keep \
+researching. Answer with a short summary of the plan and any questions; the user approves it or asks for changes.";
 
 #[derive(Clone, Debug)]
 pub struct AgentConfig {
@@ -106,6 +108,12 @@ pub struct Agent {
     /// Set when automatic compaction freed too little: (the window it was for,
     /// tokens at which to try again).
     compact_guard: Option<(u64, u64)>,
+    /// The plan waiting for the user's approval.
+    pub plan: Option<crate::plan::PlanDraft>,
+    /// Plans handed over in this turn, with the call that did.
+    proposed: Mutex<Vec<(String, crate::plan::PlanDraft)>>,
+    /// The task list written in this turn.
+    turn_todos: Mutex<Option<Vec<crate::services::Todo>>>,
     /// The model the "context window is a guess" warning was given for.
     window_warned: Option<String>,
     /// The user's hooks (commands run on events).
@@ -159,6 +167,9 @@ impl Agent {
             compact_failed_at: None,
             compact_guard: None,
             window_warned: None,
+            plan: None,
+            proposed: Mutex::default(),
+            turn_todos: Mutex::default(),
             hooks: None,
             usage_sink: None,
             budget_warned: (false, false),
@@ -166,6 +177,7 @@ impl Agent {
     }
 
     pub fn set_session(&mut self, s: SessionWriter) {
+        self.plan = crate::session::load_plan(&s.path);
         self.session = Some(s);
     }
 
@@ -501,6 +513,7 @@ impl Agent {
     pub fn clear(&mut self) {
         self.messages.clear();
         self.compact_guard = None;
+        self.plan = None;
         self.last_input_tokens = 0;
         self.record(Record::Clear);
     }
@@ -540,6 +553,13 @@ impl Agent {
         self.messages.push(m);
     }
 
+    fn planning(&self) -> bool {
+        self.permissions
+            .lock()
+            .map(|p| p.mode == Mode::Plan)
+            .unwrap_or(false)
+    }
+
     /// The request the next model call would send.
     pub fn build_request(&self) -> ProviderRequest {
         self.request_for(&self.messages)
@@ -563,13 +583,12 @@ impl Agent {
             .collect();
         prune_images(&mut messages, self.config.keep_images);
         let mut system = self.config.system_prompt.clone();
-        if self
-            .permissions
-            .lock()
-            .map(|p| p.mode == Mode::Plan)
-            .unwrap_or(false)
-        {
-            system.push_str(PLAN_MODE_PROMPT);
+        if self.planning() {
+            system.push_str(if self.config.subagent {
+                "\n\n# Plan only mode\nYou can read and search but not change anything: edits and commands are refused."
+            } else {
+                PLAN_MODE_PROMPT
+            });
         }
         for s in &self.tool_sources {
             if let Some(extra) = s.prompt_section() {
@@ -590,6 +609,10 @@ impl Agent {
     /// Built-in tools, then runtime tools (each list in a stable order).
     pub fn all_specs(&self) -> Vec<crate::provider::ToolSpec> {
         let mut specs = self.tools.specs();
+        // Only for planning (and the sub-agents that were given it).
+        if !self.planning() && !self.config.subagent {
+            specs.retain(|t| t.name != crate::plan::SUBMIT_PLAN);
+        }
         for s in &self.tool_sources {
             let mut more = s.specs();
             more.sort_by(|a, b| a.name.cmp(&b.name));
@@ -706,6 +729,8 @@ impl Agent {
         let mut first = Message::user_text(prompt);
         first.content.extend(images.into_iter().map(Block::Image));
         self.push(first);
+        self.proposed.lock().unwrap().clear();
+        *self.turn_todos.lock().unwrap() = None;
         self.warn_guessed_window();
         let mut stop_continues = 0u32;
         let mut context_retry = false;
@@ -882,7 +907,9 @@ impl Agent {
     }
 
     fn finish(&mut self, stop: StopReason, started: Instant) -> StopReason {
-        self.adopt_plan_from_answer();
+        if stop == StopReason::EndTurn {
+            self.offer_plan();
+        }
         let duration_ms = started.elapsed().as_millis();
         info!(stop = %stop.label(), ms = duration_ms as u64, "request finished");
         self.emit(AgentEvent::TurnFinished {
@@ -892,17 +919,12 @@ impl Agent {
         stop
     }
 
-    /// In plan mode, a plan written as a checklist in the answer (instead of
-    /// with `todo_write`) still becomes the task list.
-    fn adopt_plan_from_answer(&mut self) {
-        let plan_mode = self
-            .permissions
-            .lock()
-            .map(|p| p.mode == Mode::Plan)
-            .unwrap_or(false);
-        if !plan_mode {
-            return;
-        }
+    /// The plan of the turn that just ended normally: handed over with
+    /// `submit_plan`, or in plan mode written as a task list or a checklist in
+    /// the answer. It waits for the user's approval.
+    fn offer_plan(&mut self) {
+        let proposed = std::mem::take(&mut *self.proposed.lock().unwrap());
+        let todos = self.turn_todos.lock().unwrap().take();
         // This turn: the messages after the user's last prompt.
         let start = self
             .messages
@@ -912,29 +934,72 @@ impl Agent {
             })
             .unwrap_or(0);
         let turn = &self.messages[start..];
-        let wrote_plan = turn.iter().any(|m| {
-            m.content
-                .iter()
-                .any(|b| matches!(b, Block::ToolCall { name, .. } if name == "todo_write" || name == "task"))
-        });
-        if wrote_plan {
+        // Calls can finish in any order; the last one the model made counts.
+        let order: Vec<&str> = turn
+            .iter()
+            .flat_map(|m| m.tool_calls())
+            .map(|(id, _, _)| id)
+            .collect();
+        let last = proposed
+            .into_iter()
+            .max_by_key(|(id, _)| order.iter().rposition(|o| o == id));
+        // A list from todo_write is on screen already, with its own statuses.
+        let mut listed = false;
+        let draft = match last {
+            Some((_, d)) => d,
+            None => {
+                if !self.planning() {
+                    return;
+                }
+                let answer: String = turn
+                    .iter()
+                    .filter(|m| m.role == Role::Assistant)
+                    .map(|m| m.text())
+                    .filter(|t| !t.trim().is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let todos = todos.filter(|t| !t.is_empty());
+                listed = todos.is_some();
+                let todos =
+                    todos.unwrap_or_else(|| crate::services::checklist_from_markdown(&answer));
+                if todos.len() < 2 {
+                    return;
+                }
+                let title = turn.first().map(|m| m.text()).unwrap_or_default();
+                match crate::plan::PlanDraft::from_checklist(&title, &answer, &todos) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        warn!("the checklist isn't a plan: {e}");
+                        return;
+                    }
+                }
+            }
+        };
+        if self.plan.as_ref().is_some_and(|p| p.same_as(&draft)) {
             return;
         }
-        let answer: String = turn
-            .iter()
-            .filter(|m| m.role == Role::Assistant)
-            .flat_map(|m| m.content.iter())
-            .filter_map(|b| match b {
-                Block::Text { text } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let todos = crate::services::checklist_from_markdown(&answer);
-        if todos.len() >= 2 {
-            self.emit(AgentEvent::Todos(todos.clone()));
-            self.record(Record::Todos { todos });
+        let draft = draft.following(self.plan.as_ref());
+        self.plan = Some(draft.clone());
+        if !listed {
+            self.emit(AgentEvent::Todos(draft.todos()));
+            self.record(Record::Todos {
+                todos: draft.todos(),
+            });
         }
+        self.record(Record::Plan {
+            draft: draft.clone(),
+        });
+        self.emit(AgentEvent::Plan(Box::new(draft)));
+    }
+
+    /// The user approved the plan: the next one starts fresh.
+    pub fn plan_approved(&mut self, draft_id: &str) {
+        if self.plan.as_ref().is_some_and(|p| p.id == draft_id) {
+            self.plan = None;
+        }
+        self.record(Record::PlanApproved {
+            draft_id: draft_id.into(),
+        });
     }
 
     async fn step_gate(&self, what: String, cancel: &CancellationToken) -> StepReply {
@@ -1339,10 +1404,26 @@ impl Agent {
                 out.content.push_str(&format!("\n\n[hook] {c}"));
             }
         }
-        self.extra_records
-            .lock()
-            .unwrap()
-            .extend(services.take_records());
+        let records = services.take_records();
+        for r in &records {
+            if let Record::Todos { todos } = r {
+                *self.turn_todos.lock().unwrap() = Some(todos.clone());
+            }
+        }
+        self.extra_records.lock().unwrap().extend(records);
+        if let Some(d) = services.take_plan() {
+            let mut p = self.proposed.lock().unwrap();
+            p.retain(|(id, _)| *id != call.id);
+            p.push((call.id.clone(), d));
+        } else if matches!(
+            tool.kind_for(&call.input),
+            ToolKind::Write | ToolKind::Execute | ToolKind::Control
+        ) || (call.name == "task"
+            && !matches!(call.input["agent"].as_str(), Some("plan" | "explore")))
+        {
+            // The agent went on to do the work: nothing left to approve.
+            self.proposed.lock().unwrap().clear();
+        }
         let _ = fwd.await;
         let ms = started.elapsed().as_millis();
         info!(tool = %call.name, ms = ms as u64, is_error = out.is_error, chars = out.content.len(), "tool finished");
@@ -1940,7 +2021,11 @@ mod tests {
         let t = got.expect("a task list");
         assert_eq!(t.len(), 2);
         assert_eq!(t[0].subtasks[0].content, "cli.py: add --verbose");
-        // Plan mode tells the model to write the plan with todo_write.
+        // It's also a plan to approve: one step after another, then a check.
+        let p = a.plan.clone().expect("a plan");
+        assert_eq!((p.revision, p.steps.len()), (1, 2));
+        assert_eq!(p.steps[1].depends_on, ["1"]);
+        assert_eq!(p.title, "plan it");
         assert!(a.build_request().system.contains("Plan only mode"));
         // Outside plan mode a checklist answer is left alone.
         let (mut b, mut rx, _) = agent(vec![MockProvider::text(answer)], Mode::Default, true);
@@ -1949,6 +2034,43 @@ mod tests {
             assert!(!matches!(ev, AgentEvent::Todos(_)));
         }
         assert!(!b.build_request().system.contains("Plan only mode"));
+    }
+
+    #[tokio::test]
+    async fn only_a_normal_end_offers_a_plan() {
+        let answer = "- [ ] One\n- [ ] Two";
+        let mut cut = MockProvider::text(answer);
+        if let Some(Event::Stop { reason }) = cut.last_mut() {
+            *reason = StopReason::MaxTokens;
+        }
+        let (mut a, mut rx, _) = agent(vec![cut], Mode::Plan, true);
+        a.run("plan it".into(), CancellationToken::new()).await;
+        assert!(a.plan.is_none());
+        while let Ok(ev) = rx.try_recv() {
+            assert!(!matches!(ev, AgentEvent::Plan(_)));
+        }
+        // The same plan again isn't a new revision; a changed one is.
+        let (mut a, _rx, _) = agent(
+            vec![
+                MockProvider::text(answer),
+                MockProvider::text(answer),
+                MockProvider::text("- [ ] One\n- [ ] Three"),
+                MockProvider::text("- [ ] New\n- [ ] Plan"),
+            ],
+            Mode::Plan,
+            true,
+        );
+        for _ in 0..2 {
+            a.run("plan it".into(), CancellationToken::new()).await;
+            assert_eq!(a.plan.as_ref().unwrap().revision, 1);
+        }
+        a.run("plan it".into(), CancellationToken::new()).await;
+        let p = a.plan.clone().unwrap();
+        assert_eq!(p.revision, 2);
+        a.plan_approved(&p.id);
+        a.run("next".into(), CancellationToken::new()).await;
+        let n = a.plan.clone().unwrap();
+        assert!(n.id != p.id && n.revision == 1);
     }
 
     #[tokio::test]

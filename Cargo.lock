@@ -7098,6 +7098,7 @@ dependencies = [
  "htmd",
  "ignore",
  "libc",
+ "pigeon-config",
  "pigeon-core",
  "regex",
  "reqwest",

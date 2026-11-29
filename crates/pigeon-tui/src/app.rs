@@ -320,6 +320,8 @@ pub struct App {
     pub remote: Option<crate::remote::Remote>,
     /// The agent's task list (`todo_write`).
     pub todos: Vec<pigeon_core::Todo>,
+    /// The plan waiting for approval.
+    pub plan: Option<pigeon_core::plan::PlanDraft>,
     pub question: Option<QuestionState>,
     /// Skills for this project (`/name` starts one).
     pub skills: Vec<pigeon_core::skills::SkillEntry>,
@@ -436,6 +438,7 @@ impl App {
             &theme,
         );
         let perms = agent.permissions.clone();
+        let plan = agent.plan.clone();
         let model_label = agent.config.model_label.clone();
         let model_id = agent.config.model.clone();
         let session_id = agent.session_id().unwrap_or("").to_string();
@@ -519,6 +522,7 @@ impl App {
             needs_model,
             remote: None,
             todos,
+            plan,
             question: None,
             skills: Vec::new(),
             mcp: None,
@@ -1115,6 +1119,7 @@ impl App {
                 }
                 self.todos = t;
             }
+            AgentEvent::Plan(p) => self.plan = Some(*p),
             AgentEvent::TurnStarted { .. } | AgentEvent::RequestSent { .. } => {}
         }
     }

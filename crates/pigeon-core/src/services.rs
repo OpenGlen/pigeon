@@ -48,6 +48,8 @@ pub struct AgentServices {
     pub call_id: String,
     /// Records the agent writes to the session after the call.
     records: Arc<Mutex<Vec<Record>>>,
+    /// A plan this call handed over.
+    plan: Arc<Mutex<Option<crate::plan::PlanDraft>>>,
     /// Who answers questions; `None` means emit `AgentEvent::Question` (TUI).
     pub prompter: Option<Arc<dyn UserPrompter>>,
     /// Only for `task` calls.
@@ -65,6 +67,7 @@ impl AgentServices {
             interactive,
             call_id,
             records: Arc::new(Mutex::new(Vec::new())),
+            plan: Arc::default(),
             prompter: None,
             parent: None,
         }
@@ -107,6 +110,15 @@ impl AgentServices {
 
     pub fn record(&self, r: Record) {
         self.records.lock().unwrap().push(r);
+    }
+
+    /// Hand over a plan; it's offered to the user when the turn ends normally.
+    pub fn propose_plan(&self, draft: crate::plan::PlanDraft) {
+        *self.plan.lock().unwrap() = Some(draft);
+    }
+
+    pub fn take_plan(&self) -> Option<crate::plan::PlanDraft> {
+        self.plan.lock().unwrap().take()
     }
 
     pub fn take_records(&self) -> Vec<Record> {

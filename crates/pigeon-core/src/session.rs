@@ -43,6 +43,14 @@ pub enum Record {
     Todos {
         todos: Vec<crate::services::Todo>,
     },
+    /// A plan was handed over for approval.
+    Plan {
+        draft: crate::plan::PlanDraft,
+    },
+    /// The user approved the plan with this id (its tickets exist).
+    PlanApproved {
+        draft_id: String,
+    },
     Clear,
     /// The conversation was compacted: this is the whole history from here on.
     Compact {
@@ -129,6 +137,22 @@ pub fn load_todos(path: &Path) -> Vec<crate::services::Todo> {
         }
     }
     todos
+}
+
+/// The plan waiting for approval, if any (after the last `/clear`).
+pub fn load_plan(path: &Path) -> Option<crate::plan::PlanDraft> {
+    let mut plan: Option<crate::plan::PlanDraft> = None;
+    for r in read_records(path).unwrap_or_default() {
+        match r {
+            Record::Plan { draft } => plan = Some(draft),
+            Record::PlanApproved { draft_id } => {
+                plan = plan.filter(|p| p.id != draft_id);
+            }
+            Record::Clear => plan = None,
+            _ => {}
+        }
+    }
+    plan
 }
 
 /// Rebuild the conversation (messages after the last `/clear`).
@@ -316,6 +340,13 @@ pub fn timeline(path: &Path) -> Result<String> {
                 "\n[compacted: the conversation continues from a summary and {} kept message(s)]\n",
                 messages.len()
             )),
+            Record::Plan { draft } => s.push_str(&format!(
+                "    plan: {} ({} steps, revision {})\n",
+                draft.title,
+                draft.steps.len(),
+                draft.revision
+            )),
+            Record::PlanApproved { .. } => s.push_str("\n[plan approved]\n"),
             Record::Todos { todos } => {
                 s.push_str("    todo:\n");
                 for t in todos {

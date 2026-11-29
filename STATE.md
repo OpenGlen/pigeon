@@ -73,15 +73,35 @@ Last updated 2026-11-29. Branch `permissions-redesign` (not merged into `main`),
 - Context windows: unknown models get 128k, no compaction loops.
 - Readable tool, model and mode names in both apps; Settings > Defaults uses searchable dropdowns.
 
+### Where work stopped (2026-11-29)
+
+- The owner asked to leave things here and is on `main`, which has none of this branch. Nothing is merged or pushed; there's no remote. A `main` build lacks project trust. `target/debug` was last built from this branch.
+- Split-model test: results and scripts in `docs/tests/split-models/`. Plan with qwen3.8-max and work with qwen-plus: 18/18. TwIL-LM3 3B can't do it. The TwIL-8B test was stopped by the owner before any result; don't restart it unasked.
+- Ollama gives models 4,096 tokens by default, too small for Pigeon's first request (about 7,200). The owner made `twil-lm3-16k` (`num_ctx 16384`). The default model was still the original 4k TwIL-LM3 when last looked at.
+
 ## Open items
 
-1. **Sandbox.** The owner means the model in `/home/wasif/work/personal/os-operator/scripts/taskbench`. Undecided: Linux first (bubblewrap, recommended) or all three systems at launch; and changes reviewed as a diff per turn (recommended) or written directly. Then rewrite `docs/plans/permissions-plan.md` around it.
-2. **Permissions plan, stages 2 and later:** not started. Known holes until then: allow rules match anything after the prefix (`cargo test && rm -rf ~`), deny rules are easy to evade, symlinks leave the project, and a session with no folder can read all of home. Ticket sessions have these too.
-3. **Checking a site visually:** vision works live with `qwen3.8-omni-flash`. Offering a browser and a vision model isn't built.
-4. **Compaction** trusts the model's summary completely; a factual record of what was really done isn't built.
-5. **Not checked in the running app:** the ticket board, plan and trust cards and the new dropdowns in the desktop app (offscreen renders only); the `.deb`.
-6. **Sub-agents** on another model inherit their parent's context window and vision setting.
-7. **Never run:** macOS and Windows packaging, the release workflow and the computer-use backends on those systems.
+Waiting for the owner:
+
+1. **Merge** `permissions-redesign` into `main`?
+2. **Sandbox.** The owner means the model in `/home/wasif/work/personal/os-operator/scripts/taskbench`. Undecided: Linux first (bubblewrap, recommended) or all three systems at launch; and changes reviewed as a diff per turn (recommended) or written directly. Then rewrite `docs/plans/permissions-plan.md` around it.
+
+To do, in this order (proposed, not approved):
+
+3. **Evidence before Done.** `written_reports` in `pigeon-daemon/src/scheduler.rs` counts reports written as text, so a model that invents its work in that format would close a ticket. Require real tool calls and a change to the files the step lists.
+4. **Tool check** when a model is picked: one tiny request, a warning if no real call comes back.
+5. **Context check** before the first request, and the size in the model picker.
+6. **Separate models** for planning, work and verification (Settings and plan card; the Start buttons use the default model), then escalation to a stronger model and a small-model mode.
+
+Known problems:
+
+7. **Permissions plan, stages 2 and later:** not started. Allow rules match anything after the prefix (`cargo test && rm -rf ~`), deny rules are easy to evade, symlinks leave the project, and a session with no folder can read all of home. Ticket sessions have these too.
+8. **Too many questions:** 65 approvals for a six-step plan. The sandbox's job.
+9. **Checking a site visually:** vision works live with `qwen3.8-omni-flash`. Offering a browser and a vision model isn't built.
+10. **Compaction** trusts the model's summary completely; a factual record of what was really done isn't built.
+11. **Not checked in the running app:** the ticket board, plan and trust cards and new dropdowns (offscreen renders only); the `.deb`.
+12. **Sub-agents** on another model inherit their parent's context window and vision setting.
+13. **Never run:** macOS and Windows packaging, the release workflow and the computer-use backends on those systems.
 
 ## Plans and design files
 
@@ -91,6 +111,7 @@ Last updated 2026-11-29. Branch `permissions-redesign` (not merged into `main`),
 | Desktop app plan (phases G0–G6) | `docs/GUI-PLAN.md` |
 | Tickets plan (done) | `docs/plans/tickets-plan.md` |
 | Permissions plan (stage 1 done) | `docs/plans/permissions-plan.md` |
+| Split-model test (results, scripts) | `docs/tests/split-models/` |
 | Phase 6 plan (memory, hooks, compaction, caching, budgets) | `docs/plans/phase-6-plan.md` (copy of `~/.claude/plans/sorted-fluttering-hammock-of-97332805-db60-4512-bdf3-ca8532d5e86d.md`) |
 | Desktop redesign mocks (approved) | `docs/design/ui-redesign/` (Main, SubAgent, OpenFolder, Settings) · https://claude.ai/artifact/CRc71Zej2DhYax6CrzJhh3 |
 | Logo options (D chosen) | `docs/design/logo/options.html` · https://claude.ai/artifact/NqbD92L3BZB5QcWbFAca9q |
@@ -107,7 +128,7 @@ SNAPSHOT_DIR=/tmp/snap cargo test -p pigeon-gui snapshot -- --ignored          #
 ## Working rules
 
 - **Live tests:**
-  - DashScope qwen-plus is approved, with the key in `QWEN_API_KEY`.
+  - DashScope qwen-plus is approved, with the key in `QWEN_API_KEY`. qwen3.8-max was approved for planning in the split-model test only.
   - Use a scratch `PIGEON_HOME` with `[mcp] import_claude = false`.
   - Ask before using any other paid API or vision model.
   - Ask before taking screenshots of the owner's screen.

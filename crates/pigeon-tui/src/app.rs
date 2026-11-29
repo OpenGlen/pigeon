@@ -2914,7 +2914,10 @@ impl App {
             }
             ToolKind::Observe => "Yes, and allow screenshots this session".to_string(),
             ToolKind::Control => "Yes, and allow mouse/keyboard control this session".to_string(),
-            _ => format!("Yes, and allow {} this session", st.ask.tool),
+            _ => format!(
+                "Yes, and allow {} this session",
+                pigeon_core::tool_label(&st.ask.tool)
+            ),
         };
         [
             "Yes".into(),

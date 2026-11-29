@@ -19,7 +19,8 @@ use crate::state::Store;
 use crate::state::timeline::{Item, ToolEntry, ToolState};
 use crate::theme::{MONO_FONT, tokens};
 use crate::ui::{self, Status};
-use crate::views::board::{status_label, status_of, tool_label, verb};
+use crate::views::board::{status_label, status_of, verb};
+use pigeon_core::tool_label;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {

@@ -38,7 +38,7 @@ pub use services::{
 };
 pub use tool::{
     CodeIntel, ComputerInfo, DebugInfo, DiagItem, ExecOutput, ExecSpec, Executor, Preview,
-    StopHook, Tool, ToolCtx, ToolKind, ToolOutput, ToolRegistry, ToolSource,
+    StopHook, Tool, ToolCtx, ToolKind, ToolOutput, ToolRegistry, ToolSource, tool_label,
 };
 
 /// Rough token estimate used for `/context` and logging (about 4 characters per token).

@@ -13,7 +13,7 @@ use crate::app::{
 };
 use crate::render::{clip, highlight, markdown, width, wrap};
 use crate::theme::Theme;
-use pigeon_core::{Mode, ToolKind};
+use pigeon_core::{Mode, ToolKind, tool_label};
 
 const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 pub const NARROW: u16 = 100;
@@ -419,7 +419,7 @@ fn prompt_lines(app: &App, id: &str, w: usize, out: &mut Vec<Line<'static>>) {
         let q = match a.ask.kind {
             ToolKind::Write => format!("Apply this change to {}?", a.ask.summary),
             ToolKind::Execute => "Run this command?".to_string(),
-            ToolKind::Network => format!("Allow {} {}?", a.ask.tool, a.ask.summary),
+            ToolKind::Network => format!("Allow {} {}?", tool_label(&a.ask.tool), a.ask.summary),
             ToolKind::Read => format!("Read {}?", a.ask.summary),
             ToolKind::Observe => "Take a screenshot of your screen?".to_string(),
             ToolKind::Control => format!("Control your mouse/keyboard: {}?", a.ask.summary),
@@ -541,7 +541,7 @@ fn chat_lines(app: &App, w: usize) -> Vec<Line<'static>> {
                     ToolState::Waiting | ToolState::Running => Style::default().fg(t.warn),
                     _ => Style::default().fg(t.dim),
                 };
-                let name = format!("{} ", tool.name);
+                let name = format!("{} ", tool_label(&tool.name));
                 let fixed = 3 + width(&name) + width(&meta) + 2;
                 let summary = clip(&tool.summary, w.saturating_sub(fixed));
                 let used = 3 + width(&name) + width(&summary);
@@ -604,7 +604,7 @@ fn chat_lines(app: &App, w: usize) -> Vec<Line<'static>> {
                         (_, Some(m)) => m.clone(),
                         _ => String::new(),
                     };
-                    let name = format!("{} ", c.name);
+                    let name = format!("{} ", tool_label(&c.name));
                     let fixed = 5 + width(&name) + width(&meta) + 2;
                     out.push(Line::from(vec![
                         Span::styled("   │ ", Style::default().fg(t.border)),

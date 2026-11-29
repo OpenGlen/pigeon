@@ -129,6 +129,10 @@ pub trait Executor: Send + Sync {
     fn kill_tree(&self, _pid: u32) {}
 }
 
+/// In `ToolCtx::settings` when a session works on a ticket on its own: tools
+/// don't offer extras (such as installing something) it would wait for.
+pub const UNATTENDED: &str = "unattended";
+
 /// Shared state tools can use.
 #[derive(Clone)]
 pub struct ToolCtx {

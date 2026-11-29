@@ -22,6 +22,10 @@ enum Act {
     Work,
     /// Ends without reporting.
     Forget,
+    /// Writes its report in the answer instead of calling the tool.
+    Writes,
+    /// Reports only when reminded.
+    Forgetful,
     /// Its answer is cut off.
     CutOff,
     Crash,
@@ -139,7 +143,18 @@ impl Provider for Scripted {
                 .any(|b| matches!(b, pigeon_core::Block::Text { .. }))
         });
         let events = match (act, acting) {
+            (Act::Writes, true) => {
+                MockProvider::text(&format!("ticket_update: {}", json!({"done": subs})))
+            }
             (Act::Work, true) => report(),
+            (Act::Forgetful, true)
+                if req
+                    .messages
+                    .last()
+                    .is_some_and(|m| m.text().contains("without reporting")) =>
+            {
+                report()
+            }
             (Act::Blocked, true) => MockProvider::tool_call(
                 "u1",
                 "ticket_update",
@@ -633,5 +648,31 @@ async fn it_asks_in_ask_first_mode() {
         .await
         .unwrap();
     e.until(root, "A", TicketStatus::Done).await;
+    e.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_forgets_to_report_is_reminded_once() {
+    let e = start().await;
+    e.s.act("A", Act::Forgetful);
+    let root = e.plan(chain()).await;
+    e.begin(root).await.unwrap();
+    e.until(root, "P", TicketStatus::Done).await;
+    assert_eq!(
+        e.get(root, "A").await.runs.len(),
+        1,
+        "in the same session and run"
+    );
+    e.s.act("A", Act::Writes);
+    let root = e.plan(chain()).await;
+    e.begin(root).await.unwrap();
+    e.until(root, "P", TicketStatus::Done).await;
+    // One that goes on forgetting is reminded once, then it's the user's turn.
+    e.s.act("A", Act::Forget);
+    let before = e.s.seen.lock().unwrap()["A"].len();
+    let root = e.plan(chain()).await;
+    e.begin(root).await.unwrap();
+    e.until(root, "A", TicketStatus::NeedsYou).await;
+    assert_eq!(e.s.seen.lock().unwrap()["A"].len() - before, 2);
     e.end().await;
 }

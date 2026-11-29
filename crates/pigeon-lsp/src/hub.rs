@@ -450,7 +450,10 @@ impl LspHub {
         let Some(services) = &ctx.services else {
             return false;
         };
-        if !services.interactive || !self.offered.lock().unwrap().insert(name.to_string()) {
+        if ctx.settings.contains_key(pigeon_core::tool::UNATTENDED)
+            || !services.interactive
+            || !self.offered.lock().unwrap().insert(name.to_string())
+        {
             return false;
         }
         let q = pigeon_core::Question {

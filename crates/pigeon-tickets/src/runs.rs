@@ -313,6 +313,30 @@ impl Tickets {
         })
     }
 
+    /// Sub-steps a run hasn't reported, unless it said it's blocked.
+    pub fn unreported(&self, run: &str) -> Result<Vec<String>> {
+        self.write(|tx| {
+            let Some((ticket, _)) = live(tx, run)? else {
+                return Ok(Vec::new());
+            };
+            let blocked: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM blockers WHERE ticket = ?1 AND resolved = 0",
+                [ticket],
+                |r| r.get(0),
+            )?;
+            if blocked > 0 {
+                return Ok(Vec::new());
+            }
+            let mut st = tx.prepare(
+                "SELECT '#' || number || ' ' || title FROM tickets
+                 WHERE parent = ?1 AND status NOT IN ('done','cancelled') ORDER BY number",
+            )?;
+            Ok(st
+                .query_map([ticket], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     /// Which ticket a run is for, while it's going on.
     pub fn run_ticket(&self, run: &str) -> Result<Option<i64>> {
         self.write(|tx| Ok(live(tx, run)?.map(|(t, _)| t)))

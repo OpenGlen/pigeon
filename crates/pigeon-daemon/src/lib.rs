@@ -66,6 +66,23 @@ struct Queued {
     raw: bool,
 }
 
+/// A session's current attempt at its ticket.
+#[derive(Clone, Debug)]
+pub(crate) struct TicketRunState {
+    pub run: String,
+    /// It was reminded to report.
+    pub reminded: bool,
+}
+
+impl TicketRunState {
+    pub fn new(run: &str) -> Self {
+        Self {
+            run: run.into(),
+            reminded: false,
+        }
+    }
+}
+
 /// What only Pigeon itself decides about a new session.
 #[derive(Default)]
 pub(crate) struct SpawnOptions {
@@ -144,8 +161,8 @@ pub struct Inner {
     last_activity: Mutex<Instant>,
     pub shutdown: CancellationToken,
     settled: tokio::sync::broadcast::Sender<Settled>,
-    /// Sessions working on a ticket: session id → run id.
-    ticket_runs: Mutex<HashMap<String, String>>,
+    /// Sessions working on a ticket, by session id.
+    ticket_runs: Mutex<HashMap<String, TicketRunState>>,
     /// Wakes the scheduler.
     work: tokio::sync::Notify,
     work_due: std::sync::atomic::AtomicBool,
@@ -1159,6 +1176,9 @@ impl Daemon {
         let mut settings = BTreeMap::new();
         if let Some(u) = &cfg.web_search.searxng_url {
             settings.insert("searxng_url".to_string(), u.clone());
+        }
+        if opts.ticket.is_some() {
+            settings.insert(pigeon_core::tool::UNATTENDED.into(), "1".into());
         }
         ctx.settings = Arc::new(settings);
         let images = Arc::new(pigeon_config::image_store(&cfg, &self.0.opts.dirs));

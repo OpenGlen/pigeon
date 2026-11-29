@@ -14,7 +14,7 @@ use pigeon_protocol::{AgentInfo, CreateAgent};
 use pigeon_tickets::{Claim, Outcome, RunStart};
 use serde_json::{Value, json};
 
-use crate::{Daemon, Inner, Settled, SpawnOptions};
+use crate::{Daemon, Inner, Settled, SpawnOptions, TicketRunState};
 
 /// Tickets worked on at the same time in one project.
 pub const PARALLEL: usize = 1;
@@ -99,7 +99,7 @@ pub fn instructions(t: &Ticket, tree: &[Ticket]) -> String {
     }
     s.push_str(
         "\nRules:\n\
-         - Report with ticket_update: each sub-step when it's finished (not before), and a note with what later steps need to know.\n\
+         - Report by calling the ticket_update tool (a tool call; writing it in your answer does nothing): each sub-step when it's finished (not before), and a note with what later steps need to know.\n\
          - If something only the user can provide is missing, report it as `blocked` and end your turn.\n\
          - The ticket counts as done only when every sub-step is reported done and you end your turn normally.\n\
          - Don't commit, stash, switch branches or undo changes you didn't make: other steps' work is in the same folder.\n\
@@ -169,6 +169,36 @@ fn numbers(v: &Value) -> Vec<i64> {
         Value::Array(a) => a.iter().filter_map(one).collect(),
         v => one(v).into_iter().collect(),
     }
+}
+
+fn reminder(left: &[String]) -> String {
+    format!(
+        "You ended your turn without reporting {}. For each, look at what you actually did: if it's finished, report it by \
+         calling the ticket_update tool (not by writing it in your answer); if it isn't, finish it first. If something only the user can provide is missing, report `blocked`. \
+         Don't report work you didn't do.",
+        left.join(", ")
+    )
+}
+
+/// Weaker models write `ticket_update: {"done": [3]}` in their answer instead
+/// of calling the tool. Those reports, in order.
+fn written_reports(answer: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut rest = answer;
+    while let Some(i) = rest.find("ticket_update") {
+        rest = &rest[i + "ticket_update".len()..];
+        // Only punctuation between the name and its arguments.
+        let Some(b) = rest.find('{') else { break };
+        if rest[..b].chars().any(char::is_alphanumeric) {
+            continue;
+        }
+        let mut st = serde_json::Deserializer::from_str(&rest[b..]).into_iter::<Value>();
+        if let Some(Ok(v)) = st.next() {
+            out.push(v);
+            rest = &rest[b + st.byte_offset()..];
+        }
+    }
+    out
 }
 
 /// What a session's last turn means for its ticket.
@@ -306,7 +336,7 @@ impl Daemon {
             .ticket_runs
             .lock()
             .unwrap()
-            .insert(info.id.clone(), run.run_id.clone());
+            .insert(info.id.clone(), TicketRunState::new(&run.run_id));
         let on = self
             .0
             .tickets
@@ -338,9 +368,40 @@ impl Daemon {
             if slot.is_some_and(|x| x.busy || !x.queue.is_empty()) {
                 return;
             }
-            let Some(run) = self.0.ticket_runs.lock().unwrap().remove(&s.agent_id) else {
+            let mut runs = self.0.ticket_runs.lock().unwrap();
+            let Some(state) = runs.get_mut(&s.agent_id) else {
                 return;
             };
+            let run = state.run.clone();
+            if s.stop == Some(StopReason::EndTurn)
+                && let Some(answer) = slot.and_then(|x| {
+                    x.agent
+                        .try_lock()
+                        .ok()
+                        .map(|a| crate::last_answer(&a.messages))
+                })
+            {
+                for v in written_reports(&answer) {
+                    let _ = self.apply_report(&run, &v);
+                }
+            }
+            // Models forget to report: remind it once before it needs the user.
+            if s.stop == Some(StopReason::EndTurn) && !state.reminded && slot.is_some() {
+                let left = self.0.tickets.unreported(&run).unwrap_or_default();
+                if !left.is_empty() {
+                    state.reminded = true;
+                    drop(runs);
+                    drop(agents);
+                    if self.send_raw(&s.agent_id, reminder(&left)).is_ok() {
+                        return;
+                    }
+                    self.0.ticket_runs.lock().unwrap().remove(&s.agent_id);
+                    self.end_run(&run, outcome(s.stop.as_ref(), String::new()));
+                    return;
+                }
+            }
+            runs.remove(&s.agent_id);
+            drop(runs);
             let report = slot
                 .and_then(|x| {
                     x.agent
@@ -387,7 +448,7 @@ impl Daemon {
                 .0
                 .tickets
                 .attach(&run.run_id, agent, &slot.info.session_id, &path);
-            runs.insert(agent.to_string(), run.run_id);
+            runs.insert(agent.to_string(), TicketRunState::new(&run.run_id));
         }
     }
 
@@ -398,24 +459,24 @@ impl Daemon {
             .lock()
             .unwrap()
             .get(agent)
-            .cloned()
+            .map(|r| r.run.clone())
             .context("this session isn't working on a ticket now")?;
+        self.apply_report(&run, input)
+    }
+
+    fn apply_report(&self, run: &str, input: &Value) -> Result<String> {
         let mut subs: Vec<(i64, bool)> = numbers(&input["done"])
             .into_iter()
             .map(|n| (n, true))
             .collect();
         subs.extend(numbers(&input["reopen"]).into_iter().map(|n| (n, false)));
         let root = self.0.tickets.report(
-            &run,
+            run,
             &subs,
             input["note"].as_str(),
             input["blocked"].as_str(),
         )?;
-        let id = self
-            .0
-            .tickets
-            .run_ticket(&run)?
-            .context("the run is over")?;
+        let id = self.0.tickets.run_ticket(run)?.context("the run is over")?;
         self.tickets_changed(root);
         let tree = self.0.tickets.tree(root)?;
         let mut out = String::new();
@@ -636,8 +697,29 @@ mod tests {
         d.0.ticket_runs
             .lock()
             .unwrap()
-            .insert("a".into(), "r".into());
+            .insert("a".into(), TicketRunState::new("r"));
         assert!(!d.is_idle());
+    }
+
+    #[test]
+    fn reports_written_in_the_answer() {
+        for (text, want) in [
+            ("(ticket_update: {\"done\": [10, 11]})\n\nI did it", 1),
+            ("x ticket_update: {\"done\": [3], \"note\": \"a {b}\"}", 1),
+            (
+                "```\nticket_update({\"done\": [1]})\n```ticket_update {\"done\": [2]}",
+                2,
+            ),
+            ("I'll call ticket_update when {done}", 0),
+            ("ticket_update: {broken", 0),
+            ("nothing", 0),
+        ] {
+            assert_eq!(written_reports(text).len(), want, "{text}");
+        }
+        assert_eq!(
+            written_reports("ticket_update: {\"done\": [3, 4]}")[0]["done"],
+            json!([3, 4])
+        );
     }
 
     #[test]

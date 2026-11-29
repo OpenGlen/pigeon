@@ -116,6 +116,60 @@ pub struct Inner {
     started: chrono::DateTime<chrono::Local>,
     last_activity: Mutex<Instant>,
     pub shutdown: CancellationToken,
+    settled: tokio::sync::broadcast::Sender<Settled>,
+}
+
+/// A session came to rest: nothing runs and nothing is queued.
+#[derive(Clone, Debug)]
+pub struct Settled {
+    pub agent_id: String,
+    /// How its last turn ended; `None` when no turn ran.
+    pub stop: Option<StopReason>,
+}
+
+/// Makes sure a session is left idle and reported as settled, also when its
+/// turn panics.
+struct SettleGuard {
+    daemon: Daemon,
+    id: String,
+    stop: Option<StopReason>,
+    /// Cleared when the loop ended the normal way.
+    broken: bool,
+}
+
+impl Drop for SettleGuard {
+    fn drop(&mut self) {
+        if self.broken {
+            self.stop = Some(StopReason::Other("crashed".into()));
+            let mut agents = match self.daemon.0.agents.lock() {
+                Ok(a) => a,
+                Err(e) => e.into_inner(),
+            };
+            if let Some(slot) = agents.get_mut(&self.id) {
+                slot.busy = false;
+                slot.cancel = None;
+                slot.queue.clear();
+                slot.info.queued = 0;
+                // As events, so they come after what the turn already sent.
+                if let Ok(a) = slot.agent.try_lock() {
+                    let tx = a.events_sender();
+                    let _ = tx.send(AgentEvent::Error(
+                        "Pigeon crashed while working on this; send a message to try again".into(),
+                    ));
+                    let _ = tx.send(AgentEvent::TurnFinished {
+                        stop: StopReason::Other("crashed".into()),
+                        duration_ms: 0,
+                    });
+                }
+            }
+            drop(agents);
+            tracing::error!(agent = %self.id, "the session's turn crashed");
+        }
+        self.daemon.session_settled(Settled {
+            agent_id: std::mem::take(&mut self.id),
+            stop: self.stop.take(),
+        });
+    }
 }
 
 #[derive(Clone)]
@@ -195,6 +249,7 @@ impl Daemon {
             started: chrono::Local::now(),
             last_activity: Mutex::new(Instant::now()),
             shutdown: CancellationToken::new(),
+            settled: tokio::sync::broadcast::channel(256).0,
         })))
     }
 
@@ -315,7 +370,7 @@ impl Daemon {
         }
         let display = reply.display();
         let _ = pending.reply.send(reply);
-        self.set_status(&pending.info.agent_id, AgentStatus::Running, None);
+        self.resume_status(&pending.info.agent_id);
         self.0.bus.publish(
             kinds::QUESTION_RESOLVED,
             Some(&pending.info.agent_id),
@@ -1328,10 +1383,18 @@ impl Daemon {
         let d = self.clone();
         let id = id.to_string();
         tokio::spawn(async move {
+            let mut guard = SettleGuard {
+                daemon: d.clone(),
+                id: id.clone(),
+                stop: None,
+                broken: true,
+            };
             loop {
                 let (prompt, cancel) = {
                     let mut agents = d.0.agents.lock().unwrap();
                     let Some(slot) = agents.get_mut(&id) else {
+                        // Archived meanwhile.
+                        guard.broken = false;
                         return;
                     };
                     match slot.queue.pop_front() {
@@ -1344,6 +1407,7 @@ impl Daemon {
                         None => {
                             slot.busy = false;
                             slot.cancel = None;
+                            guard.broken = false;
                             return;
                         }
                     }
@@ -1365,11 +1429,12 @@ impl Daemon {
                     }
                     None => prompt,
                 };
-                agent
+                let stop = agent
                     .lock()
                     .await
                     .run_with_images(prompt, images, cancel)
                     .await;
+                guard.stop = Some(stop);
                 d.touch();
             }
         });
@@ -1396,6 +1461,54 @@ impl Daemon {
             Some(id),
             serde_json::to_value(&info).unwrap_or(Value::Null),
         );
+    }
+
+    /// Sessions as they come to rest.
+    pub fn watch_settled(&self) -> tokio::sync::broadcast::Receiver<Settled> {
+        self.0.settled.subscribe()
+    }
+
+    fn session_settled(&self, s: Settled) {
+        tracing::debug!(agent = %s.agent_id, stop = ?s.stop, "session settled");
+        let _ = self.0.settled.send(s);
+    }
+
+    /// Something a session waited for was answered: it runs again, unless it
+    /// waits for something else too.
+    fn resume_status(&self, id: &str) {
+        if !self.waiting(id) {
+            self.set_status(id, AgentStatus::Running, None);
+        }
+    }
+
+    fn waiting(&self, id: &str) -> bool {
+        self.0
+            .approvals
+            .lock()
+            .unwrap()
+            .values()
+            .any(|p| p.info.agent_id == id)
+            || self
+                .0
+                .questions
+                .lock()
+                .unwrap()
+                .values()
+                .any(|p| p.info.agent_id == id)
+    }
+
+    /// Stop every session and wait a little for them to end.
+    pub async fn stop_all(&self) {
+        let ids: Vec<String> = self.0.agents.lock().unwrap().keys().cloned().collect();
+        for id in &ids {
+            let _ = self.stop(id);
+        }
+        for _ in 0..30 {
+            if !self.0.agents.lock().unwrap().values().any(|a| a.busy) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
     }
 
     fn spawn_forwarder(
@@ -1543,20 +1656,7 @@ impl Daemon {
                 AgentEvent::TurnStarted { turn: 1 } => {
                     // Events are handled after the fact: an approval or question
                     // may already be waiting, and that status must stay.
-                    let waiting = self
-                        .0
-                        .approvals
-                        .lock()
-                        .unwrap()
-                        .values()
-                        .any(|p| p.info.agent_id == id)
-                        || self
-                            .0
-                            .questions
-                            .lock()
-                            .unwrap()
-                            .values()
-                            .any(|p| p.info.agent_id == id);
+                    let waiting = self.waiting(id);
                     if !waiting {
                         slot.info.status = AgentStatus::Running;
                         changed = true;
@@ -1922,7 +2022,7 @@ impl Daemon {
             }
         };
         let _ = pending.reply.send(reply);
-        self.set_status(&pending.info.agent_id, AgentStatus::Running, None);
+        self.resume_status(&pending.info.agent_id);
         self.0.bus.publish(
             kinds::APPROVAL_RESOLVED,
             Some(&pending.info.agent_id),
@@ -2133,7 +2233,9 @@ pub async fn run_foreground(endpoint: Option<PathBuf>) -> anyhow::Result<()> {
         let _ = tokio::signal::ctrl_c().await;
         d2.0.shutdown.cancel();
     });
+    let d3 = d.clone();
     server::serve(d).await?;
+    d3.stop_all().await;
     tracing::info!("pigeond stopped");
     Ok(())
 }

@@ -24,6 +24,8 @@ enum Act {
     Forget,
     /// Writes its report in the answer instead of calling the tool.
     Writes,
+    /// Reports only when it can do nothing else.
+    Stubborn,
     /// Reports only when reminded.
     Forgetful,
     /// Its answer is cut off.
@@ -147,6 +149,7 @@ impl Provider for Scripted {
                 .any(|b| matches!(b, pigeon_core::Block::Text { .. }))
         });
         let events = match (act, acting) {
+            (Act::Stubborn, true) if req.tools.len() == 1 => report(),
             (Act::Writes, true) => {
                 MockProvider::text(&format!("ticket_update: {}", json!({"done": subs})))
             }
@@ -687,13 +690,28 @@ async fn a_session_that_forgets_to_report_is_reminded_once() {
     let root = e.plan(chain()).await;
     e.begin(root).await.unwrap();
     e.until(root, "P", TicketStatus::Done).await;
-    // One that goes on forgetting is reminded once, then it's the user's turn.
+    // Reminded in vain, it's left with nothing but the report.
+    e.s.act("A", Act::Stubborn);
+    let root = e.plan(chain()).await;
+    e.begin(root).await.unwrap();
+    e.until(root, "P", TicketStatus::Done).await;
+    {
+        let seen = e.s.seen.lock().unwrap();
+        let last = seen["A"].iter().rev().take(2).collect::<Vec<_>>();
+        assert!(
+            last.iter()
+                .all(|r| r.tools.len() == 1 && r.tools[0].name == "ticket_update")
+        );
+        // After that it has its tools again.
+        assert!(seen["B"].last().unwrap().tools.len() > 5);
+    }
+    // One that goes on forgetting is reminded, then it's the user's turn.
     e.s.act("A", Act::Forget);
     let before = e.s.seen.lock().unwrap()["A"].len();
     let root = e.plan(chain()).await;
     e.begin(root).await.unwrap();
     e.until(root, "A", TicketStatus::NeedsYou).await;
-    assert_eq!(e.s.seen.lock().unwrap()["A"].len() - before, 2);
+    assert_eq!(e.s.seen.lock().unwrap()["A"].len() - before, 3);
     e.end().await;
 }
 

@@ -64,21 +64,23 @@ struct Queued {
     images: Vec<pigeon_core::ImageRef>,
     /// Sent as it is: no `/skill`, MCP prompt or `@mention` is looked for in it.
     raw: bool,
+    /// For this turn the model gets only this tool.
+    only_tool: Option<String>,
 }
 
 /// A session's current attempt at its ticket.
 #[derive(Clone, Debug)]
 pub(crate) struct TicketRunState {
     pub run: String,
-    /// It was reminded to report.
-    pub reminded: bool,
+    /// How often it was reminded to report.
+    pub reminded: u8,
 }
 
 impl TicketRunState {
     pub fn new(run: &str) -> Self {
         Self {
             run: run.into(),
-            reminded: false,
+            reminded: 0,
         }
     }
 }
@@ -1510,6 +1512,7 @@ impl Daemon {
                     text,
                     images: refs,
                     raw: false,
+                    only_tool: None,
                 },
             );
         }
@@ -1525,6 +1528,11 @@ impl Daemon {
 
     /// Pigeon's own message: nothing in it is expanded.
     pub(crate) fn send_raw(&self, id: &str, text: String) -> Result<()> {
+        self.send_own(id, text, None)
+    }
+
+    /// With `only_tool`, the model can do nothing else in this turn.
+    pub(crate) fn send_own(&self, id: &str, text: String, only_tool: Option<String>) -> Result<()> {
         {
             let mut agents = self.0.agents.lock().unwrap();
             let slot = agents
@@ -1537,6 +1545,7 @@ impl Daemon {
                     text,
                     images: Vec::new(),
                     raw: true,
+                    only_tool,
                 },
             );
         }
@@ -1596,6 +1605,7 @@ impl Daemon {
                     text: prompt,
                     images,
                     raw,
+                    only_tool,
                 } = prompt;
                 let prompt = match hub.as_ref().filter(|_| !raw) {
                     Some(h) => {
@@ -1610,11 +1620,13 @@ impl Daemon {
                     }
                     None => prompt,
                 };
-                let stop = agent
-                    .lock()
-                    .await
-                    .run_with_images(prompt, images, cancel)
-                    .await;
+                let stop = {
+                    let mut a = agent.lock().await;
+                    a.only_tool = only_tool;
+                    let stop = a.run_with_images(prompt, images, cancel).await;
+                    a.only_tool = None;
+                    stop
+                };
                 guard.stop = Some(stop);
                 d.touch();
             }

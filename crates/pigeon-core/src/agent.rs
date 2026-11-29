@@ -108,6 +108,8 @@ pub struct Agent {
     /// Set when automatic compaction freed too little: (the window it was for,
     /// tokens at which to try again).
     compact_guard: Option<(u64, u64)>,
+    /// While set, only this tool is offered to the model.
+    pub only_tool: Option<String>,
     /// The plan waiting for the user's approval.
     pub plan: Option<crate::plan::PlanDraft>,
     /// Plans handed over in this turn, with the call that did.
@@ -167,6 +169,7 @@ impl Agent {
             compact_failed_at: None,
             compact_guard: None,
             window_warned: None,
+            only_tool: None,
             plan: None,
             proposed: Mutex::default(),
             turn_todos: Mutex::default(),
@@ -608,6 +611,14 @@ impl Agent {
 
     /// Built-in tools, then runtime tools (each list in a stable order).
     pub fn all_specs(&self) -> Vec<crate::provider::ToolSpec> {
+        if let Some(only) = &self.only_tool {
+            return self
+                .tools
+                .specs()
+                .into_iter()
+                .filter(|t| t.name == *only)
+                .collect();
+        }
         let mut specs = self.tools.specs();
         // Only for planning (and the sub-agents that were given it).
         if !self.planning() && !self.config.subagent {

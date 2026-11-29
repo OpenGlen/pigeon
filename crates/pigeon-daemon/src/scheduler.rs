@@ -181,6 +181,14 @@ fn reminder(left: &[String]) -> String {
     )
 }
 
+fn report_only(left: &[String]) -> String {
+    format!(
+        "Your ticket can't be closed: {} aren't reported. Call the tool ticket_update now with the numbers of those that are \
+         really finished in `done`, and say what's missing in `note` if any aren't. Text in your answer isn't a report.",
+        left.join(", ")
+    )
+}
+
 /// Weaker models write `ticket_update: {"done": [3]}` in their answer instead
 /// of calling the tool. Those reports, in order.
 fn written_reports(answer: &str) -> Vec<Value> {
@@ -386,14 +394,21 @@ impl Daemon {
                     let _ = self.apply_report(&run, &v);
                 }
             }
-            // Models forget to report: remind it once before it needs the user.
-            if s.stop == Some(StopReason::EndTurn) && !state.reminded && slot.is_some() {
+            // Models forget to report. It's reminded; then, if that didn't help, it
+            // can do nothing but report; then it needs the user.
+            if s.stop == Some(StopReason::EndTurn) && state.reminded < 2 && slot.is_some() {
                 let left = self.0.tickets.unreported(&run).unwrap_or_default();
                 if !left.is_empty() {
-                    state.reminded = true;
+                    state.reminded += 1;
+                    let only = (state.reminded == 2).then(|| "ticket_update".to_string());
+                    let text = if only.is_some() {
+                        report_only(&left)
+                    } else {
+                        reminder(&left)
+                    };
                     drop(runs);
                     drop(agents);
-                    if self.send_raw(&s.agent_id, reminder(&left)).is_ok() {
+                    if self.send_own(&s.agent_id, text, only).is_ok() {
                         return;
                     }
                     self.0.ticket_runs.lock().unwrap().remove(&s.agent_id);

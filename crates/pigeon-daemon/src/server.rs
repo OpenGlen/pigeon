@@ -80,6 +80,14 @@ async fn dispatch(
                 serde_json::to_value(d.usage_report(days, p["by"].as_str().unwrap_or("day")))
                     .unwrap()
             }
+            methods::PROJECTS_TRUST => {
+                let p: Value = params(req.params)?;
+                to(d.trust_project(
+                    p["project"].as_str().unwrap_or(""),
+                    p["fingerprint"].as_str().unwrap_or(""),
+                )
+                .map(|_| json!({"ok": true})))?
+            }
             methods::TICKETS_LIST => {
                 let p: ListTickets = params(req.params)?;
                 to(d.tickets(p.project.as_deref()).map(|t| json!(t)))?

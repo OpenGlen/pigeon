@@ -674,6 +674,69 @@ impl AgentView {
         col
     }
 
+    /// The project's own settings wait for the user's trust.
+    fn trust_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = tokens();
+        let info = self.store.read(cx).agent(&self.id)?;
+        if info.untrusted.is_empty() {
+            return None;
+        }
+        let seen = info.fingerprint.clone()?;
+        let key = (info.project.clone(), 0);
+        if self.store.read(cx).plans_hidden.contains(&key) {
+            return None;
+        }
+        let project = info.project.clone();
+        let mut asks = v_flex().gap(px(3.));
+        for w in &info.untrusted {
+            asks = asks.child(
+                div()
+                    .font_family(MONO_FONT)
+                    .text_size(px(12.))
+                    .text_color(t.muted)
+                    .child(w.clone()),
+            );
+        }
+        Some(
+            v_flex()
+                .gap(px(10.))
+                .p(px(14.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(t.yellow.opacity(0.4))
+                .bg(t.yellow.opacity(0.05))
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("Trust this project's own settings?"),
+                )
+                .child(div().text_size(px(12.5)).text_color(t.muted).child(
+                    "They came with the folder and can run programs and skip questions. Until you trust them they can only make Pigeon stricter. They ask for:",
+                ))
+                .child(asks)
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .child(Button::new("trust-no").primary().label("Keep ignoring them").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                let key = key.clone();
+                                this.store.update(cx, |s, cx| {
+                                    s.plans_hidden.insert(key);
+                                    cx.notify();
+                                });
+                            }),
+                        ))
+                        .child(Button::new("trust-yes").label("Trust them").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.store
+                                    .update(cx, |s, cx| s.trust_project(&project, &seen, cx));
+                            }),
+                        )),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// A finished plan: make tickets of it, or go on planning.
     fn plan_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = tokens();
@@ -1588,6 +1651,9 @@ impl Render for AgentView {
                     .child(text.clone())
                     .into_any_element(),
             });
+        }
+        if let Some(card) = self.trust_card(cx) {
+            tl = tl.child(card);
         }
         if let Some(card) = self.plan_card(cx) {
             tl = tl.child(card);

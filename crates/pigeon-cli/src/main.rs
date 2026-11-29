@@ -52,6 +52,7 @@ async fn real_main(args: Args) -> Result<i32> {
         Some(Cmd::Daemon { cmd }) => return remote::daemon(cmd, &dirs).await,
         Some(Cmd::Sessions { cmd }) => return remote::sessions(cmd, &dirs, &cwd).await,
         Some(Cmd::Approvals { cmd }) => return remote::approvals(cmd).await,
+        Some(Cmd::Trust { show, revoke }) => return commands::trust(&dirs, &cwd, *show, *revoke),
         Some(Cmd::Tickets { cmd }) => return tickets::run(cmd, &cwd).await,
         Some(Cmd::Questions { cmd }) => return remote::questions(cmd).await,
         Some(Cmd::Replay { session }) => {

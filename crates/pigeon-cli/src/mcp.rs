@@ -9,6 +9,15 @@ use pigeon_mcp::{Status, edit};
 
 use crate::args::McpCmd;
 
+/// The user's own edits to a project's settings don't end its trust.
+fn editing<T>(dirs: &Dirs, cwd: &Path, project: bool, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    if project {
+        pigeon_config::trust::keeping(dirs, cwd, f)
+    } else {
+        f()
+    }
+}
+
 fn file(dirs: &Dirs, cwd: &Path, project: bool) -> std::path::PathBuf {
     if project {
         cwd.join(".pigeon/config.toml")
@@ -101,7 +110,7 @@ pub async fn run(cmd: &Option<McpCmd>, dirs: &Dirs, cwd: &Path) -> Result<i32> {
                 _ => bail!("give either --url URL or `-- COMMAND ARGS…`"),
             }
             let f = file(dirs, cwd, *project);
-            edit::set_server(&f, name, &e)?;
+            editing(dirs, cwd, *project, || edit::set_server(&f, name, &e))?;
             println!("Added {name} to {}.", f.display());
             if e.oauth == Some(true) {
                 println!("Sign in with: pigeon mcp login {name}");
@@ -119,7 +128,9 @@ pub async fn run(cmd: &Option<McpCmd>, dirs: &Dirs, cwd: &Path) -> Result<i32> {
                 .find(|p| &p.id == preset)
                 .ok_or_else(|| anyhow!("presets: playwright, chrome-devtools"))?;
             let f = file(dirs, cwd, *project);
-            edit::set_server(&f, &p.id, &p.entry)?;
+            editing(dirs, cwd, *project, || {
+                edit::set_server(&f, &p.id, &p.entry)
+            })?;
             println!("Added {} ({}) to {}.", p.id, p.name, f.display());
             println!(
                 "The first start downloads it with npx. Check it with: pigeon mcp test {}",
@@ -128,7 +139,7 @@ pub async fn run(cmd: &Option<McpCmd>, dirs: &Dirs, cwd: &Path) -> Result<i32> {
         }
         McpCmd::Remove { name, project } => {
             let f = file(dirs, cwd, *project);
-            if edit::remove_server(&f, name)? {
+            if editing(dirs, cwd, *project, || edit::remove_server(&f, name))? {
                 println!("Removed {name}.");
             } else {
                 bail!(

@@ -919,12 +919,7 @@ impl SettingsView {
                             .child(if r.scope == "global" {
                                 "everywhere".to_string()
                             } else {
-                                let proj = std::path::Path::new(&r.file)
-                                    .parent()
-                                    .and_then(|p| p.parent())
-                                    .map(|p| p.display().to_string())
-                                    .unwrap_or_default();
-                                crate::views::board::project_name(&proj)
+                                crate::views::board::project_name(&r.project)
                             }),
                     )
                     .child(

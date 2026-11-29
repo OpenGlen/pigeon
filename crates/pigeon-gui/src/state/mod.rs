@@ -255,6 +255,19 @@ impl Store {
         self.refresh_summary(cx);
     }
 
+    /// Trust a project's own settings as the user saw them.
+    pub fn trust_project(&mut self, project: &str, seen: &str, cx: &mut Context<Self>) {
+        self.call(
+            methods::PROJECTS_TRUST,
+            json!({"project": project, "fingerprint": seen}),
+            cx,
+            |s, _: Value, cx| {
+                s.toast("Trusted. New sessions here use the project's settings.", cx);
+                s.refresh(cx);
+            },
+        );
+    }
+
     // -------------------------------------------------------------- tickets
 
     pub fn refresh_tickets(&mut self, cx: &mut Context<Self>) {
@@ -494,13 +507,7 @@ impl Store {
     }
 
     pub fn remove_rule(&mut self, rule: &RuleInfo, cx: &mut Context<Self>) {
-        let project = (rule.scope == "project").then(|| {
-            std::path::Path::new(&rule.file)
-                .parent()
-                .and_then(|p| p.parent())
-                .map(|p| p.display().to_string())
-                .unwrap_or_default()
-        });
+        let project = (rule.scope == "project").then(|| rule.project.clone());
         let r = rule.rule.clone();
         self.call(
             methods::RULES_REMOVE,

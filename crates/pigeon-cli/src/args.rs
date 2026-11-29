@@ -143,6 +143,15 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: Option<ApprovalsCmd>,
     },
+    /// Trust this project's own settings (.pigeon/config.toml, .mcp.json) as they are
+    Trust {
+        /// Only show what they ask for
+        #[arg(long)]
+        show: bool,
+        /// Stop trusting them
+        #[arg(long)]
+        revoke: bool,
+    },
     /// Tickets: approved plans, their steps and where they stand
     Tickets {
         #[command(subcommand)]

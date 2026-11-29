@@ -69,6 +69,8 @@ pub mod methods {
     pub const MEMORY_ADD: &str = "memory.add";
     /// `{project, name, global}`.
     pub const MEMORY_DELETE: &str = "memory.delete";
+    /// `{project, fingerprint}`: trust a project's own settings as the user saw them.
+    pub const PROJECTS_TRUST: &str = "projects.trust";
     /// `ListTickets` → `[Ticket]`
     pub const TICKETS_LIST: &str = "tickets.list";
     /// `TicketRef` → the ticket's whole tree, main ticket first
@@ -273,6 +275,12 @@ pub struct AgentInfo {
     /// A finished plan waiting for the user's approval.
     #[serde(default)]
     pub plan: Option<pigeon_core::plan::PlanDraft>,
+    /// What the project's own files ask for and don't get until they're trusted.
+    #[serde(default)]
+    pub untrusted: Vec<String>,
+    /// What those files looked like (names what is being trusted).
+    #[serde(default)]
+    pub fingerprint: Option<String>,
     /// The agent's MCP servers.
     #[serde(default)]
     pub mcp: Vec<McpState>,
@@ -544,6 +552,9 @@ pub struct RuleInfo {
     /// `global` or `project`
     pub scope: String,
     pub file: String,
+    /// The project of a `project` rule.
+    #[serde(default)]
+    pub project: String,
     pub hits: u64,
 }
 

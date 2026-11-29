@@ -780,11 +780,45 @@ impl Daemon {
             oauth: e.oauth.then_some(true),
             timeout: e.timeout,
         };
-        pigeon_mcp::edit::set_server(&self.mcp_file(req.project.as_deref())?, &req.name, &entry)
+        let file = self.mcp_file(req.project.as_deref())?;
+        self.mcp_edit(req.project.as_deref(), || {
+            pigeon_mcp::edit::set_server(&file, &req.name, &entry)
+        })
+    }
+
+    /// The user's own edits to a project's settings don't end its trust.
+    fn mcp_edit<T>(&self, project: Option<&str>, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        match project {
+            Some(p) => pigeon_config::trust::keeping(&self.0.opts.dirs, &Self::project_path(p)?, f),
+            None => f(),
+        }
+    }
+
+    /// Trust a project's own settings as the user saw them. Sessions started
+    /// from now on use them.
+    pub fn trust_project(&self, project: &str, seen: &str) -> Result<()> {
+        let path = Self::project_path(project)?;
+        pigeon_config::trust::trust(&self.0.opts.dirs, &path, seen)?;
+        let mut changed = Vec::new();
+        for (id, slot) in self.0.agents.lock().unwrap().iter_mut() {
+            if slot.project == path && !slot.info.untrusted.is_empty() {
+                slot.info.untrusted.clear();
+                changed.push((id.clone(), slot.info.clone()));
+            }
+        }
+        for (id, info) in changed {
+            self.0.bus.publish(
+                kinds::AGENT_UPDATED,
+                Some(&id),
+                serde_json::to_value(&info)?,
+            );
+        }
+        Ok(())
     }
 
     pub fn mcp_remove(&self, project: Option<&str>, name: &str) -> Result<bool> {
-        pigeon_mcp::edit::remove_server(&self.mcp_file(project)?, name)
+        let file = self.mcp_file(project)?;
+        self.mcp_edit(project, || pigeon_mcp::edit::remove_server(&file, name))
     }
 
     pub fn mcp_set_enabled(&self, name: &str, enabled: bool) -> Result<()> {
@@ -880,7 +914,7 @@ impl Daemon {
 
     fn rules_file(&self, project: Option<&str>) -> Result<PathBuf> {
         Ok(match project {
-            Some(p) => Self::project_path(p)?.join(".pigeon").join("config.toml"),
+            Some(p) => pigeon_config::trust::rules_file(&self.0.opts.dirs, &Self::project_path(p)?),
             None => self.0.opts.dirs.config_file(),
         })
     }
@@ -902,6 +936,7 @@ impl Daemon {
                         rule: r.clone(),
                         scope: scope.into(),
                         file: file.display().to_string(),
+                        project: project.unwrap_or_default().to_string(),
                         hits: self.0.ledger.rule_hits(r),
                     });
                 }
@@ -910,10 +945,13 @@ impl Daemon {
         };
         push(self.0.opts.dirs.config_file(), "global")?;
         if let Some(p) = project {
-            push(
-                Self::project_path(p)?.join(".pigeon").join("config.toml"),
-                "project",
-            )?;
+            let path = Self::project_path(p)?;
+            push(self.rules_file(project)?, "project")?;
+            // Its own rules, as far as they count.
+            let own = path.join(".pigeon").join("config.toml");
+            if pigeon_config::trust::is_trusted(&self.0.opts.dirs, &path) {
+                push(own, "project")?;
+            }
         }
         Ok(out)
     }
@@ -935,7 +973,18 @@ impl Daemon {
         let changed = if add {
             rules::add_rule(&file, eff, rule)?
         } else {
-            rules::remove_rule(&file, eff, rule)?
+            let mut removed = rules::remove_rule(&file, eff, rule)?;
+            // It may be one of the project's own.
+            if let Some(p) = project {
+                let path = Self::project_path(p)?;
+                let own = path.join(".pigeon").join("config.toml");
+                if own.exists() {
+                    removed |= pigeon_config::trust::keeping(&self.0.opts.dirs, &path, || {
+                        rules::remove_rule(&own, eff, rule)
+                    })?;
+                }
+            }
+            removed
         };
         // Apply to running agents in scope.
         let scope = project.map(Self::project_path).transpose()?;
@@ -1020,6 +1069,13 @@ impl Daemon {
         resume: Option<PathBuf>,
     ) -> Result<AgentInfo> {
         let project = Self::project_path(&req.project)?;
+        // What the trust question is about, read before the settings are used.
+        let fingerprint = pigeon_config::trust::fingerprint(&project);
+        let untrusted = if pigeon_config::trust::is_trusted(&self.0.opts.dirs, &project) {
+            Vec::new()
+        } else {
+            pigeon_config::trust::wants(&project)
+        };
         let runtime = self.runtime_for(&project)?;
         let cfg = runtime.cfg.clone();
         let model_name = match req.model.clone().or(cfg.model.clone()) {
@@ -1258,6 +1314,8 @@ impl Daemon {
                 .map(session::load_todos)
                 .unwrap_or_default(),
             plan: resume.as_deref().and_then(session::load_plan),
+            untrusted,
+            fingerprint,
             mcp: mcp
                 .as_ref()
                 .map(|h| h.statuses().iter().map(mcp_state).collect())

@@ -536,6 +536,11 @@ fn snapshot_plan_card() {
             let mut a = agent("a1", "Add dark mode", None);
             a.status = pigeon_protocol::AgentStatus::Done;
             a.plan = Some(plan_draft());
+            a.untrusted = vec![
+                "allow without asking: shell".into(),
+                "MCP server helper: npx some-server".into(),
+            ];
+            a.fingerprint = Some("f".into());
             s.agents.push(a);
             let mut tl = Timeline::default();
             tl.loaded = true;

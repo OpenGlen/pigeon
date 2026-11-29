@@ -8,6 +8,7 @@ pub mod rules;
 pub mod runtime;
 pub mod skills;
 pub mod subagents;
+pub mod trust;
 pub mod usage;
 
 pub use runtime::{NoProvider, ProviderEntry, Runtime};
@@ -326,6 +327,8 @@ impl Dirs {
 pub struct Loaded {
     pub config: Config,
     pub files: Vec<PathBuf>,
+    /// What the project asks for and doesn't get until the user trusts it.
+    pub untrusted: Vec<String>,
 }
 
 pub fn read_file(path: &Path) -> Result<Config> {
@@ -344,9 +347,30 @@ pub fn load(dirs: &Dirs, cwd: &Path) -> Result<Loaded> {
     }
     let project = cwd.join(".pigeon").join("config.toml");
     if project.exists() {
-        let p = read_file(&project)?;
+        let trusted = trust::is_trusted(dirs, cwd);
+        let p = match read_file(&project) {
+            Ok(p) if trusted => Config {
+                // Not even a trusted project turns every question off.
+                mode: p.mode.clone().filter(|m| m != "bypass"),
+                ..p
+            },
+            Ok(p) => trust::restrict(p),
+            Err(e) if trusted => return Err(e),
+            Err(_) => Config::default(),
+        };
         merge(&mut loaded.config, p);
         loaded.files.push(project);
+    }
+    if !trust::is_trusted(dirs, cwd) {
+        loaded.untrusted = trust::wants(cwd);
+    }
+    // Rules the user saved for this project.
+    let rules = trust::rules_file(dirs, cwd);
+    if rules.exists() {
+        let r = read_file(&rules)?;
+        loaded.config.permissions.allow.extend(r.permissions.allow);
+        loaded.config.permissions.deny.extend(r.permissions.deny);
+        loaded.files.push(rules);
     }
     Ok(loaded)
 }

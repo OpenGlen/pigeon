@@ -585,3 +585,49 @@ pub fn lsp(cmd: &Option<crate::args::LspCmd>, dirs: &Dirs, cwd: &Path) -> Result
     }
     Ok(())
 }
+
+pub fn trust(dirs: &Dirs, cwd: &Path, show: bool, revoke: bool) -> Result<i32> {
+    use pigeon_config::trust as t;
+    if revoke {
+        println!(
+            "{}",
+            if t::revoke(dirs, cwd)? {
+                "This project's settings aren't trusted any more."
+            } else {
+                "This project's settings weren't trusted."
+            }
+        );
+        return Ok(0);
+    }
+    let Some(seen) = t::fingerprint(cwd) else {
+        println!("This project has no settings of its own to trust.");
+        return Ok(0);
+    };
+    println!("{} asks for:", cwd.display());
+    for w in t::wants(cwd) {
+        println!("  {w}");
+    }
+    if t::is_trusted(dirs, cwd) {
+        println!("It's trusted. Changing these files ends that.");
+        return Ok(0);
+    }
+    if show {
+        println!(
+            "It isn't trusted: only its deny rules and switched-off skills and servers count."
+        );
+        return Ok(0);
+    }
+    if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        print!("Trust these settings? [y/N] ");
+        std::io::Write::flush(&mut std::io::stdout())?;
+        let mut a = String::new();
+        std::io::stdin().read_line(&mut a)?;
+        if !matches!(a.trim().to_lowercase().as_str(), "y" | "yes") {
+            println!("Not trusted.");
+            return Ok(1);
+        }
+    }
+    t::trust(dirs, cwd, &seen)?;
+    println!("Trusted. New sessions here use them; changing the files ends the trust.");
+    Ok(0)
+}

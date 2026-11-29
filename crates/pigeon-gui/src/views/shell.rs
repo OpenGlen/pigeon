@@ -1119,9 +1119,32 @@ impl Shell {
         match here {
             Some(g) if !g.live.is_empty() || !g.earlier.is_empty() => {
                 if !g.live.is_empty() {
-                    list = list.child(ui::section("Active"));
-                    for a in &g.live {
+                    let (tickets, own): (Vec<_>, Vec<_>) =
+                        g.live.iter().partition(|a| a.ticket.is_some());
+                    if !own.is_empty() {
+                        list = list.child(ui::section("Active"));
+                    }
+                    for a in own {
                         list = list.child(self.session_row(a, cx));
+                    }
+                    // Sessions of one plan stay together.
+                    let mut roots: BTreeMap<i64, Vec<&AgentInfo>> = BTreeMap::new();
+                    for a in tickets {
+                        if let Some(t) = &a.ticket {
+                            roots.entry(t.root).or_default().push(a);
+                        }
+                    }
+                    for (_, mut sessions) in roots {
+                        sessions.sort_by_key(|a| a.ticket.as_ref().map(|t| t.number));
+                        let title = sessions[0]
+                            .ticket
+                            .as_ref()
+                            .map(|t| t.root_title.clone())
+                            .unwrap_or_default();
+                        list = list.child(ui::section(title));
+                        for a in sessions {
+                            list = list.child(self.session_row(a, cx));
+                        }
                     }
                 }
                 if !g.earlier.is_empty() {

@@ -3,6 +3,7 @@
 
 pub mod bus;
 pub mod ledger;
+pub mod scheduler;
 pub mod server;
 mod tickets;
 
@@ -57,14 +58,40 @@ struct PendingQuestion {
     reply: oneshot::Sender<pigeon_core::QuestionReply>,
 }
 
-struct AgentSlot {
+/// A message waiting for its turn.
+struct Queued {
+    text: String,
+    images: Vec<pigeon_core::ImageRef>,
+    /// Sent as it is: no `/skill`, MCP prompt or `@mention` is looked for in it.
+    raw: bool,
+}
+
+/// What only Pigeon itself decides about a new session.
+#[derive(Default)]
+pub(crate) struct SpawnOptions {
+    /// The step ticket it works on.
+    pub ticket: Option<i64>,
+}
+
+pub(crate) fn last_answer(messages: &[pigeon_core::Message]) -> String {
+    messages
+        .iter()
+        .rev()
+        .find(|m| m.role == pigeon_core::Role::Assistant && !m.text().trim().is_empty())
+        .map(|m| m.text().trim().to_string())
+        .unwrap_or_default()
+}
+
+pub(crate) struct AgentSlot {
     info: AgentInfo,
     agent: Arc<tokio::sync::Mutex<Agent>>,
     perms: Arc<Mutex<PermissionState>>,
     project: PathBuf,
     session_path: PathBuf,
     cancel: Option<CancellationToken>,
-    queue: VecDeque<(String, Vec<pigeon_core::ImageRef>)>,
+    queue: VecDeque<Queued>,
+    /// The step ticket this session is for.
+    ticket: Option<i64>,
     /// Where this agent's images are stored.
     images: Arc<pigeon_core::ImageStore>,
     busy: bool,
@@ -117,6 +144,13 @@ pub struct Inner {
     last_activity: Mutex<Instant>,
     pub shutdown: CancellationToken,
     settled: tokio::sync::broadcast::Sender<Settled>,
+    /// Sessions working on a ticket: session id → run id.
+    ticket_runs: Mutex<HashMap<String, String>>,
+    /// Wakes the scheduler.
+    work: tokio::sync::Notify,
+    work_due: std::sync::atomic::AtomicBool,
+    /// Ticket sessions being created.
+    launching: AtomicUsize,
 }
 
 /// A session came to rest: nothing runs and nothing is queued.
@@ -250,6 +284,10 @@ impl Daemon {
             last_activity: Mutex::new(Instant::now()),
             shutdown: CancellationToken::new(),
             settled: tokio::sync::broadcast::channel(256).0,
+            ticket_runs: Mutex::default(),
+            work: tokio::sync::Notify::new(),
+            work_due: Default::default(),
+            launching: AtomicUsize::new(0),
         })))
     }
 
@@ -411,7 +449,7 @@ impl Daemon {
             .any(|a| a.busy || a.info.status.is_active());
         let pending = !self.0.approvals.lock().unwrap().is_empty()
             || !self.0.questions.lock().unwrap().is_empty();
-        !busy && !pending && self.0.clients.load(Ordering::SeqCst) == 0
+        !busy && !pending && !self.has_ticket_work() && self.0.clients.load(Ordering::SeqCst) == 0
     }
 
     pub fn idle_for(&self) -> std::time::Duration {
@@ -1010,7 +1048,7 @@ impl Daemon {
     // ------------------------------------------------------------ agents
 
     pub async fn create_agent(&self, req: pigeon_protocol::CreateAgent) -> Result<AgentInfo> {
-        self.spawn_agent(req, None).await
+        self.spawn_agent(req, None, SpawnOptions::default()).await
     }
 
     /// Continue a saved session as a live agent.
@@ -1053,20 +1091,26 @@ impl Daemon {
             )
         };
         let (_, session_model) = session::load_messages(&path)?;
+        let ticket = self.0.tickets.of_session(&path.display().to_string())?;
         let create = pigeon_protocol::CreateAgent {
             project: cwd,
             prompt: req.prompt,
             model: req.model.or(session_model.filter(|m| m != "none")),
-            mode: None,
+            // A ticket's session goes on with the mode it was given.
+            mode: ticket.as_ref().map(|(_, mode, _)| mode.clone()),
             title,
         };
-        self.spawn_agent(create, Some(path)).await
+        let opts = SpawnOptions {
+            ticket: ticket.map(|(t, _, _)| t),
+        };
+        self.spawn_agent(create, Some(path), opts).await
     }
 
     async fn spawn_agent(
         &self,
         req: pigeon_protocol::CreateAgent,
         resume: Option<PathBuf>,
+        opts: SpawnOptions,
     ) -> Result<AgentInfo> {
         let project = Self::project_path(&req.project)?;
         // What the trust question is about, read before the settings are used.
@@ -1152,6 +1196,12 @@ impl Daemon {
             &mut tools,
             pigeon_config::subagents::discover(&self.0.opts.dirs, &project, &cfg.subagents.models),
         );
+        if let Some(t) = opts.ticket {
+            let t = self.0.tickets.get(t)?;
+            let tree = self.0.tickets.tree(t.root)?;
+            system_prompt.push_str(&scheduler::instructions(&t, &tree));
+            tools.register(scheduler::ticket_tool(self, &id));
+        }
         let perms = Arc::new(Mutex::new({
             let mut p = PermissionState::new(mode, &cfg.permissions.allow, &cfg.permissions.deny);
             p.desktop = pigeon_config::desktop_policy(&cfg);
@@ -1314,6 +1364,7 @@ impl Daemon {
                 .map(session::load_todos)
                 .unwrap_or_default(),
             plan: resume.as_deref().and_then(session::load_plan),
+            ticket: opts.ticket.and_then(|t| self.ticket_tag(t)),
             untrusted,
             fingerprint,
             mcp: mcp
@@ -1337,6 +1388,7 @@ impl Daemon {
                 session_path,
                 cancel: None,
                 queue: VecDeque::new(),
+                ticket: opts.ticket,
                 busy: false,
                 runtime,
                 calls: HashMap::new(),
@@ -1418,8 +1470,42 @@ impl Daemon {
                 };
                 refs.push(r.map_err(|e| anyhow!("can't use an attached image: {e:#}"))?);
             }
-            slot.queue.push_back((text, refs));
-            slot.info.queued = slot.queue.len().saturating_sub(usize::from(!slot.busy));
+            self.queue(
+                id,
+                slot,
+                Queued {
+                    text,
+                    images: refs,
+                    raw: false,
+                },
+            );
+        }
+        self.kick(id);
+        Ok(())
+    }
+
+    fn queue(&self, id: &str, slot: &mut AgentSlot, q: Queued) {
+        self.rejoin_ticket(id, slot);
+        slot.queue.push_back(q);
+        slot.info.queued = slot.queue.len().saturating_sub(usize::from(!slot.busy));
+    }
+
+    /// Pigeon's own message: nothing in it is expanded.
+    pub(crate) fn send_raw(&self, id: &str, text: String) -> Result<()> {
+        {
+            let mut agents = self.0.agents.lock().unwrap();
+            let slot = agents
+                .get_mut(id)
+                .ok_or_else(|| anyhow!("no agent with id {id}"))?;
+            self.queue(
+                id,
+                slot,
+                Queued {
+                    text,
+                    images: Vec::new(),
+                    raw: true,
+                },
+            );
         }
         self.kick(id);
         Ok(())
@@ -1473,8 +1559,12 @@ impl Daemon {
                 // Status changes come from the agent's own events (TurnStarted /
                 // TurnFinished) in the event relay, so they stay in order with its messages.
                 // MCP prompts (`/mcp__server__prompt …`) and `@server:uri` resources.
-                let (prompt, images) = prompt;
-                let prompt = match &hub {
+                let Queued {
+                    text: prompt,
+                    images,
+                    raw,
+                } = prompt;
+                let prompt = match hub.as_ref().filter(|_| !raw) {
                     Some(h) => {
                         let p = match h.expand_prompt(&prompt).await {
                             Some(Ok(text)) => text,
@@ -1528,6 +1618,7 @@ impl Daemon {
 
     fn session_settled(&self, s: Settled) {
         tracing::debug!(agent = %s.agent_id, stop = ?s.stop, "session settled");
+        self.ticket_settled(&s);
         let _ = self.0.settled.send(s);
     }
 

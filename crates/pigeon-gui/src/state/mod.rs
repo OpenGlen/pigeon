@@ -290,15 +290,19 @@ impl Store {
         &mut self,
         agent: &str,
         plan: &pigeon_core::plan::PlanDraft,
+        start: Option<&'static str>,
         cx: &mut Context<Self>,
     ) {
         self.call(
             methods::TICKETS_APPROVE,
             json!({"agent_id": agent, "draft_id": plan.id, "revision": plan.revision}),
             cx,
-            |s, t: pigeon_protocol::tickets::Ticket, cx| {
+            move |s, t: pigeon_protocol::tickets::Ticket, cx| {
                 s.toast(format!("Created {} {}", t.label(), t.title), cx);
                 s.refresh_tickets(cx);
+                if let Some(mode) = start {
+                    s.start_ticket(t.id, mode, cx);
+                }
             },
         );
     }
@@ -310,6 +314,43 @@ impl Store {
             json!({"id": id, "status": status}),
             cx,
             |s, _: Value, cx| s.refresh_tickets(cx),
+        );
+    }
+
+    /// Work on a plan or one step, in `default` or `accept-edits` mode.
+    pub fn start_ticket(&mut self, id: i64, mode: &str, cx: &mut Context<Self>) {
+        self.call(
+            methods::TICKETS_START,
+            json!({"id": id, "mode": mode}),
+            cx,
+            |s, t: pigeon_protocol::tickets::Ticket, cx| {
+                s.toast(format!("Started {} {}", t.label(), t.title), cx);
+                s.refresh_tickets(cx);
+            },
+        );
+    }
+
+    pub fn pause_ticket(&mut self, id: i64, stop: bool, cx: &mut Context<Self>) {
+        self.call(
+            methods::TICKETS_PAUSE,
+            json!({"id": id, "stop": stop}),
+            cx,
+            |s, _: Value, cx| s.refresh_tickets(cx),
+        );
+    }
+
+    /// Go on with a ticket in its latest session.
+    pub fn continue_ticket(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.call(
+            methods::TICKETS_CONTINUE,
+            json!({"id": id}),
+            cx,
+            |s, info: AgentInfo, cx| {
+                if !s.agents.iter().any(|a| a.id == info.id) {
+                    s.agents.push(info);
+                }
+                s.refresh_tickets(cx);
+            },
         );
     }
 

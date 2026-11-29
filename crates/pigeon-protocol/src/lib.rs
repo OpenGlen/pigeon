@@ -79,6 +79,12 @@ pub mod methods {
     pub const TICKETS_APPROVE: &str = "tickets.approve";
     /// `UpdateTicket`
     pub const TICKETS_UPDATE: &str = "tickets.update";
+    /// `StartTicket`
+    pub const TICKETS_START: &str = "tickets.start";
+    /// `PauseTicket`
+    pub const TICKETS_PAUSE: &str = "tickets.pause";
+    /// `TicketRef`: go on in its latest session → `AgentInfo`
+    pub const TICKETS_CONTINUE: &str = "tickets.continue";
     /// `ResolveBlocker`
     pub const TICKETS_RESOLVE: &str = "tickets.resolve_blocker";
     /// Stop computer use now (stops the agent's turn).
@@ -275,6 +281,9 @@ pub struct AgentInfo {
     /// A finished plan waiting for the user's approval.
     #[serde(default)]
     pub plan: Option<pigeon_core::plan::PlanDraft>,
+    /// The ticket it works on.
+    #[serde(default)]
+    pub ticket: Option<tickets::TicketTag>,
     /// What the project's own files ask for and don't get until they're trusted.
     #[serde(default)]
     pub untrusted: Vec<String>,

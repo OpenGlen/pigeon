@@ -88,6 +88,46 @@ pub async fn run(cmd: &Option<TicketsCmd>, cwd: &Path) -> Result<i32> {
                 );
             }
         }
+        Some(TicketsCmd::Start {
+            number,
+            accept_edits,
+            model,
+        }) => {
+            let (t, _) = find(&c, cwd, number).await?;
+            let mode = if *accept_edits {
+                "accept-edits"
+            } else {
+                "default"
+            };
+            let t: Ticket = c
+                .call(
+                    methods::TICKETS_START,
+                    json!({"id": t.id, "mode": mode, "model": model}),
+                )
+                .await
+                .map_err(hint)?;
+            println!(
+                "Started {} {}. `pigeon tickets` shows how it goes, `pigeon approvals` what it asks.",
+                t.label(),
+                t.title
+            );
+        }
+        Some(TicketsCmd::Pause { number, stop }) => {
+            let (t, _) = find(&c, cwd, number).await?;
+            let _: Value = c
+                .call(methods::TICKETS_PAUSE, json!({"id": t.id, "stop": stop}))
+                .await
+                .map_err(hint)?;
+            println!("Paused {} {}.", t.label(), t.title);
+        }
+        Some(TicketsCmd::Continue { number }) => {
+            let (t, _) = find(&c, cwd, number).await?;
+            let a: pigeon_protocol::AgentInfo = c
+                .call(methods::TICKETS_CONTINUE, json!({"id": t.id}))
+                .await
+                .map_err(hint)?;
+            println!("{} goes on in session {}.", t.label(), a.id);
+        }
         Some(TicketsCmd::Done { number }) => set(&c, cwd, number, "done").await?,
         Some(TicketsCmd::Reopen { number }) => set(&c, cwd, number, "open").await?,
         Some(TicketsCmd::Cancel { number }) => set(&c, cwd, number, "cancelled").await?,

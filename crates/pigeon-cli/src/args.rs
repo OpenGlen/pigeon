@@ -177,6 +177,24 @@ pub enum TicketsCmd {
     },
     /// A ticket with everything about it; a main ticket shows its complete plan
     Show { number: String },
+    /// Work on a main ticket (its steps as they become ready) or on one step
+    Start {
+        number: String,
+        /// Edit files without asking (commands still ask)
+        #[arg(long)]
+        accept_edits: bool,
+        #[arg(short, long)]
+        model: Option<String>,
+    },
+    /// Start no more steps
+    Pause {
+        number: String,
+        /// Stop the sessions at work too
+        #[arg(long)]
+        stop: bool,
+    },
+    /// Go on with a ticket that needs you, in its latest session
+    Continue { number: String },
     /// Mark a ticket done (and what's under it)
     Done { number: String },
     /// Open a ticket again

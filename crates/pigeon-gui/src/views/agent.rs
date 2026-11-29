@@ -782,6 +782,18 @@ impl AgentView {
             format!("Order: {}", p.order())
         };
         let (agent, plan) = (self.id.clone(), p.clone());
+        let mk = |id: &'static str,
+                  label: &'static str,
+                  start: Option<&'static str>,
+                  cx: &mut Context<Self>| {
+            let (agent, plan) = (agent.clone(), plan.clone());
+            Button::new(id)
+                .label(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.store
+                        .update(cx, |s, cx| s.approve_plan(&agent, &plan, start, cx));
+                }))
+        };
         Some(
             v_flex()
                 .gap(px(10.))
@@ -808,14 +820,21 @@ impl AgentView {
                 .child(
                     h_flex()
                         .gap(px(6.))
+                        .flex_wrap()
+                        .child(mk("plan-create", "Create tickets", None, cx).primary())
                         .child(
-                            Button::new("plan-create")
-                                .primary()
-                                .label("Create tickets")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.store
-                                        .update(cx, |s, cx| s.approve_plan(&agent, &plan, cx));
-                                })),
+                            mk("plan-ask", "Create and start", Some("default"), cx).tooltip(
+                                "Sessions work through the steps and ask before edits and commands",
+                            ),
+                        )
+                        .child(
+                            mk(
+                                "plan-edits",
+                                "Create and start, accept edits",
+                                Some("accept-edits"),
+                                cx,
+                            )
+                            .tooltip("They edit files freely and ask before commands"),
                         )
                         .child(Button::new("plan-keep").label("Keep planning").on_click(
                             cx.listener(move |this, _, window, cx| {

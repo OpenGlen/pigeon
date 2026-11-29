@@ -245,6 +245,8 @@ async fn run_child(
     // Tools: the parent's, narrowed by the definition, never `task` (one level deep).
     let tools = parent.tools.filtered(|n| {
         n != "task"
+            // A ticket is reported on by the session that has it.
+            && n != "ticket_update"
             // Planning is for sub-agents that list the tool.
             && (n != pigeon_core::plan::SUBMIT_PLAN || def.tools.is_some())
             && def

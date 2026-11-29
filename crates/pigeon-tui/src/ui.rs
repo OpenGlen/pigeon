@@ -1577,13 +1577,13 @@ fn overlay(f: &mut Frame, app: &App, area: Rect) {
                 )));
                 l.push(Line::default());
             }
-            for (i, o) in ["Create tickets", "Keep planning"].iter().enumerate() {
+            for (i, o) in crate::app::PLAN_CHOICES.iter().enumerate() {
                 l.push(Line::from(Span::styled(
                     format!("{} {o}", if i == *sel { "❯" } else { " " }),
                     if i == *sel { sel_st } else { norm },
                 )));
             }
-            let line = l.len().saturating_sub(2) + *sel;
+            let line = l.len().saturating_sub(crate::app::PLAN_CHOICES.len()) + *sel;
             (
                 "Plan ready",
                 l,

@@ -97,12 +97,14 @@ impl Daemon {
             .ok_or_else(|| anyhow!("unknown status {status} (open, done, cancelled)"))?;
         let root = self.0.tickets.set_status(id, status)?;
         self.tickets_changed(root);
+        self.schedule();
         self.0.tickets.get(id)
     }
 
     pub fn resolve_blocker(&self, blocker: i64, resolved: bool) -> Result<()> {
         let root = self.0.tickets.resolve_blocker(blocker, resolved)?;
         self.tickets_changed(root);
+        self.schedule();
         Ok(())
     }
 }

@@ -5,7 +5,9 @@
 use std::sync::atomic::Ordering;
 
 use anyhow::{Result, bail};
-use pigeon_protocol::tickets::{ApprovePlan, ListTickets, ResolveBlocker, TicketRef, UpdateTicket};
+use pigeon_protocol::tickets::{
+    ApprovePlan, ListTickets, PauseTicket, ResolveBlocker, StartTicket, TicketRef, UpdateTicket,
+};
 use pigeon_protocol::{
     AgentRef, AnswerApproval, CreateAgent, EventEnvelope, History, Notification, ProjectRef,
     Request, Response, RuleChange, SendMessage, SetMode, SetModel, Subscribe, codes, encode, kinds,
@@ -103,6 +105,18 @@ async fn dispatch(
             methods::TICKETS_UPDATE => {
                 let p: UpdateTicket = params(req.params)?;
                 to(d.update_ticket(p.id, &p.status).map(|t| json!(t)))?
+            }
+            methods::TICKETS_START => {
+                let p: StartTicket = params(req.params)?;
+                to(d.start_ticket(p).map(|t| json!(t)))?
+            }
+            methods::TICKETS_PAUSE => {
+                let p: PauseTicket = params(req.params)?;
+                to(d.pause_ticket(p).map(|_| json!({"ok": true})))?
+            }
+            methods::TICKETS_CONTINUE => {
+                let p: TicketRef = params(req.params)?;
+                to(d.continue_ticket(p.id).await.map(|a| json!(a)))?
             }
             methods::TICKETS_RESOLVE => {
                 let p: ResolveBlocker = params(req.params)?;
@@ -443,6 +457,7 @@ pub async fn serve(d: Daemon) -> Result<()> {
     let listener = tokio::net::UnixListener::bind(&path)?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     tracing::info!("listening on {}", path.display());
+    d.start_scheduler();
     loop {
         tokio::select! {
             r = listener.accept() => {
@@ -465,6 +480,7 @@ pub async fn serve(d: Daemon) -> Result<()> {
         Err(e) => bail!("pigeond is already running at {name} ({e})"),
     };
     tracing::info!("listening on {name}");
+    d.start_scheduler();
     loop {
         tokio::select! {
             r = server.connect() => {

@@ -188,6 +188,35 @@ pub struct ResolveBlocker {
     pub resolved: bool,
 }
 
+/// Start working on a main ticket (its steps, as they become ready) or on one
+/// step, also again after it needed the user.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StartTicket {
+    pub id: i64,
+    /// `default` (ask first) or `accept-edits`.
+    pub mode: String,
+    /// The default model when left out.
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+/// Start no more steps of a main ticket; with `stop`, stop those running too.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PauseTicket {
+    pub id: i64,
+    #[serde(default)]
+    pub stop: bool,
+}
+
+/// The ticket a session works on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TicketTag {
+    pub id: i64,
+    pub number: i64,
+    pub root: i64,
+    pub root_title: String,
+}
+
 /// `data` of `ticket.updated`: the main ticket whose tickets changed.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TicketsChanged {

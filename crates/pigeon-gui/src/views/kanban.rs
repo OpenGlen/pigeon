@@ -86,6 +86,93 @@ pub fn stands(k: &Ticket, all: &[Ticket]) -> String {
     }
 }
 
+/// What the user can do with a ticket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    Start(&'static str),
+    Continue,
+    /// Start no more steps.
+    Pause,
+    /// And stop the sessions at work.
+    Stop,
+    Set(&'static str, &'static str),
+}
+
+impl Act {
+    fn label(self) -> &'static str {
+        match self {
+            Act::Start("accept-edits") => "Start, accept edits",
+            Act::Start(_) => "Start",
+            Act::Continue => "Continue",
+            Act::Pause => "Pause",
+            Act::Stop => "Stop",
+            Act::Set(_, label) => label,
+        }
+    }
+    fn main(self) -> bool {
+        matches!(self, Act::Start("default") | Act::Continue)
+    }
+}
+
+pub fn actions(k: &Ticket, all: &[Ticket]) -> Vec<Act> {
+    let mut out = Vec::new();
+    let start = [Act::Start("default"), Act::Start("accept-edits")];
+    if k.status.over() {
+        return vec![Act::Set("open", "Reopen")];
+    }
+    match k.kind {
+        TicketKind::Plan => {
+            let at_work = all.iter().any(|t| t.root == k.id && t.status.active());
+            if k.working {
+                out.push(Act::Pause);
+            } else {
+                out.extend(start);
+            }
+            if at_work {
+                out.push(Act::Stop);
+            } else {
+                out.push(Act::Set("cancelled", "Cancel plan"));
+            }
+        }
+        TicketKind::Step if k.status.active() => out.push(Act::Stop),
+        TicketKind::Step => {
+            if k.status == TicketStatus::NeedsYou {
+                let free = k.open_blockers().next().is_none();
+                if free && k.runs.iter().any(|r| r.session_path.is_some()) {
+                    out.push(Act::Continue);
+                }
+                if free {
+                    out.extend(start);
+                }
+                out.push(Act::Set("open", "Back to ready"));
+            } else if k.lane == Lane::Ready {
+                out.extend(start);
+            }
+            out.push(Act::Set("done", "Mark done"));
+            out.push(Act::Set("cancelled", "Cancel"));
+        }
+        TicketKind::Substep => {
+            out.push(Act::Set("done", "Mark done"));
+            out.push(Act::Set("cancelled", "Cancel"));
+        }
+    }
+    out
+}
+
+/// A running ticket whose session waits for an answer needs the user too.
+pub fn waiting(k: &Ticket, agents: &[pigeon_protocol::AgentInfo]) -> bool {
+    k.status.active()
+        && k.runs
+            .iter()
+            .filter(|r| r.ended.is_none())
+            .filter_map(|r| r.agent_id.as_ref())
+            .any(|a| {
+                agents
+                    .iter()
+                    .any(|x| x.id == *a && x.status == pigeon_protocol::AgentStatus::Waiting)
+            })
+}
+
 fn lane_color(l: Lane, t: &Tokens) -> Hsla {
     match l {
         Lane::Blocked => t.dim,
@@ -292,35 +379,22 @@ impl BoardView {
         .into_any_element()
     }
 
-    fn actions(&self, k: &Ticket, cx: &mut Context<Self>) -> AnyElement {
+    fn actions(&self, k: &Ticket, all: &[Ticket], cx: &mut Context<Self>) -> AnyElement {
         let id = k.id;
         let mut row = h_flex().gap(px(6.)).flex_wrap();
-        let mut add = |label: &'static str, status: &'static str, cx: &mut Context<Self>| {
-            let b = Button::new(SharedString::from(format!("set-{status}")))
-                .label(label)
+        for a in actions(k, all) {
+            let b = Button::new(SharedString::from(format!("act-{}", a.label())))
+                .label(a.label())
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.store.update(cx, |s, cx| s.set_ticket(id, status, cx));
+                    this.store.update(cx, |s, cx| match a {
+                        Act::Start(mode) => s.start_ticket(id, mode, cx),
+                        Act::Continue => s.continue_ticket(id, cx),
+                        Act::Pause => s.pause_ticket(id, false, cx),
+                        Act::Stop => s.pause_ticket(id, true, cx),
+                        Act::Set(status, _) => s.set_ticket(id, status, cx),
+                    });
                 }));
-            row = std::mem::replace(&mut row, h_flex()).child(b);
-        };
-        if k.status.over() {
-            add("Reopen", "open", cx);
-        } else if !k.status.active() {
-            if k.kind != TicketKind::Plan {
-                add("Mark done", "done", cx);
-            }
-            if k.status == TicketStatus::NeedsYou {
-                add("Back to ready", "open", cx);
-            }
-            add(
-                if k.kind == TicketKind::Plan {
-                    "Cancel plan"
-                } else {
-                    "Cancel"
-                },
-                "cancelled",
-                cx,
-            );
+            row = row.child(if a.main() { b.primary() } else { b });
         }
         row.into_any_element()
     }
@@ -367,7 +441,7 @@ impl BoardView {
                         })),
                 ),
         );
-        col = col.child(self.actions(k, cx));
+        col = col.child(self.actions(k, all, cx));
         if !k.note.is_empty() {
             col = col.child(part("Note", div().child(k.note.clone()).into_any_element()));
         }
@@ -541,7 +615,7 @@ impl BoardView {
 impl Render for BoardView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens();
-        let all: Vec<Ticket> = self
+        let mut all: Vec<Ticket> = self
             .store
             .read(cx)
             .tickets
@@ -549,6 +623,15 @@ impl Render for BoardView {
             .filter(|x| x.project == self.project)
             .cloned()
             .collect();
+        {
+            let store = self.store.read(cx);
+            for k in &mut all {
+                if waiting(k, &store.agents) {
+                    k.lane = Lane::NeedsYou;
+                    k.note = "Waiting for your answer".into();
+                }
+            }
+        }
         let plans = plans(&all, &self.project, self.finished);
         // A plan that's over stays while it's the one being looked at.
         let roots: Vec<i64> = match self.root {
@@ -632,6 +715,38 @@ mod tests {
             updated: String::new(),
             working: false,
         }
+    }
+
+    #[test]
+    fn what_can_be_done() {
+        use TicketKind::*;
+        let mut plan = ticket(1, None, Plan, Lane::Ready);
+        let mut step = ticket(2, Some(1), Step, Lane::Ready);
+        let has = |k: &Ticket, all: &[Ticket], a: Act| actions(k, all).contains(&a);
+        let start = Act::Start("default");
+        assert!(has(&plan, &[], start) && has(&step, &[], start));
+        plan.working = true;
+        assert!(!has(&plan, &[], start) && has(&plan, &[], Act::Pause));
+        step.lane = Lane::Blocked;
+        assert!(!has(&step, &[], start));
+        step.status = TicketStatus::Running;
+        step.lane = Lane::InProgress;
+        assert_eq!(actions(&step, &[]), [Act::Stop]);
+        let all = [plan.clone(), step.clone()];
+        assert!(has(&plan, &all, Act::Stop));
+        assert!(!has(&plan, &all, Act::Set("cancelled", "Cancel plan")));
+        step.status = TicketStatus::NeedsYou;
+        step.lane = Lane::NeedsYou;
+        assert!(!has(&step, &[], Act::Continue), "no session to continue");
+        assert!(has(&step, &[], start));
+        step.blockers.push(pigeon_protocol::tickets::Blocker {
+            id: 1,
+            text: "key".into(),
+            resolved: false,
+        });
+        assert!(!has(&step, &[], start));
+        step.status = TicketStatus::Done;
+        assert_eq!(actions(&step, &[]), [Act::Set("open", "Reopen")]);
     }
 
     #[test]

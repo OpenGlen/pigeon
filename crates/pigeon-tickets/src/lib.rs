@@ -1,5 +1,9 @@
 //! The ticket database. Only `pigeond` writes it.
 
+mod runs;
+
+pub use runs::{Claim, Outcome, RunStart, overlap};
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Mutex;

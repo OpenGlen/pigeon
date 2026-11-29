@@ -173,6 +173,13 @@ pub struct ModelRow {
     pub current: bool,
 }
 
+pub const PLAN_CHOICES: [&str; 4] = [
+    "Create tickets",
+    "Create and start (asks before edits and commands)",
+    "Create and start (edits files freely, asks before commands)",
+    "Keep planning",
+];
+
 pub enum Overlay {
     Models(ModelPicker),
     Resume {
@@ -1318,7 +1325,7 @@ impl App {
         }
     }
 
-    fn approve_plan(&mut self) {
+    fn approve_plan(&mut self, start: Option<&'static str>) {
         let Some(plan) = self.plan.take() else { return };
         let agent_id = self.remote.as_ref().and_then(|r| r.id());
         let client = self.remote.as_ref().map(|r| r.client.clone());
@@ -1332,15 +1339,16 @@ impl App {
                 params["draft"] = serde_json::json!(plan);
                 params["project"] = serde_json::json!(project);
             }
-            let r: anyhow::Result<pigeon_protocol::tickets::Ticket> = async {
-                Self::service(client)
-                    .await?
+            let r: anyhow::Result<_> = async {
+                let c = Self::service(client).await?;
+                let t: pigeon_protocol::tickets::Ticket = c
                     .call(pigeon_protocol::methods::TICKETS_APPROVE, params)
-                    .await
+                    .await?;
+                Ok((c, t))
             }
             .await;
             match r {
-                Ok(t) => {
+                Ok((c, t)) => {
                     if local {
                         agent.lock().await.plan_approved(&plan.id);
                     }
@@ -1349,6 +1357,20 @@ impl App {
                         t.label(),
                         t.title
                     )));
+                    if let Some(mode) = start {
+                        let r: anyhow::Result<pigeon_protocol::tickets::Ticket> = c
+                            .call(
+                                pigeon_protocol::methods::TICKETS_START,
+                                serde_json::json!({"id": t.id, "mode": mode}),
+                            )
+                            .await;
+                        let _ = tx.send(match r {
+                            Ok(_) => AgentEvent::Warning(
+                                "Work started in the background service. `pigeon approvals` lists what its sessions ask.".into(),
+                            ),
+                            Err(e) => AgentEvent::Error(service_error("Could not start", &e)),
+                        });
+                    }
                 }
                 Err(e) => {
                     let _ = tx.send(AgentEvent::Error(service_error(
@@ -3021,12 +3043,16 @@ impl App {
                 _ => {}
             },
             Overlay::Plan { sel } => match k.code {
-                KeyCode::Up | KeyCode::Down => *sel = 1 - *sel,
+                KeyCode::Up => *sel = sel.saturating_sub(1),
+                KeyCode::Down => *sel = (*sel + 1).min(PLAN_CHOICES.len() - 1),
                 KeyCode::Enter => {
-                    let create = *sel == 0;
+                    let sel = *sel;
                     self.overlay = None;
-                    if create {
-                        self.approve_plan();
+                    match sel {
+                        0 => self.approve_plan(None),
+                        1 => self.approve_plan(Some("default")),
+                        2 => self.approve_plan(Some("accept-edits")),
+                        _ => {}
                     }
                 }
                 KeyCode::Esc => self.overlay = None,

@@ -93,6 +93,7 @@ Pigeon also reads instruction files into its system prompt: `~/.config/pigeon/PI
 | `shell` | Run a command (bash/sh, PowerShell on Windows) | yes |
 | `web_fetch` | Fetch a page as Markdown | yes |
 | `web_search` | Search through your SearXNG instance | yes |
+| `submit_plan` | Hand over a finished plan for approval (Plan only mode) | no |
 | `todo_write` | Keep a task list you can see (Plan tab) | no |
 | `ask_user` | Ask you a question with 2–4 options (or your own answer) | no |
 | `skill` | Load a skill's instructions | no |
@@ -107,6 +108,17 @@ Anything outside the project directory always asks, except in bypass mode. Files
 ## Skills and sub-agents
 
 **Skills** are folders with a `SKILL.md` (a `name` and `description` header, then instructions; the same format as Claude Code). Pigeon looks in `<project>/.pigeon/skills`, `~/.config/pigeon/skills`, `<project>/.claude/skills` and `~/.claude/skills`, in that order; the first skill with a name wins. Agents see the list and load one with the `skill` tool when a task matches, and you can start one yourself with `/name …` in the TUI or the desktop app. `pigeon skills` lists them; `pigeon skills disable <name>` turns one off.
+
+**Tickets.** Plan something in Plan only mode; when the plan is ready, approve it to create tickets: one with the complete plan, one per step and one per sub-step, with what depends on what and what's blocked. Start them and sessions work through the steps, up to three at a time when they change different files; `pigeon approvals` shows what they ask. A ticket that didn't clearly finish waits for you. See them in the desktop app (Tickets), in the TUI (`/plan`, `/tickets`) or with:
+
+```sh
+pigeon tickets                        # this project's tickets
+pigeon tickets show 1                 # the complete plan
+pigeon tickets start 1 --accept-edits # work on it
+pigeon tickets pause 1 --stop
+```
+
+**Project trust.** A project's own `.pigeon/config.toml` and `.mcp.json` can only make Pigeon stricter until you trust them (`pigeon trust`). Changing them ends the trust.
 
 **Sub-agents** run inside the agent that starts them (the `task` tool): their steps show nested under the task step, several run in parallel, and their final answer is the tool result. Built in: `general` (same tools), `explore` and `plan` (read-only). `plan` always answers with a checklist where each step has a sub-checklist of its concrete changes, and that checklist becomes the session's task list (the Plan panel), sub-items included. `todo_write` items can have `subtasks` too. Add your own as `<name>.md` in `.pigeon/agents` or `~/.config/pigeon/agents` (header: `name`, `description`, `tools`, `model`; body: extra instructions). Claude Code's `.claude/agents` files work too: tool names like `Read`/`Bash` and models like `sonnet` are mapped. Sub-agents follow the same permission mode and rules as their parent; their prompts are labelled with their name. Give one a cheaper model with:
 

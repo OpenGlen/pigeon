@@ -1,6 +1,6 @@
 # Pigeon: current state
 
-Last updated 2026-11-28. Branch `main`, no remote. Latest commit `a2f8d4b`.
+Last updated 2026-11-29. Branch `permissions-redesign` (not merged into `main`), no remote.
 
 ## Where things stand
 
@@ -58,25 +58,30 @@ Last updated 2026-11-28. Branch `main`, no remote. Latest commit `a2f8d4b`.
   - Always answers with a Markdown checklist where every step has a sub-checklist.
   - Pigeon turns that checklist into the session's task list.
 - **Plan only mode:**
-  - The system prompt tells the agent to write the plan with `todo_write` (steps with subtasks, ending in verification) and then stop.
+  - The system prompt tells the agent to hand the plan over with `submit_plan` and then stop; the user approves it.
   - A checklist written in the answer instead still becomes the task list.
   - Verified live with qwen-plus.
 
+### Tickets (done, see DESIGN §21)
+
+- An approved plan becomes a main ticket with the complete plan, a ticket per step and one per sub-step, with dependencies and blockers.
+- Sessions work on them, up to three at a time per project. Desktop board, TUI `/plan` and `/tickets`, `pigeon tickets`.
+- Project trust (stage 1 of the permissions plan) is in: a folder's own settings can't run or allow anything until trusted.
+
+### Other changes on 2026-11-29
+
+- Context windows: unknown models get 128k, no compaction loops.
+- Readable tool, model and mode names in both apps; Settings > Defaults uses searchable dropdowns.
+
 ## Open items
 
-1. **Checking a site visually.** This was being discussed when work stopped, and nothing is decided.
-   - **The problem:** qwen-plus is text-only, so it can't look at pages. Pigeon has no built-in browser tool; the Playwright and Chrome DevTools MCP presets exist but aren't set up.
-   - **Option 1:** a built-in headless-browser tool plus a vision model, with an offer to switch the session's model.
-   - **Option 2:** a helper model that describes images for text-only models. This would reverse the Phase 5 decision that text-only models refuse images.
-   - **Option 3:** a browser tool only.
-   - **Also undecided:** a built-in browser or the Playwright add-on.
-2. **Not checked in the running app:**
-   - The latest desktop changes were checked only in headless snapshot tests.
-   - The rebuilt `.deb` with the new icons hasn't been tested.
-3. **Plan sub agent:** the model sometimes skips the final "verify" step. Pigeon could add a verification step when one is missing (not done).
-4. **TUI tool names:** the TUI still shows raw names (`read_file`). The desktop app shows readable ones.
-5. **Sandbox design is on hold.** The owner will explain it; microsandbox is the candidate.
-6. **Never run:** macOS and Windows packaging, the release workflow and the computer-use backends on those systems.
+1. **Sandbox.** The owner means the model in `/home/wasif/work/personal/os-operator/scripts/taskbench`. Undecided: Linux first (bubblewrap, recommended) or all three systems at launch; and changes reviewed as a diff per turn (recommended) or written directly. Then rewrite `docs/plans/permissions-plan.md` around it.
+2. **Permissions plan, stages 2 and later:** not started. Known holes until then: allow rules match anything after the prefix (`cargo test && rm -rf ~`), deny rules are easy to evade, symlinks leave the project, and a session with no folder can read all of home. Ticket sessions have these too.
+3. **Checking a site visually:** vision works live with `qwen3.8-omni-flash`. Offering a browser and a vision model isn't built.
+4. **Compaction** trusts the model's summary completely; a factual record of what was really done isn't built.
+5. **Not checked in the running app:** the ticket board, plan and trust cards and the new dropdowns in the desktop app (offscreen renders only); the `.deb`.
+6. **Sub-agents** on another model inherit their parent's context window and vision setting.
+7. **Never run:** macOS and Windows packaging, the release workflow and the computer-use backends on those systems.
 
 ## Plans and design files
 
@@ -84,6 +89,8 @@ Last updated 2026-11-28. Branch `main`, no remote. Latest commit `a2f8d4b`.
 |---|---|
 | Overall design (kept in sync with the code) | `docs/DESIGN.md` |
 | Desktop app plan (phases G0–G6) | `docs/GUI-PLAN.md` |
+| Tickets plan (done) | `docs/plans/tickets-plan.md` |
+| Permissions plan (stage 1 done) | `docs/plans/permissions-plan.md` |
 | Phase 6 plan (memory, hooks, compaction, caching, budgets) | `docs/plans/phase-6-plan.md` (copy of `~/.claude/plans/sorted-fluttering-hammock-of-97332805-db60-4512-bdf3-ca8532d5e86d.md`) |
 | Desktop redesign mocks (approved) | `docs/design/ui-redesign/` (Main, SubAgent, OpenFolder, Settings) · https://claude.ai/artifact/CRc71Zej2DhYax6CrzJhh3 |
 | Logo options (D chosen) | `docs/design/logo/options.html` · https://claude.ai/artifact/NqbD92L3BZB5QcWbFAca9q |

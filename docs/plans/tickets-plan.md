@@ -1,5 +1,7 @@
 # Tickets: from an approved plan to parallel work
 
+Status: built 2026-11-29, all six stages (see DESIGN §21).
+
 ## Context
 
 In Pigeon a plan is a checklist (`Todo` in `pigeon-core/src/services.rs`) stored in one session's file. It has no ids or dependencies, the full plan text isn't kept, and nothing can work from it outside that session.

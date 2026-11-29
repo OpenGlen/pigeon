@@ -1,6 +1,6 @@
 # Permissions plan
 
-Status: approved 2026-11-29 (all four recommendations in §5 accepted). Replaces the "safe shell rules / outside reads / read-only commands" fixes, which would each have patched a symptom.
+Status: approved 2026-11-29 (all four recommendations in §5 accepted). Stage 1 (trust, T1–T3 and T5) and project rules outside the repository are built; the rest waits for the sandbox decision. Replaces the "safe shell rules / outside reads / read-only commands" fixes, which would each have patched a symptom.
 
 ## 1. What's wrong
 

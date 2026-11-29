@@ -243,6 +243,12 @@ deny  = ["shell:rm -rf*", "shell:git push*"]
 
 Deny rules win over allow rules and over every mode except bypass.
 
+Rules saved with "always allow in this project" are kept in `<data>/projects/<key>/rules.toml`, not in the project.
+
+### 7.4 Project trust
+
+A project's own files (`.pigeon/config.toml`, the nearest `.mcp.json`) can run programs and skip questions. Until the user trusts them exactly as they are (fingerprint in `<state>/trusted-projects.json`; desktop card, `pigeon trust`), only their deny rules and switched-off skills and servers count. Changing the files ends the trust; edits made through Pigeon keep it. `mode = "bypass"` is never taken from a project. Hooks keep their own trust (`pigeon hooks trust`).
+
 ---
 
 ## 8. Configuration
@@ -449,13 +455,14 @@ Exit codes in headless mode: 0 done, 1 error, 2 refused, 3 max turns reached, 13
 | 4 ✓ | Background processes, LSP diagnostics after edits and the `lsp` tool, debugger (DAP) tool (see 18) |
 | 5 ✓ | Images in messages, screenshots, computer use (see 19) |
 | 6 ✓ | Memory, hooks, automatic compaction, prompt caching tuning, token budgets and reports (see 20) |
+| Tickets ✓ | Approved plans become tickets that sessions work on (see 21) |
 | 7 | Sandbox backend for `Executor` (design pending from the owner; microsandbox is the candidate), git worktrees, scheduled runs |
 
 ---
 
 ## 15. Open questions
 
-1. Sandbox design: waiting for the owner's description.
+1. Sandbox design: the owner means the model of `os-operator/scripts/taskbench` (run freely in a box, approve what leaves it). Platforms and how changes reach the project aren't decided.
 2. ~~OpenCode Zen base URL~~: resolved (see 4.2). Auth is a Bearer key per its examples; not yet tested against the live service.
 3. Default model when no config exists: implemented as Anthropic if a key is present, otherwise the first model of a running Ollama, otherwise the TUI opens the model picker (headless mode exits with an explanation).
 
@@ -554,3 +561,23 @@ Not verified: live screenshots and input on a real screen; macOS and Windows bac
 
 Verified live with qwen-plus: compaction mid-task (20k window, threshold 0.5) kept a fact that existed only in the summary; memories saved by the CLI were used by a new session and the agent saved one itself; a PreToolUse hook blocked `rm -rf` and a Stop hook made the agent list files before finishing; a 6k per-agent budget stopped the run, and `pigeon usage` reported it.
 
+---
+
+## 21. Tickets (built 2026-11-29)
+
+Plan: `docs/plans/tickets-plan.md`.
+
+| Piece | Where | Notes |
+|---|---|---|
+| Plans | pigeon-core/plan.rs, pigeon-tools/plan.rs, `Agent::offer_plan` | `submit_plan` (Plan only mode and the `plan` sub-agent): title, complete plan, steps with key, details, files, `depends_on`, blockers, acceptance, sub-steps. Checked (keys, cycles, paths inside the project); always ends in a verification step after everything. A checklist or plan-mode `todo_write` becomes a plan too, one step after another. Offered only when a turn ends normally and the agent didn't go on to do the work. The id stays while it's discussed, the revision grows; `Record::Plan` / `PlanApproved`. |
+| Store | pigeon-tickets | SQLite `<data>/tickets.db`, written by pigeond only. Main ticket (complete plan), step tickets, sub-step tickets, numbered per project. Stored: open, starting, running, needs_you, done, cancelled. Blocked and Ready are worked out. A cancelled step counts as not needed. |
+| Approval | pigeond `tickets.approve` | Names id and revision; refused while the session works. Nothing exists before it. |
+| Scheduler | pigeon-daemon/scheduler.rs | One session per step. Starts when dependencies are done, no blocker is open, files don't overlap a running ticket's (none listed = runs alone, and isn't starved) and fewer than 3 run in the project. Claim with a run id, create the session, link it, then send. |
+| Done | `ticket_settled` | Only when the turn ended normally, nothing is queued, every sub-step was reported with `ticket_update` and the run is current. Otherwise Needs you, with the reason; nothing that depends on it starts. Sessions that forget are reminded, then get a turn in which `ticket_update` is the only tool. `AgentStatus::Done` isn't used: it covers cut-off answers too. |
+| A ticket's session | `instructions` | In the system prompt, so compaction keeps it. Mode (ask first or accept edits) and model are fixed on the run, also on resume; never bypass. No install offers, no background commands. Writing to the session continues a ticket that needs the user. |
+| Safety in one folder | `FileClaims`, `command_lock` in `ToolCtx` | `write_file`/`edit_file` refuse a file another running ticket has (by where the path leads); a free one is claimed until the run ends. Commands of ticket sessions run one at a time per project, locked after approval. |
+| Surfaces | desktop Tickets board and plan card, TUI `/plan` `/tickets`, `pigeon tickets` | |
+
+Limits: a shell command can still change any file, and a build can see another step's half-finished work (worktrees or the sandbox would fix that). Whether a sub-step is really finished is the session's own word; the verification step is the check on it.
+
+Verified live with qwen-plus: planning with correct dependencies, approval in the TUI, and a four-step plan worked through in parallel to a working result. qwen-plus sometimes writes its report as text instead of calling the tool; when the reminders don't help the ticket waits for the user. Not verified: the board in the running desktop app; macOS and Windows.

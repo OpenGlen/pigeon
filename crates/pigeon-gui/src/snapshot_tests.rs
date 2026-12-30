@@ -138,7 +138,10 @@ fn snapshot_agent_images_and_banner() {
             s
         });
         let view = cx.new(|cx| crate::views::agent::AgentView::new(store, "a1".into(), window, cx));
-        view.update(cx, |v, _| v.set_attachments(vec![c.clone()]));
+        view.update(cx, |v, cx| {
+            v.composer()
+                .update(cx, |b, _| b.set_attachments(vec![c.clone()]))
+        });
         view.into()
     });
 }
@@ -234,10 +237,10 @@ fn snapshot_subagent_panel() {
             s
         });
         let view = cx.new(|cx| crate::views::agent::AgentView::new(store, "a1".into(), window, cx));
-        view.update(cx, |v, _| {
+        view.update(cx, |v, cx| {
             v.open_sub_panel("t1");
             if std::env::var("SNAP_MODE").is_ok() {
-                v.open_mode_menu();
+                v.composer().update(cx, |b, _| b.open_mode_menu());
             }
         });
         view.into()
@@ -606,8 +609,355 @@ fn snapshot_board() {
             shell.update(cx, |s, cx| {
                 s.open_agent("a1".into(), window, cx);
                 s.open_board(open, window, cx);
+                // No service here to read them from.
+                s.store().update(cx, |s, _| s.toast = None);
             });
             shell.into()
         });
     }
+}
+
+/// The shop session of the design pictures.
+fn design_store() -> Store {
+    use crate::state::timeline::{ToolEntry, ToolState};
+    let mut s = Store::offline();
+    let mut a = agent("a1", "Fix the checkout button", None);
+    a.mode = "auto".into();
+    a.todos = serde_json::from_value(json!([
+        {"content": "Find the cause", "status": "done"},
+        {"content": "Fix the layout", "status": "done"},
+        {"content": "Run the tests", "status": "in_progress"}
+    ]))
+    .unwrap();
+    let mut b = agent("a2", "Explain the parser", None);
+    b.project = "/home/user/work/pigeon".into();
+    s.agents = vec![a, b];
+    let sess = |id: &str, project: &str, title: &str| -> pigeon_protocol::SessionSummary {
+        serde_json::from_value(json!({"id": id, "project": project, "path": format!("/tmp/{id}.jsonl"), "title": title, "turns": 3, "model": "x", "modified": "2026-11-27T10:00:00Z"})).unwrap()
+    };
+    s.sessions = vec![
+        sess("s2", "/home/user/work/shop", "Upgrade the payment SDK"),
+        sess("s3", "/home/user/work/shop", "Add order export"),
+        sess("s4", "/home/user/work/pigeon", "Release notes for 0.1.0"),
+    ];
+    s.settings = Some(pigeon_protocol::GlobalSettings {
+        model: Some("anthropic:claude-opus-5-5".into()),
+        mode: Some("auto".into()),
+        ..Default::default()
+    });
+    let skill = |name: &str, about: &str, on: bool| -> pigeon_core::skills::SkillEntry {
+        serde_json::from_value(json!({"name": name, "description": about, "path": format!("/s/{name}/SKILL.md"), "dir": format!("/s/{name}"), "source": "pigeon_global", "enabled": on})).unwrap()
+    };
+    s.skills = vec![
+        skill("code-review", "Review the current change for bugs", true),
+        skill(
+            "release-notes",
+            "Write release notes from the git history",
+            true,
+        ),
+        skill("old-deploy", "Deploy to the old server", false),
+    ];
+    let step = |id: &str, name: &str, summary: &str, state, result: &str| ToolEntry {
+        id: id.into(),
+        name: name.into(),
+        summary: summary.into(),
+        state,
+        result: (!result.is_empty()).then(|| result.into()),
+        output: String::new(),
+        preview: None,
+        ms: Some(120),
+        children: vec![],
+    };
+    let mut explore = step(
+        "t1",
+        "task",
+        "explore · Find where the checkout layout is defined",
+        ToolState::Done,
+        "ok",
+    );
+    explore.children = (0..6)
+        .map(|i| {
+            step(
+                &format!("c{i}"),
+                "grep",
+                "\"pay-row\" in src/",
+                ToolState::Done,
+                "3 matches",
+            )
+        })
+        .collect();
+    let mut edit = step(
+        "t3",
+        "edit_file",
+        "src/styles/checkout.css",
+        ToolState::Done,
+        "+2 −1",
+    );
+    edit.preview = Some(pigeon_core::Preview::Diff {
+        path: "src/styles/checkout.css".into(),
+        unified: "--- a\n+++ b\n@@ -41,4 +41,5 @@\n .pay-row {\n   display: flex;\n-  width: 420px;\n+  flex-wrap: wrap;\n+  gap: 12px;\n }\n".into(),
+        added: 2,
+        removed: 1,
+    });
+    let mut tl = Timeline::default();
+    tl.loaded = true;
+    tl.items = vec![
+        Item::User("The pay button is cut off on mobile. Fix it and run the tests.".into()),
+        Item::Tool(explore),
+        Item::Tool(step(
+            "t2",
+            "read_file",
+            "src/checkout/PayForm.tsx",
+            ToolState::Done,
+            "212 lines",
+        )),
+        Item::Assistant("The pay row has a fixed width of 420 px, so it runs off a 375 px screen. I'll let it wrap instead.".into()),
+        Item::Tool(edit),
+        Item::Tool(step("t4", "shell", "npm test", ToolState::Running, "")),
+    ];
+    s.timelines.insert("a1".into(), tl);
+    s
+}
+
+fn approval(
+    tool: &str,
+    summary: &str,
+    preview: serde_json::Value,
+) -> pigeon_protocol::ApprovalInfo {
+    serde_json::from_value(json!({
+        "id": "p1", "agent_id": "a1", "agent_title": "Fix the checkout button", "project": "/home/user/work/shop",
+        "created": "2026-11-28T10:05:00Z",
+        "request": {"call_id": "t4", "subject": summary, "tool": tool, "kind": "execute", "summary": summary, "preview": preview,
+                    "reason": "it deploys to production", "outside_project": false}
+    }))
+    .expect("sample ApprovalInfo")
+}
+
+fn ask(s: &mut Store) {
+    s.agents[0].status = pigeon_protocol::AgentStatus::Waiting;
+    s.approvals = vec![approval(
+        "shell",
+        "./deploy.sh production",
+        json!({"type": "command", "command": "./deploy.sh production", "cwd": "/home/user/work/shop"}),
+    )];
+}
+
+type ShellSlot = std::rc::Rc<std::cell::RefCell<Option<gpui::Entity<crate::views::shell::Shell>>>>;
+
+/// The screens of the design: a session, the permission prompt, the side
+/// panel, the start screen and the skills list. `SNAP_THEME` picks a theme.
+#[test]
+#[ignore = "renders with the GPU; run with --ignored"]
+fn snapshot_design() {
+    for name in ["main", "approval", "panel", "start", "skills"] {
+        render_after(
+            &format!("design-{name}"),
+            1280.0,
+            800.0,
+            move |window, cx| {
+                if let Ok(t) = std::env::var("SNAP_THEME") {
+                    crate::theme::set_theme(&t, cx);
+                }
+                let store = cx.new(|_| {
+                    let mut s = design_store();
+                    if name == "approval" {
+                        ask(&mut s);
+                    }
+                    s
+                });
+                let shell = cx.new(|cx| crate::views::shell::Shell::with_store(store, window, cx));
+                shell.update(cx, |s, cx| match name {
+                    "start" => s.open_start("/home/user/work/shop", window, cx),
+                    _ => {
+                        s.open_agent("a1".into(), window, cx);
+                        if name == "panel" {
+                            s.agent_view().update(cx, |a, _| a.open_changes());
+                        }
+                        if name == "skills" {
+                            s.pick_skill(window, cx);
+                        }
+                    }
+                });
+                shell.into()
+            },
+            |_, _| {},
+        );
+    }
+}
+
+/// The prompt's keys: not while a message is being written, not in its first
+/// moments, and then they answer.
+#[test]
+#[ignore = "renders with the GPU; run with --ignored"]
+fn snapshot_prompt_keys() {
+    let slot: ShellSlot = Default::default();
+    let key = |k: &'static str| -> Step {
+        Box::new(move |w, cx| {
+            w.dispatch_keystroke(gpui::Keystroke::parse(k).unwrap(), cx);
+        })
+    };
+    let with = |slot: &ShellSlot,
+                f: fn(
+        &mut crate::views::shell::Shell,
+        &mut gpui::Window,
+        &mut gpui::Context<crate::views::shell::Shell>,
+    )|
+     -> Step {
+        let slot = slot.clone();
+        Box::new(move |w, cx| {
+            let shell = slot.borrow().clone().unwrap();
+            shell.update(cx, |s, cx| f(s, w, cx));
+        })
+    };
+    let put = slot.clone();
+    render_steps(
+        "prompt-keys",
+        1280.0,
+        800.0,
+        move |window, cx| {
+            crate::views::shell::bind_keys(cx);
+            let store = cx.new(|_| design_store());
+            let shell = cx.new(|cx| crate::views::shell::Shell::with_store(store, window, cx));
+            shell.update(cx, |s, cx| s.open_agent("a1".into(), window, cx));
+            *put.borrow_mut() = Some(shell.clone());
+            shell.into()
+        },
+        vec![
+            // A half-written message keeps the keys to itself.
+            Box::new(|w, cx| type_keys(w, cx, "ad")),
+            with(&slot, |s, _, cx| {
+                s.store().update(cx, |s, cx| {
+                    ask(s);
+                    cx.notify();
+                })
+            }),
+            with(&slot, |s, _, cx| {
+                s.agent_view().update(cx, |a, _| a.age_prompt())
+            }),
+            key("a"),
+            key("enter"),
+            with(&slot, |s, _, cx| {
+                assert_eq!(
+                    s.store().read(cx).answers_tried,
+                    [],
+                    "typing answers nothing"
+                );
+                s.store().update(cx, |s, cx| {
+                    s.approvals.clear();
+                    cx.notify();
+                });
+            }),
+            with(&slot, |s, w, cx| {
+                s.agent_view().update(cx, |a, cx| {
+                    assert_eq!(
+                        a.composer().read(cx).text(cx),
+                        "ad",
+                        "the message is still there"
+                    );
+                    a.set_composer("", w, cx);
+                });
+            }),
+            // An empty box: the prompt takes the keys, after a moment.
+            with(&slot, |s, _, cx| {
+                s.store().update(cx, |s, cx| {
+                    ask(s);
+                    cx.notify();
+                })
+            }),
+            with(&slot, |s, w, cx| {
+                s.agent_view().update(cx, |a, _| a.fresh_prompt());
+                w.dispatch_keystroke(gpui::Keystroke::parse("a").unwrap(), cx);
+                assert_eq!(s.store().read(cx).answers_tried, [], "too soon");
+            }),
+            with(&slot, |s, _, cx| {
+                s.agent_view().update(cx, |a, _| a.age_prompt())
+            }),
+            key("escape"),
+            key("enter"),
+            key("a"),
+            with(&slot, |s, _, cx| {
+                use pigeon_protocol::Answer;
+                assert_eq!(
+                    s.store().read(cx).answers_tried,
+                    [Answer::Deny, Answer::AllowOnce, Answer::AllowProject]
+                );
+            }),
+        ],
+    );
+    slot.borrow_mut().take();
+}
+
+/// The whole way with a real service: write a task on the start screen, allow
+/// its command with Enter, and see it done. Needs `PIGEON_LIVE=<project folder>`,
+/// a running `pigeond` and a model; does nothing without it.
+#[test]
+#[ignore = "needs a running service and a model; run with PIGEON_LIVE"]
+fn live_start_to_done() {
+    let Ok(project) = std::env::var("PIGEON_LIVE") else {
+        return;
+    };
+    let made = std::path::Path::new(&project).join("made.txt");
+    let slot: ShellSlot = Default::default();
+    let put = slot.clone();
+    let mut steps: Vec<Step> = vec![Box::new(|w, cx| {
+        for c in
+            "Use the shell tool once to run exactly: echo hello > made.txt   Then say done.".chars()
+        {
+            let k = if c == ' ' {
+                "space".to_string()
+            } else {
+                c.to_string()
+            };
+            w.dispatch_keystroke(
+                gpui::Keystroke {
+                    key: k,
+                    key_char: Some(c.to_string()),
+                    ..Default::default()
+                },
+                cx,
+            );
+        }
+        w.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+    })];
+    // Up to 40 s: press Enter on each prompt once it takes keys.
+    for _ in 0..100 {
+        let slot = slot.clone();
+        steps.push(Box::new(move |w, cx| {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            let shell = slot.borrow().clone().unwrap();
+            if shell.read(cx).store().read(cx).approvals.is_empty() {
+                return;
+            }
+            w.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+        }));
+    }
+    let end = slot.clone();
+    steps.push(Box::new(move |_, cx| {
+        let shell = end.borrow().clone().unwrap();
+        let store = shell.read(cx).store();
+        let s = store.read(cx);
+        assert_eq!(s.agents.len(), 1, "one session: {:?}", s.toast);
+        println!("{:?} {:?}", s.agents[0].title, s.answers_tried);
+        assert_eq!(s.agents[0].status, pigeon_protocol::AgentStatus::Done);
+        assert!(
+            shell.read(cx).start_text(cx).is_empty(),
+            "the start box is empty again"
+        );
+    }));
+    render_steps(
+        "live",
+        1280.0,
+        800.0,
+        move |window, cx| {
+            crate::views::shell::bind_keys(cx);
+            let store = cx.new(Store::new);
+            let shell = cx.new(|cx| crate::views::shell::Shell::with_store(store, window, cx));
+            shell.update(cx, |s, cx| s.open_start(&project, window, cx));
+            *put.borrow_mut() = Some(shell.clone());
+            shell.into()
+        },
+        steps,
+    );
+    slot.borrow_mut().take();
+    assert_eq!(std::fs::read_to_string(made).unwrap().trim(), "hello");
 }

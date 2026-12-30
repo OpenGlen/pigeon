@@ -49,6 +49,10 @@ pub enum Action {
     ZoomOut,
     ZoomReset,
     Theme(String),
+    /// Move the command the open session waits for to the background.
+    MoveToBackground,
+    /// Choose one of the project's skills.
+    PickSkill,
     /// Start the message with `/name `.
     Skill(String),
 }

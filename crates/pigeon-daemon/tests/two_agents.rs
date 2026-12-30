@@ -135,6 +135,11 @@ async fn start() -> Env {
                 MockProvider::text("started"),
                 MockProvider::text("the build is done"),
             ])),
+            "mock:move" => Arc::new(MockProvider::new(vec![
+                MockProvider::tool_call("m1", "shell", json!({"command": "sleep 3; echo built"})),
+                MockProvider::text("went on"),
+                MockProvider::text("the build is done"),
+            ])),
             "mock:two-asks" => Arc::new(MockProvider::new(vec![
                 // Two sub-agents ask at the same time.
                 MockProvider::tool_calls(&[
@@ -1117,6 +1122,52 @@ async fn a_finished_command_wakes_the_idle_agent() {
             .flat_map(|m| &m.content)
             .any(|b| matches!(b, pigeon_core::Block::Notice { text } if text.contains("built")))
     );
+    env.daemon.0.shutdown.cancel();
+}
+
+/// Ctrl+B in the desktop app and in an attached TUI.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_moves_the_running_command_to_the_background() {
+    let env = start().await;
+    let client = Client::connect(&env.endpoint).await.unwrap();
+    let mut events = client.subscribe(Subscribe::default()).await.unwrap();
+    let a: AgentInfo = client
+        .call(
+            methods::AGENTS_CREATE,
+            CreateAgent {
+                project: env.project.display().to_string(),
+                prompt: Some("build it".into()),
+                model: Some("mock:move".into()),
+                mode: Some("bypass".into()),
+                title: None,
+            },
+        )
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let mut moved = 0;
+    while moved == 0 && started.elapsed() < Duration::from_secs(2) {
+        let r: serde_json::Value = client
+            .call(methods::PROCESSES_BACKGROUND, json!({"agent_id": a.id}))
+            .await
+            .unwrap();
+        moved = r["moved"].as_u64().unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(moved, 1);
+    let says = |text: &'static str| {
+        move |e: &pigeon_protocol::EventEnvelope| {
+            e.data["type"] == "assistant_message" && e.data.to_string().contains(text)
+        }
+    };
+    next_matching(&mut events, says("went on")).await;
+    assert!(started.elapsed() < Duration::from_secs(3), "it didn't wait");
+    next_matching(&mut events, says("the build is done")).await;
+    let r: serde_json::Value = client
+        .call(methods::PROCESSES_BACKGROUND, json!({"agent_id": a.id}))
+        .await
+        .unwrap();
+    assert_eq!(r["moved"], 0);
     env.daemon.0.shutdown.cancel();
 }
 

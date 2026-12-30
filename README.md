@@ -17,9 +17,9 @@ Pigeon reads and edits files, runs commands, searches code and the web, and asks
 
 This is an early release. See [docs/DESIGN.md](docs/DESIGN.md) for the full design.
 
-| Auto mode asks before a risky step | Sub-agents in the desktop app |
+| Auto mode asks before a risky step | The desktop app, with a session's changes |
 |---|---|
-| ![A deploy command waiting for approval, with the reason](docs/images/tui-auto.png) | ![A desktop session with two sub-agents and their steps](docs/images/desktop-session.png) |
+| ![A deploy command waiting for approval, with the reason](docs/images/tui-auto.png) | ![A desktop session with its steps and the changed file beside it](docs/images/desktop-session.png) |
 
 ![The ticket board in the desktop app, with blocked, running and finished steps](docs/images/desktop-tickets.png)
 
@@ -225,7 +225,7 @@ Servers come from `[mcp.servers.<name>]` in Pigeon's config (global or `.pigeon/
 
 ## Background commands, code intelligence and debugging
 
-**Background commands.** Agents start dev servers, watchers and long builds with `shell` and `run_in_background`, then read their output with `process_output` and end them with `process_stop`. A command that runs past its timeout moves to the background instead of being killed. `Ctrl+B` moves the one that is running there right away. When a background command ends, the agent is told its exit code and last output, and goes on by itself if it was idle (not after you interrupted it, and at most 10 times without a message from you). `pigeond` doesn't quit for being idle while one is running. They all stop when the agent stops, is archived, or the TUI exits. See them in the TUI's Processes tab (`/tasks`, `/tasks stop bg_1`) or the desktop app's Processes tab.
+**Background commands.** Agents start dev servers, watchers and long builds with `shell` and `run_in_background`, then read their output with `process_output` and end them with `process_stop`. A command that runs past its timeout moves to the background instead of being killed. `Ctrl+B` moves the one that is running there right away. When a background command ends, the agent is told its exit code and last output, and goes on by itself if it was idle (not after you interrupted it, and at most 10 times without a message from you). `pigeond` doesn't quit for being idle while one is running. They all stop when the agent stops, is archived, or the TUI exits. See them in the TUI's Processes tab (`/tasks`, `/tasks stop bg_1`) or the desktop app's Running tab.
 
 **Language servers.** After every `write_file` or `edit_file`, the language server's new errors and warnings are added to the result, so the agent sees a type error right after making it. The `lsp` tool answers code-navigation questions. Built in: rust-analyzer (`.rs`), typescript-language-server (`.ts`, `.tsx`, `.js`, `.jsx`), pyright (`.py`), gopls (`.go`) and clangd (`.c`, `.cpp`, `.h`). When one is missing, Pigeon asks once whether to install it and shows the exact command (never with sudo). `pigeon lsp status` lists them; `pigeon lsp install rust-analyzer` installs one. Add or change servers:
 
@@ -391,8 +391,12 @@ pigeon daemon status | stop | logs
 
 `crates/pigeon-gui` is Pigeon Desktop, built with GPUI (see [docs/GUI-PLAN.md](docs/GUI-PLAN.md)). It talks to `pigeond`.
 
-- **Sessions and projects.** Everything you start is a session that belongs to a project folder. Pick one with **Open folder…** (Ctrl O); with no folder, a session works in your home folder. The sidebar lists sessions from all projects, grouped by project: live ones first, then earlier saved ones (open one to read it, or continue it).
-- **Right rail.** Icons on the right open the Diff, Output, File, Plan, Processes, Problems and Debug panels, and one icon per sub-agent shows that sub-agent's steps. Click the open icon again to close the panel. Sub-agents show collapsed in the chat; expand one to see its latest steps.
+- **Start.** Write a task on the start screen (Ctrl N) and choose its project below the box; **Open folder…** (Ctrl O) adds one. With no project, a session works in your home folder.
+- **Sidebar.** Every project's sessions: a blue dot is working, a yellow one asks you something. Open a finished one to read it or continue it. Click a project's name to start a session there.
+- **Permission prompts** take the message box's place: **Enter** allows once, **A** always allows it in this project, **Esc** refuses, or say what to do instead. If you were writing a message, it is kept, and the keys do nothing until you click the prompt.
+- **Side panel.** Click a step, or the button at the top right, to see the changes, output, plan and background commands. Files, problems, the debugger and sub-agents are under **…**.
+- **Background commands.** A running command has a **Run in background** button (Ctrl B): the session goes on without waiting, and hears when the command ends.
+- **Skills.** Type `/` to choose one of the project's skills.
 - **Attachments.** The **+** button in the composer attaches images or files. Images go to the model as images; small text files go into the message; other files are passed by path.
 - **Settings** holds Skills, Sub-agents, Memory, MCP servers, Hooks and Usage (today's numbers and the token reports).
 
@@ -405,7 +409,7 @@ Linux build dependencies (Debian/Ubuntu): `libwayland-dev libfreetype-dev libfon
 
 ### Desktop shortcuts
 
-Ctrl K command palette · Ctrl M model picker · Ctrl N new session · Ctrl O open folder · Ctrl 1 start screen · Ctrl 2 approvals · Ctrl , settings · Ctrl . stop session · Ctrl = / Ctrl − / Ctrl 0 zoom · Ctrl Q quit.
+Ctrl K command palette · Ctrl M model picker · Ctrl N new session · Ctrl O open folder · Ctrl 1 start screen · Ctrl 2 approvals · Ctrl , settings · Ctrl . stop session · Ctrl B move the running command to the background · Ctrl = / Ctrl − / Ctrl 0 zoom · Enter / A / Esc answer a permission prompt · Ctrl Q quit.
 
 ### Attach the TUI to the service
 

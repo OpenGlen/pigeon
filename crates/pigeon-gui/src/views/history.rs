@@ -10,9 +10,9 @@ use gpui_kit::{
 };
 
 use crate::state::Store;
-use crate::state::timeline::{Item, Timeline, ToolState};
-use crate::theme::{MONO_FONT, tokens};
-use crate::ui::{self, Status};
+use crate::state::timeline::{Item, Timeline};
+use crate::theme::tokens;
+use crate::ui;
 
 pub fn ago(rfc3339: &str) -> String {
     let Ok(t) = chrono::DateTime::parse_from_rfc3339(rfc3339) else {
@@ -76,8 +76,8 @@ impl Render for ReplayView {
         let t = tokens();
         let path = self.path.clone();
         let header = h_flex()
-            .px(px(18.))
-            .pt(px(14.))
+            .px(px(24.))
+            .pt(px(6.))
             .pb(px(10.))
             .gap(px(10.))
             .child(ui::tag("read-only"))
@@ -88,7 +88,7 @@ impl Render for ReplayView {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .text_size(px(16.))
+                    .text_size(px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.title.clone()),
             )
@@ -101,14 +101,27 @@ impl Render for ReplayView {
                         this.store.update(cx, |s, cx| s.resume(&p, cx));
                     })),
             );
-        let mut tl = v_flex().gap(px(10.)).px(px(22.)).py(px(8.));
+        let mut tl = v_flex()
+            .w_full()
+            .max_w(px(720.))
+            .gap(px(20.))
+            .pt(px(12.))
+            .pb(px(24.));
         if let Some(e) = &self.error {
             tl = tl.child(div().text_color(t.red).child(e.clone()));
         }
+        let mut steps = Vec::new();
         for (i, item) in self.timeline.items.iter().enumerate() {
+            if let Item::Tool(e) = item {
+                steps.push(crate::views::agent::step_line(e, false));
+                continue;
+            }
+            if !steps.is_empty() {
+                tl = tl.child(v_flex().gap(px(2.)).children(std::mem::take(&mut steps)));
+            }
             tl = tl.child(match item {
+                Item::Tool(_) => unreachable!("handled above"),
                 Item::Images(paths) => div()
-                    .text_size(px(12.))
                     .text_color(t.dim)
                     .child(
                         paths
@@ -118,58 +131,15 @@ impl Render for ReplayView {
                             .join("  "),
                     )
                     .into_any_element(),
-                Item::User(text) => div()
-                    .max_w(px(640.))
-                    .px(px(12.))
-                    .py(px(8.))
-                    .rounded(px(10.))
-                    .bg(t.s3)
-                    .border_1()
-                    .border_color(t.line)
-                    .child(text.clone())
-                    .into_any_element(),
+                Item::User(text) => crate::views::agent::user_bubble(text),
                 Item::Assistant(text) => div()
-                    .max_w(px(680.))
+                    .text_size(px(15.))
+                    .line_height(gpui_kit::relative(1.6))
                     .child(
                         TextView::markdown(SharedString::from(format!("replay-{i}")), text.clone())
                             .selectable(true),
                     )
                     .into_any_element(),
-                Item::Tool(e) => {
-                    let st = match e.state {
-                        ToolState::Done => Status::Done,
-                        ToolState::Running => Status::Running,
-                        _ => Status::Stopped,
-                    };
-                    h_flex()
-                        .gap(px(10.))
-                        .px(px(10.))
-                        .py(px(5.))
-                        .rounded(px(7.))
-                        .border_1()
-                        .border_color(t.line)
-                        .bg(t.s1)
-                        .child(ui::dot(st))
-                        .child(
-                            div()
-                                .font_family(MONO_FONT)
-                                .text_size(px(12.))
-                                .child(pigeon_core::tool_label(&e.name)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .font_family(MONO_FONT)
-                                .text_size(px(12.))
-                                .text_color(t.muted)
-                                .child(e.summary.clone()),
-                        )
-                        .into_any_element()
-                }
                 Item::Notice { error, text } => div()
                     .text_size(px(12.5))
                     .text_color(if *error { t.red } else { t.muted })
@@ -177,13 +147,14 @@ impl Render for ReplayView {
                     .into_any_element(),
             });
         }
+        tl = tl.child(v_flex().gap(px(2.)).children(steps));
         v_flex().size_full().bg(t.canvas).child(header).child(
             div()
                 .id("replay-scroll")
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .child(tl),
+                .child(h_flex().w_full().px(px(24.)).justify_center().child(tl)),
         )
     }
 }

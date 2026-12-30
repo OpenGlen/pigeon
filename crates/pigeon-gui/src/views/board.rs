@@ -2,17 +2,6 @@
 
 use pigeon_protocol::AgentStatus;
 
-use crate::ui::Status;
-
-pub fn status_of(s: AgentStatus) -> Status {
-    match s {
-        AgentStatus::Running => Status::Running,
-        AgentStatus::Waiting => Status::Waiting,
-        AgentStatus::Done => Status::Done,
-        AgentStatus::Stopped | AgentStatus::Failed => Status::Stopped,
-    }
-}
-
 pub fn status_label(s: AgentStatus) -> &'static str {
     match s {
         AgentStatus::Running => "Running",

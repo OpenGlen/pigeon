@@ -1,6 +1,6 @@
 # Pigeon: current state
 
-Last updated 2026-12-30. Everything is on `main` (`permissions-redesign` was merged for v0.1.0). Remote: `OpenGlen/pigeon` on GitHub, public.
+Last updated 2026-12-30. `main` has everything up to v0.1.0's fixes; the cleaner desktop design is on `desktop-parity`, not merged and not part of v0.1.0. Remote: `OpenGlen/pigeon` on GitHub, public.
 
 ## Where things stand
 
@@ -14,7 +14,7 @@ Last updated 2026-12-30. Everything is on `main` (`permissions-redesign` was mer
 - **Desktop app (GPUI):** the G0–G6 phases are done, and so is the UI redesign below.
 - **Checks:** `cargo test --workspace` passes and `cargo clippy --workspace --all-targets` is clean.
 
-### Desktop redesign (approved, done)
+### Desktop redesign (approved; look replaced by the cleaner design below)
 
 - **Sessions and projects:**
   - Everything is a session that belongs to a project folder.
@@ -78,7 +78,16 @@ Last updated 2026-12-30. Everything is on `main` (`permissions-redesign` was mer
 - **TUI redesign:** one column, with the viewer hidden until opened (DESIGN §10).
 - **Auto mode:** a model check runs safe steps and leaves the rest to the user, with a reason (DESIGN §7, `pigeon-core/src/auto.rs`). Tickets still take only Ask first and Accept edits.
 - **`/skills`** in the TUI: search, start, switch on or off.
-- **Background commands:** the agent is told when one finishes and goes on by itself; `Ctrl+B` moves the running one to the background (DESIGN §18). Not checked live: `Ctrl+B` in an attached session. The desktop app has no button for it.
+- **Background commands:** the agent is told when one finishes and goes on by itself; `Ctrl+B` moves the running one to the background (DESIGN §18). Not checked live: `Ctrl+B` in an attached session.
+
+### Cleaner desktop design (approved, on `desktop-parity`)
+
+- **Frame:** no title bar, status bar or right rail. The top row moves the window and holds its buttons (`ui::top_bar`); messages float; a lost connection shows in the sidebar.
+- **Sidebar:** all projects' sessions, one line each. Ctrl N opens the start screen; a session begins with its first message.
+- **Message box** (`views/composer.rs`) is shared by sessions and the start screen; `/` lists skills above it.
+- **Permission prompts and questions** take its place. Prompt keys are off for the first 0.7 s and while an unsent message waits.
+- **Side panel** is hidden until opened: Changes (all files), Output, Plan, Running; the rest under "…".
+- **Checks:** pictures of every screen (`snapshot_design`, `SNAP_THEME`), `snapshot_prompt_keys`, and `live_start_to_done` with a real service (`PIGEON_LIVE`). Not checked on a real window: moving it and its buttons, on any system.
 
 ### Notes from 2026-11-29
 
@@ -121,6 +130,7 @@ Ideas offered, not approved: sub-agent definitions in subfolders of `agents/` ar
 | Split-model test (results, scripts) | `docs/tests/split-models/` |
 | Phase 6 plan (memory, hooks, compaction, caching, budgets) | `docs/plans/phase-6-plan.md` (copy of `~/.claude/plans/sorted-fluttering-hammock-of-97332805-db60-4512-bdf3-ca8532d5e86d.md`) |
 | Desktop redesign mocks (approved) | `docs/design/ui-redesign/` (Main, SubAgent, OpenFolder, Settings) · https://claude.ai/artifact/CRc71Zej2DhYax6CrzJhh3 |
+| Cleaner desktop design (approved) | `docs/design/desktop-clean/` · https://claude.ai/artifact/4cdtyQYuj71h2eEhZH7Ya5 |
 | Logo options (D chosen) | `docs/design/logo/options.html` · https://claude.ai/artifact/NqbD92L3BZB5QcWbFAca9q |
 | Packaging notes | `packaging/README.md` |
 

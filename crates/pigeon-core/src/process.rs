@@ -366,6 +366,8 @@ impl ProcessTable {
             for h in pumps {
                 let _ = tokio::time::timeout(Duration::from_millis(500), h).await;
             }
+            // A reader still waiting for a grandchild must not keep the tool call open.
+            *p.live.lock().unwrap() = None;
             p.done.send_replace(Some(code));
             if let Some(t) = table.upgrade()
                 && *p.background.lock().unwrap()

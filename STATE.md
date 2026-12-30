@@ -1,6 +1,6 @@
 # Pigeon: current state
 
-Last updated 2026-11-29. Branch `permissions-redesign` (not merged into `main`), no remote.
+Last updated 2026-12-30. Everything is on `main` (`permissions-redesign` was merged for v0.1.0). Remote: `OpenGlen/pigeon` on GitHub, public.
 
 ## Where things stand
 
@@ -73,9 +73,15 @@ Last updated 2026-11-29. Branch `permissions-redesign` (not merged into `main`),
 - Context windows: unknown models get 128k, no compaction loops.
 - Readable tool, model and mode names in both apps; Settings > Defaults uses searchable dropdowns.
 
-### Where work stopped (2026-11-29)
+### Added on 2026-12-30
 
-- The owner asked to leave things here and is on `main`, which has none of this branch. Nothing is merged or pushed; there's no remote. A `main` build lacks project trust. `target/debug` was last built from this branch.
+- **TUI redesign:** one column, with the viewer hidden until opened (DESIGN §10).
+- **Auto mode:** a model check runs safe steps and leaves the rest to the user, with a reason (DESIGN §7, `pigeon-core/src/auto.rs`). Tickets still take only Ask first and Accept edits.
+- **`/skills`** in the TUI: search, start, switch on or off.
+- **Background commands:** the agent is told when one finishes and goes on by itself; `Ctrl+B` moves the running one to the background (DESIGN §18). Not checked live: `Ctrl+B` in an attached session. The desktop app has no button for it.
+
+### Notes from 2026-11-29
+
 - Split-model test: results and scripts in `docs/tests/split-models/`. Plan with qwen3.8-max and work with qwen-plus: 18/18. TwIL-LM3 3B can't do it. The TwIL-8B test was stopped by the owner before any result; don't restart it unasked.
 - Ollama gives models 4,096 tokens by default, too small for Pigeon's first request (about 7,200). The owner made `twil-lm3-16k` (`num_ctx 16384`). The default model was still the original 4k TwIL-LM3 when last looked at.
 
@@ -83,8 +89,7 @@ Last updated 2026-11-29. Branch `permissions-redesign` (not merged into `main`),
 
 Waiting for the owner:
 
-1. **Merge** `permissions-redesign` into `main`?
-2. **Sandbox.** The owner means the model in `/home/wasif/work/personal/os-operator/scripts/taskbench`. Undecided: Linux first (bubblewrap, recommended) or all three systems at launch; and changes reviewed as a diff per turn (recommended) or written directly. Then rewrite `docs/plans/permissions-plan.md` around it.
+2. **Sandbox.** The owner means the model in the os-operator repo's `scripts/taskbench`. Undecided: Linux first (bubblewrap, recommended) or all three systems at launch; and changes reviewed as a diff per turn (recommended) or written directly. Then rewrite `docs/plans/permissions-plan.md` around it.
 
 To do, in this order (proposed, not approved):
 
@@ -102,6 +107,8 @@ Known problems:
 11. **Not checked in the running app:** the ticket board, plan and trust cards and new dropdowns (offscreen renders only); the `.deb`.
 12. **Sub-agents** on another model inherit their parent's context window and vision setting.
 13. **Never run:** macOS and Windows packaging, the release workflow and the computer-use backends on those systems.
+
+Ideas offered, not approved: sub-agent definitions in subfolders of `agents/` are ignored without a warning; load agent descriptions on demand when there are many; background sub-agents.
 
 ## Plans and design files
 

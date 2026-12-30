@@ -62,7 +62,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --workspace
       - name: WiX 3
-        run: choco install wixtoolset --version 3.14.1 -y --no-progress
+        # The runner usually has it already, and choco fails on a newer build.
+        run: |
+          if ($env:WIX -and (Test-Path (Join-Path $env:WIX "bin\candle.exe"))) {
+            Write-Host "Using WiX from $env:WIX"
+          } else {
+            choco install wixtoolset --version 3.14.1 -y --no-progress
+          }
       - name: .msi
         run: |
           cargo install cargo-wix --locked

@@ -1,36 +1,109 @@
-# Pigeon
+<p align="center">
+  <img src="packaging/icons/pigeon.svg" width="120" alt="Pigeon icon">
+</p>
 
-An open, model-agnostic coding agent for the terminal, written in Rust.
+<h1 align="center">Pigeon</h1>
+
+<p align="center">An open coding agent that works with any model, in the terminal and on the desktop. Written in Rust.</p>
+
+![Pigeon in the terminal: it reads a file, fixes a crash, runs the tests and reports back](docs/images/tui.png)
 
 Pigeon reads and edits files, runs commands, searches code and the web, and asks before it changes anything. It works with Anthropic, Google Gemini, OpenAI, Ollama, OpenRouter, Alibaba DashScope (Qwen), OpenCode Zen, and any OpenAI-compatible endpoint. You can switch models in the middle of a conversation.
 
-Status: **Phase 1** (core agent, providers, tools, permissions, sessions, TUI). See [docs/DESIGN.md](docs/DESIGN.md) for the full design and roadmap.
+- **You decide what runs.** Five permission modes, from asking about everything to Auto, where a model check runs safe steps and asks you about the rest.
+- **Plans become tickets.** Approve a plan and sessions work through its steps, up to three at a time.
+- **Made to extend.** Skills, sub-agents, MCP servers, hooks and memory, including the ones you already have for Claude Code.
+- **Knows your code.** Language servers report errors after each edit, and a debugger the agent can drive.
+
+This is an early release. See [docs/DESIGN.md](docs/DESIGN.md) for the full design.
+
+| Auto mode asks before a risky step | Sub-agents in the desktop app |
+|---|---|
+| ![A deploy command waiting for approval, with the reason](docs/images/tui-auto.png) | ![A desktop session with two sub-agents and their steps](docs/images/desktop-session.png) |
+
+![The ticket board in the desktop app, with blocked, running and finished steps](docs/images/desktop-tickets.png)
+
+*Screenshots use sample projects and scripted replies.*
 
 ## Install
+
+### Packages
+
+Download the file for your system from the [latest release](https://github.com/OpenGlen/pigeon/releases/latest). Each one has the terminal app (`pigeon`), the desktop app (`pigeon-desktop`) and the background service (`pigeond`).
+
+**Debian and Ubuntu** (`.deb`, x86_64):
+
+```sh
+sudo apt install ./pigeon_*.deb
+```
+
+**Other Linux** (`.AppImage`, x86_64):
+
+```sh
+chmod +x Pigeon-*.AppImage
+./Pigeon-*.AppImage            # the desktop app
+./Pigeon-*.AppImage pigeon     # the terminal app
+```
+
+**macOS** (`.dmg`, Apple Silicon): open it and drag Pigeon into Applications. The app isn't notarized yet, so macOS blocks it the first time: allow it under System Settings › Privacy & Security › Open Anyway. To use `pigeon` in a terminal:
+
+```sh
+sudo ln -s /Applications/Pigeon.app/Contents/MacOS/pigeon /usr/local/bin/pigeon
+```
+
+**Windows** (`.msi`): run the installer, then open a new terminal. It isn't signed yet, so SmartScreen may warn you.
+
+### From source
 
 Requires Rust 1.88 or newer.
 
 ```sh
-cargo install --path crates/pigeon-cli
+git clone https://github.com/OpenGlen/pigeon
+cd pigeon
+cargo install --path crates/pigeon-cli       # pigeon, the terminal app
+cargo install --path crates/pigeon-daemon    # pigeond, for background sessions
 ```
 
-This installs the `pigeon` binary.
+For the desktop app, see [Desktop app](#desktop-app-preview).
 
-## Quick start
+## Use it
+
+**1. Connect a model.** Either store an API key, or run a model on your own computer with [Ollama](https://ollama.com):
 
 ```sh
-pigeon login anthropic          # store a key in the OS keychain (input hidden)
+pigeon login anthropic                   # the key goes into your system's keychain
+pigeon doctor                            # check keys, providers and web search
+```
+
+**2. Start it in your project:**
+
+```sh
 cd your-project
-pigeon                          # open the TUI
+pigeon                                   # or: pigeon --model ollama:gemma4:e4b
 ```
 
 With no configuration, Pigeon uses Anthropic's `claude-opus-5-5` when a key is available, otherwise the first model of a running local Ollama, otherwise it asks you to pick one.
 
+**3. Say what you want,** for example `The login test fails. Find out why and fix it.` Pigeon shows each step, and asks before it edits a file or runs a command.
+
+**4. Get to know these keys:**
+
+| Key | What it does |
+|---|---|
+| `Shift+Tab` | Change the permission mode: Ask first, Accept edits, Auto, Plan only |
+| `@` | Attach a file |
+| `/` | Commands, such as `/model`, `/skills` and `/resume` |
+| `Ctrl+P` | Switch models |
+| `Ctrl+B` | Let a long command go on in the background |
+| `Ctrl+O` | See the last step in full |
+| `Esc` | Interrupt |
+| `?` | Every key |
+
+**Without the interface,** for scripts and quick questions:
+
 ```sh
-pigeon --model ollama:gemma4:e4b                  # pick a model
-pigeon -p "run the tests and fix any failure" --mode accept-edits   # headless
-pigeon --continue                                 # continue the last session here
-pigeon doctor                                     # check keys, providers, web search
+pigeon -p "run the tests and fix any failure" --mode accept-edits
+pigeon --continue                        # go on with the last session here
 ```
 
 ## Models
@@ -330,6 +403,14 @@ cargo run -p pigeon-gui --features x11 --bin pigeon-desktop   # also X11
 
 Linux build dependencies (Debian/Ubuntu): `libwayland-dev libfreetype-dev libfontconfig-dev libvulkan-dev`; for X11 also `libxkbcommon-x11-dev libxcb1-dev`.
 
+### Desktop shortcuts
+
+Ctrl K command palette · Ctrl M model picker · Ctrl N new session · Ctrl O open folder · Ctrl 1 start screen · Ctrl 2 approvals · Ctrl , settings · Ctrl . stop session · Ctrl = / Ctrl − / Ctrl 0 zoom · Ctrl Q quit.
+
+### Attach the TUI to the service
+
+`pigeon --attach` starts a new session in `pigeond` from the TUI; `pigeon --attach <id>` opens a running one (see `pigeon sessions`). Approvals can be answered in the TUI, the desktop app or with `pigeon approvals answer`. Quitting the TUI leaves the session running.
+
 ## Development
 
 ```sh
@@ -340,18 +421,8 @@ cargo fmt --all
 
 Crates: `pigeon-core` (message model, agent loop, permissions, sessions), `pigeon-providers` (adapters), `pigeon-tools` (tools and host executor), `pigeon-config` (config, keys, model resolution), `pigeon-tui`, `pigeon-cli` (the `pigeon` binary).
 
+Building the installers: [packaging/README.md](packaging/README.md).
+
 ## License
 
 Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.
-
-### Desktop shortcuts
-
-Ctrl K command palette · Ctrl M model picker · Ctrl N new session · Ctrl O open folder · Ctrl 1 start screen · Ctrl 2 approvals · Ctrl , settings · Ctrl . stop session · Ctrl = / Ctrl − / Ctrl 0 zoom · Ctrl Q quit.
-
-### Attach the TUI to the service
-
-`pigeon --attach` starts a new session in `pigeond` from the TUI; `pigeon --attach <id>` opens a running one (see `pigeon sessions`). Approvals can be answered in the TUI, the desktop app or with `pigeon approvals answer`. Quitting the TUI leaves the session running.
-
-### Install packages
-
-`.deb`, AppImage, macOS `.dmg` and Windows `.msi` builds are described in [packaging/README.md](packaging/README.md).

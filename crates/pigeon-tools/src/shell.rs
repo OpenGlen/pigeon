@@ -184,6 +184,8 @@ impl Tool for Shell {
         };
         if let Some(c) = &final_cwd
             && *c != cwd
+            // The same folder through a symlink isn't a change.
+            && c.canonicalize().ok() != cwd.canonicalize().ok()
         {
             s.push_str(&format!("\n[working directory is now {}]", c.display()));
         }
@@ -213,6 +215,15 @@ mod tests {
         assert!(out.content.contains("hi") && out.content.contains("exit code 0"));
         let out = Shell.call(json!({"command":"pwd"}), &c).await;
         assert!(out.content.contains("/sub"), "{}", out.content);
+        // A folder reached through a symlink (macOS's temp folder) hasn't changed.
+        std::os::unix::fs::symlink(d.path().join("sub"), d.path().join("link")).unwrap();
+        let c = ToolCtx::new(d.path().join("link"), Arc::new(HostExecutor::new()));
+        let out = Shell.call(json!({"command":"cd \"$(pwd -P)\""}), &c).await;
+        assert!(
+            !out.content.contains("working directory"),
+            "{}",
+            out.content
+        );
         let out = Shell.call(json!({"command":"false"}), &c).await;
         assert!(out.is_error && out.content.contains("exit code 1"));
     }

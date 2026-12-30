@@ -1,0 +1,63 @@
+{
+ "v": 3,
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-12-30T15:20:00Z"
+ },
+ "title": "Pigeon desktop: cleaner design",
+ "launch": {
+  "view": "canvas"
+ },
+ "pages": [],
+ "boards": {
+  "Main.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "1. Working session",
+   "is_interactive": true
+  },
+  "Approval.dc.html": {
+   "x": 1360,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "2. Permission prompt",
+   "is_interactive": true
+  },
+  "Panel.dc.html": {
+   "x": 0,
+   "y": 920,
+   "w": 1280,
+   "h": 800,
+   "title": "3. Side panel, only when opened",
+   "is_interactive": true
+  },
+  "Start.dc.html": {
+   "x": 1360,
+   "y": 920,
+   "w": 1280,
+   "h": 800,
+   "title": "4. Start screen",
+   "is_interactive": true
+  },
+  "Skills.dc.html": {
+   "x": 0,
+   "y": 1840,
+   "w": 1280,
+   "h": 800,
+   "title": "5. Skills menu",
+   "is_interactive": true
+  }
+ },
+ "order": [
+  "Main.dc.html",
+  "Approval.dc.html",
+  "Panel.dc.html",
+  "Start.dc.html",
+  "Skills.dc.html"
+ ],
+ "notes": {},
+ "designSystems": []
+}

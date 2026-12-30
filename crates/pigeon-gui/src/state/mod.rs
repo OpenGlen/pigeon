@@ -27,8 +27,8 @@ pub enum Conn {
 
 /// Things views may want to react to.
 pub enum StoreEvent {
-    /// The skills of the open session's project were read, to pick one.
-    SkillsReady,
+    /// The new session could not be created (the reason is in the toast).
+    CreateFailed,
     /// An agent this window created; open it.
     Created(String),
     /// A new approval arrived from the service.
@@ -75,6 +75,9 @@ pub struct Store {
     pub settings: Option<GlobalSettings>,
     pub toast: Option<(String, Instant)>,
     last_seq: Option<u64>,
+    /// Answers given to approvals, for tests without a service.
+    #[cfg(test)]
+    pub answers_tried: Vec<Answer>,
 }
 
 impl EventEmitter<StoreEvent> for Store {}
@@ -127,6 +130,8 @@ impl Store {
             settings: None,
             toast: None,
             last_seq: None,
+            #[cfg(test)]
+            answers_tried: Vec::new(),
         }
     }
 
@@ -731,28 +736,47 @@ impl Store {
         self.agents.iter().find(|a| a.id == id)
     }
 
-    /// Start an empty session in `project` (the first message names it).
-    pub fn create_session(&mut self, project: String, cx: &mut Context<Self>) {
+    /// Start a session in `project` with its first message (which names it).
+    pub fn create_session(
+        &mut self,
+        project: String,
+        mode: Option<String>,
+        model: Option<String>,
+        (text, images): (String, Vec<std::path::PathBuf>),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(b) = self.backend.clone() else {
+            self.toast("Not connected to the session service yet.", cx);
+            cx.emit(StoreEvent::CreateFailed);
+            return;
+        };
         let req = CreateAgent {
             project,
             prompt: None,
-            model: None,
-            mode: None,
+            model: model.filter(|m| !m.is_empty()),
+            mode,
             title: None,
         };
-        self.call(
-            methods::AGENTS_CREATE,
-            serde_json::to_value(req).unwrap(),
-            cx,
-            move |s, info: AgentInfo, cx| {
-                s.timelines.insert(info.id.clone(), Timeline::new_loaded());
-                if !s.agents.iter().any(|a| a.id == info.id) {
-                    s.agents.push(info.clone());
+        let fut = b.call::<AgentInfo>(methods::AGENTS_CREATE, serde_json::to_value(req).unwrap());
+        cx.spawn(async move |this, cx| {
+            let r = fut.await;
+            let _ = this.update(cx, |s, cx| match r {
+                Ok(info) => {
+                    s.timelines.insert(info.id.clone(), Timeline::new_loaded());
+                    if !s.agents.iter().any(|a| a.id == info.id) {
+                        s.agents.push(info.clone());
+                    }
+                    s.send_with_images(&info.id, text, images, cx);
+                    cx.emit(StoreEvent::Created(info.id));
+                    cx.notify();
                 }
-                cx.emit(StoreEvent::Created(info.id));
-                cx.notify();
-            },
-        );
+                Err(e) => {
+                    s.toast(format!("{e:#}"), cx);
+                    cx.emit(StoreEvent::CreateFailed);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Send a message with image files attached (the service stores copies).
@@ -803,6 +827,8 @@ impl Store {
         note: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(test)]
+        self.answers_tried.push(answer);
         let id = approval_id.to_string();
         self.call(
             methods::APPROVALS_ANSWER,
@@ -1071,20 +1097,6 @@ impl Store {
         );
     }
 
-    /// Read `project`'s skills, then let the user pick one (`SkillsReady`).
-    pub fn pick_skill(&mut self, project: &str, cx: &mut Context<Self>) {
-        self.call(
-            methods::SKILLS_LIST,
-            json!({"project": project}),
-            cx,
-            |s, v: Vec<pigeon_core::skills::SkillEntry>, cx| {
-                s.skills = v;
-                cx.emit(StoreEvent::SkillsReady);
-                cx.notify();
-            },
-        );
-    }
-
     /// Skills and sub-agent definitions as seen from `project` (global ones always).
     pub fn refresh_skills(&mut self, project: Option<String>, cx: &mut Context<Self>) {
         if self.backend.is_none() {
@@ -1220,20 +1232,6 @@ impl Store {
 
     pub fn pending_for(&self, agent_id: &str) -> Option<&ApprovalInfo> {
         self.approvals.iter().find(|a| a.agent_id == agent_id)
-    }
-
-    pub fn running(&self) -> usize {
-        self.agents
-            .iter()
-            .filter(|a| a.status == pigeon_protocol::AgentStatus::Running)
-            .count()
-    }
-
-    pub fn waiting(&self) -> usize {
-        self.agents
-            .iter()
-            .filter(|a| a.status == pigeon_protocol::AgentStatus::Waiting)
-            .count()
     }
 }
 

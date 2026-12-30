@@ -2,6 +2,7 @@ pub mod agent;
 pub mod approvals;
 pub mod board;
 pub mod choices;
+pub mod composer;
 pub mod history;
 pub mod kanban;
 pub mod mcp;

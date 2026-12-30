@@ -1,11 +1,12 @@
-//! The window frame: title bar, the sessions sidebar (grouped by project),
-//! status bar and the routed page.
+//! The window: the sidebar with every project's sessions, the start screen
+//! and the routed page.
 
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use crate::theme::px;
-use gpui_kit::component::{Icon, IconName, TitleBar, h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
@@ -13,13 +14,13 @@ use gpui_kit::{
 };
 use pigeon_protocol::{AgentInfo, AgentStatus, Answer, SessionSummary};
 
-use crate::state::timeline::{Item as Item2, ToolState};
 use crate::state::{Conn, Store, StoreEvent};
 use crate::theme::tokens;
 use crate::ui::{self, Status};
-use crate::views::agent::AgentView;
+use crate::views::agent::{AgentView, PromptAllow, PromptAlways, PromptDeny};
 use crate::views::approvals::ApprovalsView;
-use crate::views::board::{project_name, status_label, status_of};
+use crate::views::board::{project_name, status_label};
+use crate::views::composer::{Composer, ComposerEvent, Target};
 use crate::views::history::ReplayView;
 use crate::views::palette::{self, Action, Item, PaletteEvent, PaletteView};
 use crate::views::settings::{Section, SettingsEvent, SettingsView};
@@ -43,7 +44,8 @@ actions!(
         PickModel,
         PickSkill,
         MoveToBackground,
-        GoSettings
+        GoSettings,
+        GoSkills
     ]
 );
 
@@ -68,13 +70,16 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
         KeyBinding::new("ctrl-m", PickModel, None),
         KeyBinding::new("ctrl-b", MoveToBackground, None),
         KeyBinding::new("ctrl-,", GoSettings, None),
+        KeyBinding::new("enter", PromptAllow, Some("PermissionPrompt")),
+        KeyBinding::new("a", PromptAlways, Some("PermissionPrompt")),
+        KeyBinding::new("escape", PromptDeny, Some("PermissionPrompt")),
     ]);
     palette::bind_keys(cx);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
-    /// The start screen: open a folder or a recent project.
+    /// The start screen: write a task, choose its project.
     Home,
     /// A live session.
     Agent(String),
@@ -84,18 +89,6 @@ pub enum Route {
     /// A saved session, read-only (with "Continue this session").
     Replay(String),
     Settings,
-}
-
-impl Route {
-    fn title(&self) -> &'static str {
-        match self {
-            Route::Home => "Start",
-            Route::Agent(_) | Route::Replay(_) => "Sessions",
-            Route::Approvals => "Approvals",
-            Route::Board => "Tickets",
-            Route::Settings => "Settings",
-        }
-    }
 }
 
 /// One project in the sidebar: its live sessions and earlier saved ones.
@@ -156,8 +149,12 @@ pub struct Shell {
     expanded: HashSet<String>,
     /// The project the sidebar shows (and new sessions go to).
     project: Option<String>,
-    /// The project switcher's menu is open.
+    /// The start screen's project menu is open.
     switcher_open: bool,
+    /// The start screen's message box.
+    start: Entity<Composer>,
+    /// Its message is on the way to a new session.
+    starting: bool,
 }
 
 impl Shell {
@@ -185,10 +182,13 @@ impl Shell {
             window,
             |this, _, ev: &StoreEvent, window, cx| match ev {
                 StoreEvent::Created(id) => {
+                    if std::mem::take(&mut this.starting) {
+                        this.start.update(cx, |c, cx| c.clear(window, cx));
+                    }
                     this.open_agent(id.clone(), window, cx);
                     this.store.update(cx, |s, cx| s.refresh_history(cx));
                 }
-                StoreEvent::SkillsReady => this.open_skill_picker(window, cx),
+                StoreEvent::CreateFailed => this.starting = false,
                 StoreEvent::QuestionAdded(q) => {
                     if !window.is_window_active() {
                         crate::prefs::notify(
@@ -241,6 +241,27 @@ impl Shell {
             },
         )
         .detach();
+        let start = {
+            let st = store.clone();
+            cx.new(|cx| Composer::new(st, Target::Start, window, cx))
+        };
+        cx.subscribe(&start, |this, start, ev: &ComposerEvent, cx| {
+            let ComposerEvent::Send { text, images } = ev;
+            // One session, also when Enter is pressed twice.
+            if std::mem::replace(&mut this.starting, true) {
+                return;
+            }
+            let project = this.current_project(cx);
+            this.project = Some(project.clone());
+            let (mode, model) = {
+                let c = start.read(cx);
+                (c.mode.clone(), c.model.clone())
+            };
+            this.store.update(cx, |s, cx| {
+                s.create_session(project, mode, model, (text.clone(), images.clone()), cx)
+            });
+        })
+        .detach();
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
         // Expire toasts.
         cx.spawn(async move |this, cx| {
@@ -276,6 +297,8 @@ impl Shell {
             expanded: HashSet::new(),
             project: None,
             switcher_open: false,
+            start,
+            starting: false,
         }
     }
 
@@ -309,7 +332,14 @@ impl Shell {
         match &route {
             Route::Approvals => window.focus(&self.approvals_focus, cx),
             Route::Settings => self.settings.update(cx, |v, cx| v.refresh(cx)),
-            Route::Home => self.store.update(cx, |s, cx| s.refresh_history(cx)),
+            Route::Home => {
+                self.store.update(cx, |s, cx| s.refresh_history(cx));
+                let p = self.current_project(cx);
+                self.start.update(cx, |c, cx| {
+                    c.set_project(p);
+                    c.focus(window, cx);
+                });
+            }
             Route::Board => {
                 let p = self.current_project(cx);
                 self.board.update(cx, |b, cx| b.show(p, cx));
@@ -318,6 +348,26 @@ impl Shell {
         }
         self.route = route;
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn open_start(&mut self, project: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_session(project.into(), window, cx);
+    }
+
+    #[cfg(test)]
+    pub fn start_text(&self, cx: &gpui_kit::App) -> String {
+        self.start.read(cx).text(cx)
+    }
+
+    #[cfg(test)]
+    pub fn store(&self) -> Entity<Store> {
+        self.store.clone()
+    }
+
+    #[cfg(test)]
+    pub fn agent_view(&self) -> Entity<AgentView> {
+        self.agent.clone().unwrap()
     }
 
     #[cfg(test)]
@@ -352,26 +402,28 @@ impl Shell {
             .unwrap_or_else(home_dir)
     }
 
-    fn new_session(&mut self, project: String, cx: &mut Context<Self>) {
-        self.project = Some(project.clone());
-        self.store.update(cx, |s, cx| {
-            s.toast(format!("Starting a session in {}…", tilde(&project)), cx);
-            s.create_session(project, cx);
-        });
+    /// The start screen with `project` chosen: the session begins with its
+    /// first message.
+    fn new_session(&mut self, project: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.project = Some(project);
+        self.switcher_open = false;
+        self.go(Route::Home, window, cx);
     }
 
-    fn open_folder(&mut self, cx: &mut Context<Self>) {
+    fn open_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
             prompt: Some("Open project".into()),
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
                 && let Some(p) = paths.into_iter().next()
             {
-                let _ = this.update(cx, |this, cx| this.new_session(p.display().to_string(), cx));
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.new_session(p.display().to_string(), window, cx)
+                });
             }
         })
         .detach();
@@ -539,13 +591,13 @@ impl Shell {
                 action: Action::Skill(k.name.clone()),
             });
         }
+        items.push(cmd(
+            IconName::Star,
+            "Choose a skill",
+            "/skills",
+            Action::PickSkill,
+        ));
         if matches!(self.route, Route::Agent(_)) {
-            items.push(cmd(
-                IconName::Star,
-                "Choose a skill",
-                "/skills",
-                Action::PickSkill,
-            ));
             items.push(cmd(
                 IconName::Play,
                 "Move the running command to the background",
@@ -623,49 +675,20 @@ impl Shell {
         );
     }
 
-    /// Read the open session's skills; the picker opens when they are there.
-    fn pick_skill(&mut self, cx: &mut Context<Self>) {
-        let Route::Agent(id) = &self.route else {
-            return;
-        };
-        let Some(project) = self.store.read(cx).agent(id).map(|a| a.project.clone()) else {
-            return;
-        };
-        self.store.update(cx, |s, cx| s.pick_skill(&project, cx));
+    /// Open the skills list above the message box.
+    pub(crate) fn pick_skill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.write("/", window, cx);
     }
 
-    pub(crate) fn open_skill_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // The user went somewhere else while they were read.
-        if !matches!(self.route, Route::Agent(_)) {
-            return;
+    /// Put `text` in the message box on screen (the start screen's, if none is).
+    fn write(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match (&self.route, &self.agent) {
+            (Route::Agent(_), Some(a)) => a.update(cx, |a, cx| a.set_composer(text, window, cx)),
+            _ => {
+                self.go(Route::Home, window, cx);
+                self.start.update(cx, |c, cx| c.set_text(text, window, cx));
+            }
         }
-        let skills = &self.store.read(cx).skills;
-        let off = skills.iter().filter(|k| !k.enabled).count();
-        let mut items: Vec<Item> = skills
-            .iter()
-            .filter(|k| k.enabled)
-            .map(|k| Item {
-                group: "Skills for this project".into(),
-                icon: IconName::Star,
-                label: k.name.clone(),
-                hint: k.description.chars().take(90).collect(),
-                current: false,
-                action: Action::Skill(k.name.clone()),
-            })
-            .collect();
-        items.push(Item {
-            group: "Settings".into(),
-            icon: IconName::Settings,
-            label: "Switch skills on or off…".into(),
-            hint: if off > 0 {
-                format!("{off} switched off")
-            } else {
-                String::new()
-            },
-            current: false,
-            action: Action::Settings(Section::Skills),
-        });
-        self.open_overlay("Skills", "Search skills", items, false, window, cx);
     }
 
     fn move_to_background(&mut self, cx: &mut Context<Self>) {
@@ -684,7 +707,13 @@ impl Shell {
         let store = self.store.read(cx);
         let current = match &agent {
             Some(id) => store.agent(id).map(|a| a.model.clone()),
-            None => store.settings.as_ref().and_then(|s| s.model.clone()),
+            None => self
+                .start
+                .read(cx)
+                .model
+                .clone()
+                .filter(|_| self.route == Route::Home)
+                .or_else(|| store.settings.as_ref().and_then(|s| s.model.clone())),
         };
         let loading = store.providers.is_empty();
         let mut items: Vec<Item> = Vec::new();
@@ -723,7 +752,7 @@ impl Shell {
         if loading {
             self.store.update(cx, |s, cx| s.refresh_providers(cx));
         }
-        let title = if agent.is_some() {
+        let title = if agent.is_some() || self.route == Route::Home {
             "Model for this session"
         } else {
             "Default model"
@@ -741,9 +770,9 @@ impl Shell {
             Action::Go(r) => self.go(r, window, cx),
             Action::NewAgent => {
                 let p = self.current_project(cx);
-                self.new_session(p, cx);
+                self.new_session(p, window, cx);
             }
-            Action::OpenFolder => self.open_folder(cx),
+            Action::OpenFolder => self.open_folder(window, cx),
             Action::StopAgent => {
                 if let Some(a) = &self.agent {
                     a.update(cx, |a, cx| a.stop(cx));
@@ -761,6 +790,13 @@ impl Shell {
             } => self
                 .store
                 .update(cx, |s, cx| s.set_agent_model(&id, &model, cx)),
+            // On the start screen it is for the session being written.
+            Action::SetModel { agent: None, model } if self.route == Route::Home => {
+                self.start.update(cx, |c, cx| {
+                    c.model = Some(model);
+                    c.focus(window, cx);
+                })
+            }
             Action::SetModel { agent: None, model } => self
                 .store
                 .update(cx, |s, cx| s.set_setting("model", model, cx)),
@@ -769,519 +805,231 @@ impl Shell {
             Action::ZoomOut => crate::theme::set_zoom(crate::theme::zoom() - 0.1, window, cx),
             Action::ZoomReset => crate::theme::set_zoom(1.0, window, cx),
             Action::Theme(id) => crate::views::settings::apply_theme(&self.store, &id, window, cx),
-            Action::PickSkill => self.pick_skill(cx),
+            Action::PickSkill => self.pick_skill(window, cx),
             Action::MoveToBackground => self.move_to_background(cx),
             Action::Skill(name) => {
-                let text = format!("/{name} ");
-                match (&self.route, &self.agent) {
-                    (Route::Agent(_), Some(a)) => {
-                        a.update(cx, |a, cx| a.set_composer(&text, window, cx))
-                    }
-                    _ => self.store.update(cx, |s, cx| {
-                        s.toast("Open or start a session first, then pick the skill.", cx)
-                    }),
-                }
+                self.write(&format!("/{name} "), window, cx);
             }
         }
         cx.notify();
     }
 
+    /// A plain sidebar row: icon and label.
     fn side_link(
         &self,
-        id: &str,
+        id: &'static str,
         icon: IconName,
-        label: &str,
+        label: &'static str,
         selected: bool,
-        trailing: Option<AnyElement>,
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
         let t = tokens();
-        let mut row = h_flex()
-            .id(SharedString::from(id.to_string()))
+        h_flex()
+            .id(id)
             .gap(px(10.))
+            .h(px(32.))
             .px(px(10.))
-            .py(px(7.))
-            .rounded(px(7.))
+            .rounded(px(8.))
             .cursor_pointer()
             .text_color(if selected { t.text } else { t.muted })
-            .hover(|s| s.bg(t.s3))
-            .child(
-                Icon::new(icon)
-                    .size(px(15.))
-                    .text_color(if selected { t.text } else { t.dim }),
-            )
-            .child(label.to_string());
-        if selected {
-            row = row.bg(t.s4);
-        }
-        if let Some(tr) = trailing {
-            row = row.child(div().ml_auto().child(tr));
-        }
-        row
+            .bg(if selected { t.s4 } else { t.s1 })
+            .hover(|s| s.bg(t.s4))
+            .child(Icon::new(icon).size(px(15.)))
+            .child(label)
     }
 
-    /// A full-width button in the sidebar or start screen: icon, label, and
-    /// a shortcut hint on the right.
-    fn wide_button(
+    /// One session: its title, with a dot only while it works or asks.
+    fn side_row(
         &self,
-        id: &str,
-        icon: IconName,
-        label: &str,
-        hint: &str,
-        primary: bool,
+        id: String,
+        title: &str,
+        status: Option<Status>,
+        selected: bool,
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
         let t = tokens();
-        let (bg, fg, hint_fg) = if primary {
-            let (bg, _, _, fg) = crate::theme::primary(&t);
-            (bg, fg, fg.opacity(0.55))
-        } else {
-            (t.s2, t.text, t.dim)
-        };
-        let mut b = h_flex()
-            .id(SharedString::from(id.to_string()))
-            .gap(px(8.))
-            .px(px(12.))
-            .py(px(9.))
-            .rounded(px(9.))
-            .bg(bg)
-            .text_color(fg)
+        h_flex()
+            .id(SharedString::from(id))
+            .gap(px(9.))
+            .h(px(32.))
+            .px(px(10.))
+            .rounded(px(8.))
             .cursor_pointer()
-            .child(Icon::new(icon).size(px(15.)).text_color(fg))
-            .child(
+            .text_color(if selected { t.text } else { t.muted })
+            .bg(if selected { t.s4 } else { t.s1 })
+            .hover(|s| s.bg(t.s4))
+            .children(status.map(|s| ui::dot(s).size(px(7.))))
+            .child(div().flex_1().min_w_0().truncate().child(title.to_string()))
+            .children((status == Some(Status::Waiting)).then(|| {
                 div()
-                    .font_weight(if primary {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .child(label.to_string()),
-            )
-            .child(
-                div()
-                    .ml_auto()
-                    .text_size(px(11.))
-                    .text_color(hint_fg)
-                    .child(hint.to_string()),
-            );
-        if primary {
-            let (_, hover, _, _) = crate::theme::primary(&t);
-            b = b.hover(move |s| s.bg(hover));
-        } else {
-            b = b.border_1().border_color(t.line2).hover(|s| s.bg(t.s3));
-        }
-        b
+                    .flex_none()
+                    .text_size(px(12.))
+                    .text_color(t.yellow)
+                    .child("asks you")
+            }))
     }
 
     fn session_row(&self, a: &AgentInfo, cx: &mut Context<Self>) -> AnyElement {
-        let t = tokens();
-        let selected = self.route == Route::Agent(a.id.clone());
-        let status = status_of(a.status);
-        let subs = self
-            .store
-            .read(cx)
-            .timelines
-            .get(&a.id)
-            .map(|tl| {
-                tl.items
-                    .iter()
-                    .filter(|i| {
-                        matches!(i, Item2::Tool(e) if e.name == "task" && e.state == ToolState::Running)
-                    })
-                    .count()
-            })
-            .unwrap_or(0);
-        let sub = match a.status {
-            AgentStatus::Waiting => "needs you".to_string(),
-            AgentStatus::Running => match subs {
-                0 => "running".to_string(),
-                1 => "running · 1 sub-agent".to_string(),
-                n => format!("running · {n} sub-agents"),
-            },
-            other => format!(
-                "{} · {}",
-                status_label(other).to_lowercase(),
-                crate::views::history::ago(&a.updated)
-            ),
+        let status = match a.status {
+            AgentStatus::Waiting => Some(Status::Waiting),
+            AgentStatus::Running => Some(Status::Running),
+            _ => None,
         };
         let id = a.id.clone();
-        let mut row = h_flex()
-            .id(SharedString::from(format!("sess-{}", a.id)))
-            .gap(px(10.))
-            .items_start()
-            .px(px(10.))
-            .py(px(8.))
-            .rounded(px(8.))
-            .cursor_pointer()
-            .hover(|s| s.bg(t.s3))
+        let selected = self.route == Route::Agent(a.id.clone());
+        self.side_row(format!("sess-{}", a.id), &a.title, status, selected)
             .on_click(
                 cx.listener(move |this, _, window, cx| this.open_agent(id.clone(), window, cx)),
-            )
-            .child(div().flex_none().pt(px(5.)).child(ui::dot(status)))
-            .child(
-                v_flex()
-                    .min_w_0()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(t.text)
-                            .child(a.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(if a.status == AgentStatus::Waiting {
-                                t.yellow
-                            } else {
-                                t.muted
-                            })
-                            .child(sub),
-                    ),
-            );
-        if selected {
-            row = row.bg(t.s4);
-        }
-        row.into_any_element()
-    }
-
-    fn earlier_row(&self, s: &SessionSummary, cx: &mut Context<Self>) -> AnyElement {
-        let t = tokens();
-        let selected = self.route == Route::Replay(s.path.clone());
-        let path = s.path.clone();
-        let turns = match s.turns {
-            1 => "1 turn".to_string(),
-            n => format!("{n} turns"),
-        };
-        let mut row = h_flex()
-            .id(SharedString::from(format!("saved-{}", s.id)))
-            .gap(px(10.))
-            .items_start()
-            .px(px(10.))
-            .py(px(7.))
-            .rounded(px(8.))
-            .cursor_pointer()
-            .hover(|st| st.bg(t.s3))
-            .on_click(cx.listener(move |this, _, _, cx| this.open_replay(path.clone(), cx)))
-            .child(div().flex_none().pt(px(5.)).child(ui::dot(Status::Idle)))
-            .child(
-                v_flex()
-                    .min_w_0()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_color(t.muted)
-                            .child(s.title.clone()),
-                    )
-                    .child(div().text_size(px(11.)).text_color(t.dim).child(format!(
-                        "{turns} · {}",
-                        crate::views::history::ago(&s.modified)
-                    ))),
-            );
-        if selected {
-            row = row.bg(t.s4);
-        }
-        row.into_any_element()
-    }
-
-    /// The project switcher's list: every project, then Open folder and the
-    /// start screen.
-    fn switcher_menu(&self, groups: &[Group], current: &str, cx: &mut Context<Self>) -> AnyElement {
-        let t = tokens();
-        let mut menu = v_flex()
-            .id("switcher-menu")
-            .absolute()
-            .top(px(66.))
-            .left(px(12.))
-            .right(px(12.))
-            .p(px(6.))
-            .gap(px(2.))
-            .rounded(px(10.))
-            .bg(t.s2)
-            .border_1()
-            .border_color(t.line2)
-            .shadow_lg()
-            .occlude()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.switcher_open = false;
-                cx.notify();
-            }))
-            .child(
-                ui::section_inline("Projects")
-                    .px(px(8.))
-                    .pt(px(4.))
-                    .pb(px(4.)),
-            );
-        for g in groups {
-            let p = g.path.clone();
-            let active = g
-                .live
-                .iter()
-                .filter(|a| matches!(a.status, AgentStatus::Running | AgentStatus::Waiting))
-                .count();
-            let waiting = g.live.iter().any(|a| a.status == AgentStatus::Waiting);
-            let (dot, note) = if waiting {
-                (Status::Waiting, "needs you".to_string())
-            } else if active > 0 {
-                (Status::Running, format!("{active} running"))
-            } else {
-                (Status::Idle, crate::views::history::ago(&g.rank.1))
-            };
-            let mut row = h_flex()
-                .id(SharedString::from(format!("switch-{}", g.path)))
-                .gap(px(10.))
-                .px(px(8.))
-                .py(px(7.))
-                .rounded(px(7.))
-                .cursor_pointer()
-                .hover(|s| s.bg(t.s3))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.project = Some(p.clone());
-                    this.switcher_open = false;
-                    if this.route == Route::Board {
-                        this.board.update(cx, |b, cx| b.show(p.clone(), cx));
-                    }
-                    cx.notify();
-                }))
-                .child(ui::dot(dot))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().font_weight(FontWeight::MEDIUM).child(g.name.clone()))
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(t.dim)
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(short_path(&g.path)),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(11.))
-                        .text_color(t.dim)
-                        .child(note),
-                );
-            if g.path == current {
-                row = row.bg(t.s4);
-            }
-            menu = menu.child(row);
-        }
-        menu.child(div().h(px(1.)).my(px(4.)).bg(t.line))
-            .child(
-                self.side_link(
-                    "switch-open",
-                    IconName::FolderOpen,
-                    "Open folder…",
-                    false,
-                    Some(ui::kbd("Ctrl O").into_any_element()),
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.switcher_open = false;
-                    this.open_folder(cx);
-                })),
-            )
-            .child(
-                self.side_link(
-                    "switch-home",
-                    IconName::LayoutDashboard,
-                    "Start screen",
-                    false,
-                    None,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.switcher_open = false;
-                    this.go(Route::Home, window, cx);
-                })),
             )
             .into_any_element()
     }
 
+    fn earlier_row(&self, s: &SessionSummary, cx: &mut Context<Self>) -> AnyElement {
+        let path = s.path.clone();
+        let selected = self.route == Route::Replay(s.path.clone());
+        self.side_row(format!("saved-{}", s.id), &s.title, None, selected)
+            .on_click(cx.listener(move |this, _, _, cx| this.open_replay(path.clone(), cx)))
+            .into_any_element()
+    }
+
+    /// One project in the sidebar: its name, then its sessions.
+    fn side_group(&self, g: &Group, cx: &mut Context<Self>) -> AnyElement {
+        /// Rows shown before "more".
+        const SHORT: usize = 5;
+        let t = tokens();
+        let on_board = self.route == Route::Board;
+        let p = g.path.clone();
+        let tip = if on_board {
+            "Show this project's tickets"
+        } else {
+            "New session in this project"
+        };
+        let mut col = v_flex().gap(px(1.)).child(
+            div()
+                .id(SharedString::from(format!("proj-{}", g.path)))
+                .px(px(10.))
+                .pb(px(4.))
+                .truncate()
+                .text_size(px(12.5))
+                .cursor_pointer()
+                .text_color(if on_board && self.current_project(cx) == g.path {
+                    t.text
+                } else {
+                    t.dim
+                })
+                .hover(|s| s.text_color(t.text))
+                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if this.route == Route::Board {
+                        this.project = Some(p.clone());
+                        this.go(Route::Board, window, cx);
+                    } else {
+                        this.new_session(p.clone(), window, cx);
+                    }
+                }))
+                .child(g.name.clone()),
+        );
+        // A plan's sessions stay together, in the order of its steps.
+        let mut live: Vec<&AgentInfo> = g.live.iter().collect();
+        live.sort_by_key(|a| a.ticket.as_ref().map(|t| (t.root, t.number)));
+        for a in &live {
+            col = col.child(self.session_row(a, cx));
+        }
+        let all = self.expanded.contains(&g.path);
+        let room = if all {
+            g.earlier.len()
+        } else {
+            SHORT.saturating_sub(live.len()).min(g.earlier.len())
+        };
+        for s in g.earlier.iter().take(room) {
+            col = col.child(self.earlier_row(s, cx));
+        }
+        if g.earlier.len() > room || all && live.len() + g.earlier.len() > SHORT {
+            let p = g.path.clone();
+            col = col.child(
+                div()
+                    .id(SharedString::from(format!("more-{}", g.path)))
+                    .px(px(10.))
+                    .py(px(5.))
+                    .text_size(px(12.5))
+                    .text_color(t.dim)
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(t.text))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.expanded.remove(&p) {
+                            this.expanded.insert(p.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(if all {
+                        "Show fewer".to_string()
+                    } else {
+                        format!("{} more", g.earlier.len() - room)
+                    }),
+            );
+        }
+        col.into_any_element()
+    }
+
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens();
-        let n_approvals = {
-            let s = self.store.read(cx);
-            s.approvals.len() + s.questions.len()
-        };
-        let badge = (n_approvals > 0).then(|| {
-            div()
-                .text_size(px(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.canvas)
-                .bg(t.yellow)
-                .rounded_full()
-                .px(px(6.))
-                .child(n_approvals.to_string())
-                .into_any_element()
-        });
-        let current = self.current_project(cx);
         let groups = self.groups(cx);
-        let here = groups.iter().find(|g| g.path == current);
-        let elsewhere = groups
+        let mut list = v_flex().gap(px(16.)).px(px(10.)).pt(px(14.)).pb(px(10.));
+        for g in groups
             .iter()
-            .filter(|g| g.path != current)
-            .flat_map(|g| g.live.iter())
-            .filter(|a| matches!(a.status, AgentStatus::Running | AgentStatus::Waiting))
-            .count();
-        let mut sub = short_path(&current);
-        if elsewhere > 0 {
-            sub.push_str(&format!(" · {elsewhere} running elsewhere"));
+            .filter(|g| !g.live.is_empty() || !g.earlier.is_empty())
+        {
+            list = list.child(self.side_group(g, cx));
         }
-        let switcher = h_flex()
-            .id("project-switcher")
-            .mx(px(12.))
-            .mt(px(12.))
-            .mb(px(8.))
-            .gap(px(10.))
-            .px(px(12.))
-            .py(px(9.))
-            .rounded(px(10.))
-            .bg(t.s2)
-            .border_1()
-            .border_color(t.line2)
-            .cursor_pointer()
-            .hover(|s| s.bg(t.s3))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.switcher_open = !this.switcher_open;
-                cx.notify();
-            }))
+        let conn = match &self.store.read(cx).conn {
+            Conn::Connected => None,
+            Conn::Connecting => Some((t.muted, "Connecting to the session service…".to_string())),
+            Conn::Failed(e) => Some((
+                t.red,
+                e.lines().next().unwrap_or("").chars().take(160).collect(),
+            )),
+        };
+        let top = ui::drag_area(h_flex().id("side-top"))
+            .h(px(56.))
+            .flex_none()
+            // macOS draws its window buttons here.
+            .pl(px(if cfg!(target_os = "macos") { 84. } else { 18. }))
+            .pr(px(12.))
+            .gap(px(9.))
+            .child(ui::logo(20.))
             .child(
-                Icon::new(IconName::Folder)
-                    .size(px(16.))
-                    .text_color(t.muted),
-            )
-            .child(
-                v_flex()
+                div()
                     .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(group_name(&current)),
-                    )
-                    .child(div().text_size(px(11.)).text_color(t.muted).child(sub)),
+                    .text_size(px(14.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Pigeon"),
             )
             .child(
-                Icon::new(IconName::ChevronsUpDown)
-                    .size(px(14.))
-                    .text_color(t.dim),
+                Button::new("side-search")
+                    .ghost()
+                    .icon(IconName::Search)
+                    .tooltip("Search sessions and commands (Ctrl K)")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
             );
-        let new_session = self
-            .wide_button(
-                "side-new-session",
-                IconName::Plus,
-                "New session",
-                "Ctrl N",
-                true,
-            )
-            .mx(px(12.))
-            .mb(px(12.))
-            .on_click(cx.listener(|this, _, _, cx| {
-                let p = this.current_project(cx);
-                this.new_session(p, cx);
-            }));
-        let mut list = v_flex().gap(px(2.)).px(px(8.)).pb(px(10.));
-        match here {
-            Some(g) if !g.live.is_empty() || !g.earlier.is_empty() => {
-                if !g.live.is_empty() {
-                    let (tickets, own): (Vec<_>, Vec<_>) =
-                        g.live.iter().partition(|a| a.ticket.is_some());
-                    if !own.is_empty() {
-                        list = list.child(ui::section("Active"));
-                    }
-                    for a in own {
-                        list = list.child(self.session_row(a, cx));
-                    }
-                    // Sessions of one plan stay together.
-                    let mut roots: BTreeMap<i64, Vec<&AgentInfo>> = BTreeMap::new();
-                    for a in tickets {
-                        if let Some(t) = &a.ticket {
-                            roots.entry(t.root).or_default().push(a);
-                        }
-                    }
-                    for (_, mut sessions) in roots {
-                        sessions.sort_by_key(|a| a.ticket.as_ref().map(|t| t.number));
-                        let title = sessions[0]
-                            .ticket
-                            .as_ref()
-                            .map(|t| t.root_title.clone())
-                            .unwrap_or_default();
-                        list = list.child(ui::section(title));
-                        for a in sessions {
-                            list = list.child(self.session_row(a, cx));
-                        }
-                    }
-                }
-                if !g.earlier.is_empty() {
-                    list = list.child(ui::section("Earlier"));
-                    let all = self.expanded.contains(&g.path);
-                    let shown = if all {
-                        g.earlier.len()
-                    } else {
-                        8.min(g.earlier.len())
-                    };
-                    for s in g.earlier.iter().take(shown) {
-                        list = list.child(self.earlier_row(s, cx));
-                    }
-                    if g.earlier.len() > 8 {
-                        let p = g.path.clone();
-                        let more = g.earlier.len() - shown;
-                        list = list.child(
-                            div()
-                                .id("earlier-more")
-                                .px(px(10.))
-                                .py(px(4.))
-                                .text_size(px(11.5))
-                                .text_color(t.dim)
-                                .cursor_pointer()
-                                .hover(|s| s.text_color(t.muted))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !this.expanded.remove(&p) {
-                                        this.expanded.insert(p.clone());
-                                    }
-                                    cx.notify();
-                                }))
-                                .child(if all {
-                                    "Show fewer".to_string()
-                                } else {
-                                    format!("{more} more…")
-                                }),
-                        );
-                    }
-                }
-            }
-            _ => {
-                list = list.child(
-                    div()
-                        .px(px(10.))
-                        .py(px(8.))
-                        .text_size(px(12.))
-                        .text_color(t.dim)
-                        .child("No sessions in this project yet. Start one with New session."),
-                );
-            }
-        }
-        let menu = self
-            .switcher_open
-            .then(|| self.switcher_menu(&groups, &current, cx));
         v_flex()
-            .relative()
-            .w(px(260.))
+            .w(px(244.))
             .h_full()
             .flex_none()
             .bg(t.s1)
-            .border_r_1()
-            .border_color(t.line)
-            .child(switcher)
-            .child(new_session)
+            .child(top)
+            .child(
+                div().px(px(10.)).child(
+                    self.side_link(
+                        "side-new-session",
+                        IconName::Plus,
+                        "New session",
+                        self.route == Route::Home,
+                    )
+                    .text_color(t.text)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let p = this.current_project(cx);
+                        this.new_session(p, window, cx);
+                    })),
+                ),
+            )
             .child(
                 div()
                     .id("side-scroll")
@@ -1290,345 +1038,225 @@ impl Shell {
                     .overflow_y_scroll()
                     .child(list),
             )
+            .children(conn.map(|(color, text)| {
+                div()
+                    .px(px(20.))
+                    .py(px(8.))
+                    .text_size(px(12.5))
+                    .text_color(color)
+                    .child(text)
+            }))
             .child(
                 v_flex()
-                    .p(px(8.))
-                    .gap(px(2.))
-                    .border_t_1()
-                    .border_color(t.line)
+                    .p(px(10.))
+                    .gap(px(1.))
                     .child(
                         self.side_link(
                             "side-board",
                             IconName::LayoutDashboard,
                             "Tickets",
                             self.route == Route::Board,
-                            None,
                         )
                         .on_click(
                             cx.listener(|this, _, window, cx| this.go(Route::Board, window, cx)),
                         ),
                     )
                     .child(
-                        self.side_link(
-                            "side-approvals",
-                            IconName::Inbox,
-                            "Approvals",
-                            self.route == Route::Approvals,
-                            badge,
-                        )
-                        .on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.go(Route::Approvals, window, cx)
-                            }),
-                        ),
-                    )
-                    .child(
-                        self.side_link(
-                            "side-settings",
-                            IconName::Settings,
-                            "Settings",
-                            false,
-                            None,
-                        )
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.go(Route::Settings, window, cx)),
-                        ),
+                        self.side_link("side-settings", IconName::Settings, "Settings", false)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.go(Route::Settings, window, cx)
+                            })),
                     ),
             )
-            .children(menu.map(|m| gpui_kit::deferred(m).with_priority(1)))
     }
 
-    /// Start screen (full window, as in the design): open a folder, start
-    /// without one, or pick a recent project.
+    /// A project line on the start screen: folder, name, path and a note.
+    fn project_row(&self, id: String, path: &str) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let t = tokens();
+        let (name, path) = if path == home_dir() {
+            ("Home".to_string(), "~, without a project".to_string())
+        } else {
+            (project_name(path), short_path(path))
+        };
+        h_flex()
+            .id(SharedString::from(id))
+            .gap(px(12.))
+            .h(px(40.))
+            .px(px(12.))
+            .rounded(px(10.))
+            .cursor_pointer()
+            .child(
+                Icon::new(IconName::Folder)
+                    .size(px(15.))
+                    .text_color(t.muted),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(name),
+            )
+            .child(div().min_w_0().truncate().text_color(t.dim).child(path))
+    }
+
+    /// The start screen: write a task and choose where it happens.
     fn home(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens();
-        let groups = self.groups(cx);
-        let any_sessions = groups
-            .iter()
-            .any(|g| !g.live.is_empty() || !g.earlier.is_empty());
-        let mut recent = v_flex().gap(px(2.));
-        for g in groups.iter().take(8) {
-            let p = g.path.clone();
-            let latest = g.live.first().map(|a| a.id.clone());
-            let running = g
-                .live
-                .iter()
-                .filter(|a| a.status == AgentStatus::Running)
-                .count();
-            let waiting = g
-                .live
-                .iter()
-                .filter(|a| a.status == AgentStatus::Waiting)
-                .count();
-            let total = match g.live.len() + g.earlier.len() {
-                1 => "· 1 session".to_string(),
-                n => format!("· {n} sessions"),
-            };
-            let (dot, note, note_color, tail) = if waiting > 0 {
-                (
-                    Status::Waiting,
-                    format!("{waiting} need you"),
-                    t.yellow,
-                    None,
-                )
-            } else if running > 0 {
-                (
-                    Status::Running,
-                    format!("{running} running"),
-                    t.blue,
-                    Some(total),
-                )
-            } else {
-                (
-                    Status::Idle,
-                    crate::views::history::ago(&g.rank.1),
-                    t.dim,
-                    None,
-                )
-            };
-            let is_home = g.path == home_dir();
-            let (name, path) = if is_home {
-                (
-                    "Home".to_string(),
-                    "~ (sessions without a folder)".to_string(),
-                )
-            } else {
-                (g.name.clone(), short_path(&g.path))
-            };
-            recent = recent.child(
-                h_flex()
-                    .id(SharedString::from(format!("home-{}", g.path)))
-                    .gap(px(12.))
-                    .px(px(12.))
-                    .py(px(9.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(t.canvas)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(t.s2).border_color(t.line2))
-                    .on_click(cx.listener(move |this, _, window, cx| match &latest {
-                        // A project with a live session opens it; otherwise start one.
-                        Some(id) => this.open_agent(id.clone(), window, cx),
-                        None => this.new_session(p.clone(), cx),
+        let current = self.current_project(cx);
+        let mut groups = self.groups(cx);
+        // A folder just opened has no sessions yet, home can always be chosen.
+        for p in [home_dir(), current.clone()] {
+            if !groups.iter().any(|g| g.path == p) {
+                groups.push(Group {
+                    name: group_name(&p),
+                    path: p,
+                    live: Vec::new(),
+                    earlier: Vec::new(),
+                    rank: (3, String::new()),
+                });
+            }
+        }
+        let chosen = h_flex()
+            .relative()
+            .child(
+                self.project_row("home-project".into(), &current)
+                    .h(px(34.))
+                    .gap(px(8.))
+                    .hover(|s| s.bg(t.s4))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.switcher_open = !this.switcher_open;
+                        cx.notify();
                     }))
-                    .child(ui::dot(dot))
                     .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(1.))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
-                            .child(
-                                div()
-                                    .font_family(crate::theme::MONO_FONT)
-                                    .text_size(px(11.))
-                                    .text_color(t.muted)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(path),
-                            ),
-                    )
+                        Icon::new(IconName::ChevronDown)
+                            .size(px(12.))
+                            .text_color(t.dim),
+                    ),
+            )
+            .children(self.switcher_open.then(|| {
+                let mut menu = ui::menu("project-menu")
+                    .top(px(38.))
+                    .left_0()
+                    .w(px(420.))
+                    .max_h(px(360.))
+                    .overflow_y_scroll()
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.switcher_open = false;
+                        cx.notify();
+                    }));
+                for g in &groups {
+                    let p = g.path.clone();
+                    menu = menu.child(
+                        self.project_row(format!("choose-{p}"), &p)
+                            .flex_none()
+                            .h(px(36.))
+                            .bg(if p == current { t.s4 } else { t.s2 })
+                            .hover(|s| s.bg(t.s4))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.new_session(p.clone(), window, cx)
+                            })),
+                    );
+                }
+                menu = menu.child(ui::menu_row("choose-open", "Open folder…").on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.switcher_open = false;
+                        this.open_folder(window, cx);
+                    }),
+                ));
+                gpui_kit::deferred(menu).with_priority(1)
+            }));
+        let mut recent = v_flex();
+        for g in groups.iter().filter(|g| !g.rank.1.is_empty()).take(5) {
+            let p = g.path.clone();
+            recent = recent.child(
+                self.project_row(format!("home-{p}"), &p)
+                    .hover(|s| s.bg(t.s1))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.new_session(p.clone(), window, cx)
+                    }))
+                    .child(div().flex_1())
                     .child(
                         div()
                             .flex_none()
-                            .text_size(px(12.5))
-                            .text_color(note_color)
-                            .child(note),
-                    )
-                    .children(tail.map(|x| {
-                        div()
-                            .flex_none()
-                            .text_size(px(12.5))
                             .text_color(t.dim)
-                            .child(x)
-                    })),
+                            .child(crate::views::history::ago(&g.rank.1)),
+                    ),
             );
         }
-        let back = any_sessions.then(|| {
-            h_flex()
-                .id("home-back")
-                .absolute()
-                .top(px(14.))
-                .left(px(16.))
-                .gap(px(8.))
-                .px(px(10.))
-                .py(px(6.))
-                .rounded(px(8.))
-                .cursor_pointer()
-                .text_color(t.muted)
-                .hover(|s| s.bg(t.s3))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    let last = this
-                        .agent
-                        .as_ref()
-                        .map(|a| a.read(cx).id.clone())
-                        .or_else(|| {
-                            this.store
-                                .read(cx)
-                                .agents
-                                .iter()
-                                .max_by(|a, b| a.updated.cmp(&b.updated))
-                                .map(|a| a.id.clone())
-                        });
-                    // No live session: the latest saved one, read-only.
-                    let saved = this.store.read(cx).sessions.first().map(|s| s.path.clone());
-                    match (last, saved) {
-                        (Some(id), _) => this.open_agent(id, window, cx),
-                        (None, Some(path)) => this.open_replay(path, cx),
-                        (None, None) => {}
-                    }
-                }))
-                .child(Icon::new(IconName::ChevronLeft).size(px(15.)))
-                .child("Back to sessions")
-        });
         div()
-            .relative()
             .size_full()
             .flex()
-            .items_center()
             .justify_center()
             .bg(t.canvas)
-            .children(back)
+            .px(px(24.))
             .child(
                 v_flex()
-                    .w(px(560.))
-                    .gap(px(20.))
-                    .child(
-                        v_flex()
-                            .gap(px(6.))
-                            .child(div().text_size(px(26.)).font_weight(FontWeight::SEMIBOLD).child("Where do you want to work?"))
-                            .child(div().text_color(t.muted).child(
-                                "Pick a project folder. Sessions you start belong to it and work inside it. No folder? Start in your home folder.",
-                            )),
-                    )
+                    .w_full()
+                    .max_w(px(640.))
+                    // From a fixed height, so the box doesn't move as it grows.
+                    .pt(gpui_kit::relative(0.28))
                     .child(
                         h_flex()
-                            .gap(px(10.))
+                            .gap(px(14.))
+                            .pb(px(20.))
+                            .child(ui::logo(44.))
                             .child(
-                                self.wide_button("home-open", IconName::FolderOpen, "Open folder…", "Ctrl O", false)
-                                    .flex_1()
-                                    .py(px(11.))
-                                    .bg(t.s3)
-                                    .border_color(t.s3)
+                                div()
+                                    .text_size(px(27.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .on_click(cx.listener(|this, _, _, cx| this.open_folder(cx))),
-                            )
-                            .child(
-                                self.wide_button("home-nofolder", IconName::Folder, "Start without a folder", "~", false)
-                                    .flex_1()
-                                    .py(px(11.))
-                                    .bg(t.canvas)
-                                    .on_click(cx.listener(|this, _, _, cx| this.new_session(home_dir(), cx))),
+                                    .child("What should we work on?"),
                             ),
                     )
-                    .children((!groups.is_empty()).then(|| {
-                        v_flex()
-                            .gap(px(4.))
-                            .child(ui::section_inline("Recent projects").px(px(4.)).pb(px(2.)))
-                            .child(recent)
-                    }))
-                    .child(div().text_color(t.dim).child(
-                        "All projects' sessions are in the sidebar, so you can switch any time. Running sessions keep going when you switch.",
-                    )),
+                    .child(self.start.clone())
+                    .child(div().pt(px(6.)).child(chosen))
+                    .child(
+                        h_flex()
+                            .px(px(12.))
+                            .pt(px(24.))
+                            .pb(px(6.))
+                            .text_color(t.dim)
+                            .child(div().flex_1().child("Recent projects"))
+                            .child(
+                                div()
+                                    .id("home-open")
+                                    .cursor_pointer()
+                                    .text_color(t.muted)
+                                    .hover(|s| s.text_color(t.text))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_folder(window, cx)
+                                    }))
+                                    .child("Open folder…"),
+                            ),
+                    )
+                    .child(recent),
             )
             .into_any_element()
     }
 
-    fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// What just happened, floating for a few seconds.
+    fn note(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let t = tokens();
-        let store = self.store.read(cx);
-        let (conn_status, conn_text) = match &store.conn {
-            Conn::Connected => (Status::Done, "Connected".to_string()),
-            Conn::Connecting => (
-                Status::Idle,
-                "Connecting to the session service…".to_string(),
-            ),
-            Conn::Failed(e) => (
-                Status::Stopped,
-                e.lines().next().unwrap_or("").chars().take(90).collect(),
-            ),
-        };
-        let right: AnyElement = match &store.toast {
-            Some((m, _)) => div().text_color(t.text).child(m.clone()).into_any_element(),
-            None => div()
-                .child("Ctrl K commands · Ctrl N new session · Ctrl O open folder · Ctrl M model")
-                .into_any_element(),
-        };
-        h_flex()
-            .h(px(28.))
-            .flex_none()
-            .px(px(12.))
-            .gap(px(16.))
-            .bg(t.s1)
-            .border_t_1()
-            .border_color(t.line)
-            .text_size(px(12.))
-            .text_color(t.dim)
-            .child(
-                h_flex()
-                    .gap(px(6.))
-                    .child(ui::dot(conn_status))
-                    .child(conn_text),
-            )
-            .child(
-                h_flex()
-                    .gap(px(6.))
-                    .child(ui::dot(Status::Running))
-                    .child(format!("{} running", store.running())),
-            )
-            .child(
-                h_flex()
-                    .gap(px(6.))
-                    .child(ui::dot(Status::Waiting))
-                    .child(format!("{} waiting", store.waiting())),
-            )
-            .child(div().flex_1())
-            .child(right)
-    }
-
-    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens();
-        TitleBar::new().child(
+        let (text, _) = self.store.read(cx).toast.as_ref()?;
+        Some(
             h_flex()
-                .w_full()
-                .h_full()
-                .items_center()
-                .gap(px(10.))
-                .pl(px(4.))
-                .child(ui::mark(22.))
+                .absolute()
+                .top(px(60.))
+                .left_0()
+                .right_0()
+                .justify_center()
                 .child(
                     div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(t.text)
-                        .child("Pigeon"),
-                )
-                .child(
-                    div()
-                        .text_color(t.dim)
-                        .child(format!("/ {}", self.route.title())),
-                )
-                .child(div().flex_1())
-                .child(
-                    h_flex()
-                        .id("titlebar-search")
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)))
-                        .w(px(340.))
-                        .h(px(26.))
-                        .px(px(10.))
-                        .gap(px(8.))
-                        .rounded(px(7.))
-                        .bg(t.s3)
+                        .max_w(px(560.))
+                        .px(px(14.))
+                        .py(px(9.))
+                        .rounded(px(12.))
+                        .bg(t.s4)
                         .border_1()
-                        .border_color(t.line)
-                        .text_color(t.dim)
-                        .text_size(px(12.5))
-                        .child(Icon::new(IconName::Search).size(px(13.)).text_color(t.dim))
-                        .child("Search sessions and commands")
-                        .child(div().ml_auto().child(ui::kbd("Ctrl K"))),
+                        .border_color(t.line2)
+                        .shadow_lg()
+                        .child(text.clone()),
                 )
-                .child(div().flex_1()),
+                .into_any_element(),
         )
     }
 }
@@ -1655,32 +1283,35 @@ impl Render for Shell {
                 .child(self.approvals.clone())
                 .into_any_element(),
         };
-        // Settings brings its own navigation in place of the sessions sidebar.
-        // Settings brings its own navigation; the start screen stands alone.
-        let body = if matches!(self.route, Route::Settings | Route::Home) {
-            h_flex()
-                .flex_1()
-                .min_h_0()
-                .child(div().flex_1().min_w_0().h_full().child(page))
+        // The session has the window's top row in its header; others get a thin one.
+        let page = if matches!(self.route, Route::Agent(_)) && self.agent.is_some() {
+            page
         } else {
-            h_flex()
-                .flex_1()
-                .min_h_0()
-                .child(self.sidebar(cx))
-                .child(div().flex_1().min_w_0().h_full().child(page))
+            v_flex()
+                .size_full()
+                .child(ui::top_bar(t.canvas, 0.).h(px(34.)))
+                .child(div().flex_1().min_h_0().child(page))
+                .into_any_element()
         };
+        // Settings brings its own navigation in place of the sessions sidebar.
+        let side = (self.route != Route::Settings).then(|| self.sidebar(cx));
+        let body = h_flex()
+            .flex_1()
+            .min_h_0()
+            .children(side)
+            .child(div().flex_1().min_w_0().h_full().child(page));
         v_flex()
             .relative()
             .size_full()
             .bg(t.canvas)
             .text_color(t.text)
             .font_family(crate::theme::UI_FONT)
-            .text_size(px(13.))
-            .on_action(cx.listener(|this, _: &NewAgent, _, cx| {
+            .text_size(px(13.5))
+            .on_action(cx.listener(|this, _: &NewAgent, window, cx| {
                 let p = this.current_project(cx);
-                this.new_session(p, cx);
+                this.new_session(p, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &OpenFolder, _, cx| this.open_folder(cx)))
+            .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.open_folder(window, cx)))
             .on_action(cx.listener(|this, _: &GoHome, window, cx| this.go(Route::Home, window, cx)))
             .on_action(cx.listener(|this, _: &GoApprovals, window, cx| {
                 this.go(Route::Approvals, window, cx)
@@ -1698,7 +1329,10 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &PickModel, window, cx| this.open_model_picker(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &PickSkill, _, cx| this.pick_skill(cx)))
+            .on_action(cx.listener(|this, _: &PickSkill, window, cx| this.pick_skill(window, cx)))
+            .on_action(cx.listener(|this, _: &GoSkills, window, cx| {
+                this.settings_at(Section::Skills, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &MoveToBackground, _, cx| this.move_to_background(cx)))
             .on_action(
                 cx.listener(|this, _: &GoSettings, window, cx| {
@@ -1731,9 +1365,8 @@ impl Render for Shell {
                 this.approvals
                     .update(cx, |v, cx| v.answer_selected(Answer::Deny, cx))
             }))
-            .child(self.title_bar(cx))
             .child(body)
-            .child(self.status_bar(cx))
+            .children(self.note(cx))
             .children(self.palette.clone())
     }
 }

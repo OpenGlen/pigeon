@@ -4,9 +4,10 @@
 #![allow(dead_code)]
 
 use crate::theme::px;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{TitleBar, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, Div, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div,
+    AnyElement, Div, ElementId, FontWeight, Hsla, InteractiveElement, MouseButton, ParentElement,
+    SharedString, Stateful, Styled, div,
 };
 
 use crate::theme::{MONO_FONT, Tokens, tokens};
@@ -84,16 +85,6 @@ pub fn section(text: impl Into<SharedString>) -> Div {
 
 /// The Pigeon mark (a pigeon in flight) on its dark tile, as in the app icon.
 pub fn mark(size: f32) -> Div {
-    use std::sync::{Arc, OnceLock};
-    static LOGO: OnceLock<Arc<gpui_kit::Image>> = OnceLock::new();
-    let logo = LOGO
-        .get_or_init(|| {
-            Arc::new(gpui_kit::Image::from_bytes(
-                gpui_kit::ImageFormat::Svg,
-                include_bytes!("../assets/logo-mark.svg").to_vec(),
-            ))
-        })
-        .clone();
     div()
         .size(px(size))
         .flex_none()
@@ -104,42 +95,86 @@ pub fn mark(size: f32) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .child(gpui_kit::img(logo).size(px(size * 0.7)))
+        .child(bird(size * 0.7))
 }
 
-/// A sidebar navigation row.
-pub fn nav_row(
-    icon: &'static str,
-    label: impl Into<SharedString>,
-    selected: bool,
-    trailing: Option<AnyElement>,
-) -> Div {
+fn bird(size: f32) -> gpui_kit::Img {
+    use std::sync::{Arc, OnceLock};
+    static LOGO: OnceLock<Arc<gpui_kit::Image>> = OnceLock::new();
+    let logo = LOGO
+        .get_or_init(|| {
+            Arc::new(gpui_kit::Image::from_bytes(
+                gpui_kit::ImageFormat::Svg,
+                include_bytes!("../assets/logo-mark.svg").to_vec(),
+            ))
+        })
+        .clone();
+    gpui_kit::img(logo).size(px(size)).flex_none()
+}
+
+/// The top row at the window's right edge. The app has no title bar: this row
+/// moves the window and holds its buttons.
+pub fn top_bar(bg: Hsla, left: f32) -> TitleBar {
+    TitleBar::new()
+        .h(px(56.))
+        .pl(px(left))
+        .pr(px(14.))
+        .border_b_0()
+        .bg(bg)
+}
+
+/// Dragging this moves the window, as the top row does.
+pub fn drag_area(d: Stateful<Div>) -> Stateful<Div> {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    static PRESSED: AtomicBool = AtomicBool::new(false);
+    d.window_control_area(gpui_kit::WindowControlArea::Drag)
+        .on_mouse_down(MouseButton::Left, |_, window, _| {
+            // A button in it took the press.
+            PRESSED.store(!window.default_prevented(), Relaxed);
+        })
+        .on_mouse_up(MouseButton::Left, |_, _, _| PRESSED.store(false, Relaxed))
+        .on_mouse_move(|ev, window, _| {
+            if PRESSED.swap(false, Relaxed) && ev.pressed_button == Some(MouseButton::Left) {
+                window.start_window_move();
+            }
+        })
+}
+
+/// A floating menu; place it with `top`/`left` and close it on a click outside.
+pub fn menu(id: &'static str) -> Stateful<Div> {
     let t = tokens();
-    let mut row = h_flex()
-        .gap(px(10.))
+    v_flex()
+        .id(id)
+        .absolute()
+        .p(px(6.))
+        .gap(px(1.))
+        .rounded(px(12.))
+        .bg(t.s2)
+        .border_1()
+        .border_color(t.line2)
+        .shadow_lg()
+        .occlude()
+}
+
+pub fn menu_row(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    let t = tokens();
+    h_flex()
+        .id(id)
         .px(px(10.))
-        .py(px(6.))
-        .rounded(px(7.))
-        .text_color(if selected { t.text } else { t.muted })
-        .child(div().w(px(16.)).text_color(t.dim).child(icon))
-        .child(label.into());
-    if selected {
-        row = row.bg(t.s4);
-    }
-    if let Some(tr) = trailing {
-        row = row.child(div().ml_auto().child(tr));
-    }
-    row
+        .py(px(7.))
+        .rounded(px(8.))
+        .cursor_pointer()
+        .hover(|s| s.bg(t.s4))
+        .child(label.into())
 }
 
-/// Count shown at the end of a nav row.
-pub fn count(n: usize) -> AnyElement {
-    let t = tokens();
-    div()
-        .text_size(px(11.5))
-        .text_color(t.dim)
-        .child(n.to_string())
-        .into_any_element()
+/// The pigeon without its tile (light themes keep the tile: the bird is white).
+pub fn logo(size: f32) -> Div {
+    if tokens().dark {
+        div().flex_none().child(bird(size))
+    } else {
+        mark(size)
+    }
 }
 
 /// Empty-state block: a title, an explanation and an optional action.

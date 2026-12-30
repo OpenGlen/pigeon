@@ -64,6 +64,8 @@ pub struct Tokens {
     pub red: Hsla,
     pub green: Hsla,
     pub blue: Hsla,
+    // Nothing uses it now; themes still define it.
+    #[allow(dead_code)]
     pub purple: Hsla,
     pub add_bg: Hsla,
     pub add_fg: Hsla,

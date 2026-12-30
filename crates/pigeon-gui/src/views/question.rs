@@ -135,11 +135,11 @@ impl Render for QuestionCard {
         );
         let mut card = v_flex()
             .gap(px(10.))
-            .p(px(12.))
-            .rounded(px(10.))
+            .p(px(18.))
+            .rounded(px(16.))
             .border_1()
-            .border_color(t.blue.opacity(0.45))
-            .bg(t.blue.opacity(0.06));
+            .border_color(t.line2)
+            .bg(t.s2);
         if self.show_agent {
             card = card.child(div().text_size(px(12.)).text_color(t.dim).child(format!(
                 "{} · {}",
@@ -149,7 +149,8 @@ impl Render for QuestionCard {
         }
         card.child(
             div()
-                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(15.))
+                .font_weight(FontWeight::SEMIBOLD)
                 .child(q.question.clone()),
         )
         .child(opts)

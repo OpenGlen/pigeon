@@ -22,12 +22,17 @@
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="$(var.PlatformProgramFilesFolder)" Name="PFiles">
         <Directory Id="APPLICATIONFOLDER" Name="Pigeon">
-          <Component Id="Binaries" Guid="*">
+          <!-- One program per component: WiX can only make up a GUID for those. -->
+          <Component Id="DesktopExe" Guid="*">
             <File Id="PigeonDesktopExe" Name="pigeon-desktop.exe" DiskId="1" KeyPath="yes"
                   Source="$(var.CargoTargetBinDir)\pigeon-desktop.exe" />
-            <File Id="PigeonExe" Name="pigeon.exe" DiskId="1"
+          </Component>
+          <Component Id="CliExe" Guid="*">
+            <File Id="PigeonExe" Name="pigeon.exe" DiskId="1" KeyPath="yes"
                   Source="$(var.CargoTargetBinDir)\pigeon.exe" />
-            <File Id="PigeondExe" Name="pigeond.exe" DiskId="1"
+          </Component>
+          <Component Id="DaemonExe" Guid="*">
+            <File Id="PigeondExe" Name="pigeond.exe" DiskId="1" KeyPath="yes"
                   Source="$(var.CargoTargetBinDir)\pigeond.exe" />
           </Component>
           <Component Id="Path" Guid="D1E445F1-A059-4D36-B4BE-8F668D158633" KeyPath="yes">
@@ -47,7 +52,9 @@
     </Directory>
 
     <Feature Id="Main" Title="Pigeon" Level="1" ConfigurableDirectory="APPLICATIONFOLDER">
-      <ComponentRef Id="Binaries" />
+      <ComponentRef Id="DesktopExe" />
+      <ComponentRef Id="CliExe" />
+      <ComponentRef Id="DaemonExe" />
       <ComponentRef Id="Path" />
       <ComponentRef Id="StartMenuShortcut" />
     </Feature>

@@ -76,6 +76,10 @@ impl Timeline {
                             });
                         self.items.push(Item::User(shown));
                     }
+                    (_, Block::Notice { text }) => self.items.push(Item::Notice {
+                        error: false,
+                        text: text.lines().next().unwrap_or("").to_string(),
+                    }),
                     (Role::Assistant, Block::Text { text }) => {
                         self.items.push(Item::Assistant(text.clone()))
                     }
@@ -263,6 +267,19 @@ impl Timeline {
                     ev["after"].as_u64().unwrap_or(0) / 1000
                 ),
             }),
+            "process" => {
+                let p = serde_json::from_value::<pigeon_core::process::ProcessInfo>(
+                    ev["process"].clone(),
+                );
+                if let Ok(p) = p
+                    && let Some(text) = p.finished_line()
+                {
+                    self.items.push(Item::Notice {
+                        error: p.exit_code != Some(0),
+                        text,
+                    });
+                }
+            }
             "warning" => self.items.push(Item::Notice {
                 error: false,
                 text: ev["message"].as_str().unwrap_or("").to_string(),

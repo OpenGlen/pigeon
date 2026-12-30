@@ -152,7 +152,7 @@ Servers come from `[mcp.servers.<name>]` in Pigeon's config (global or `.pigeon/
 
 ## Background commands, code intelligence and debugging
 
-**Background commands.** Agents start dev servers, watchers and long builds with `shell` and `run_in_background`, then read their output with `process_output` and end them with `process_stop`. A command that runs past its timeout moves to the background instead of being killed. They all stop when the agent stops, is archived, or the TUI exits. See them in the TUI's Processes tab (`/tasks`, `/tasks stop bg_1`) or the desktop app's Processes tab.
+**Background commands.** Agents start dev servers, watchers and long builds with `shell` and `run_in_background`, then read their output with `process_output` and end them with `process_stop`. A command that runs past its timeout moves to the background instead of being killed. `Ctrl+B` moves the one that is running there right away. When a background command ends, the agent is told its exit code and last output, and goes on by itself if it was idle (not after you interrupted it, and at most 10 times without a message from you). `pigeond` doesn't quit for being idle while one is running. They all stop when the agent stops, is archived, or the TUI exits. See them in the TUI's Processes tab (`/tasks`, `/tasks stop bg_1`) or the desktop app's Processes tab.
 
 **Language servers.** After every `write_file` or `edit_file`, the language server's new errors and warnings are added to the result, so the agent sees a type error right after making it. The `lsp` tool answers code-navigation questions. Built in: rust-analyzer (`.rs`), typescript-language-server (`.ts`, `.tsx`, `.js`, `.jsx`), pyright (`.py`), gopls (`.go`) and clangd (`.c`, `.cpp`, `.h`). When one is missing, Pigeon asks once whether to install it and shows the exact command (never with sudo). `pigeon lsp status` lists them; `pigeon lsp install rust-analyzer` installs one. Add or change servers:
 
@@ -268,6 +268,7 @@ One column: the chat, a progress line with the task list, the prompt, and a foot
 - `Alt+1/2/3` focus chat, viewer, prompt. `Ctrl+\` shows or hides the viewer.
 - Mouse wheel or `PgUp`/`PgDn` scrolls the chat or the viewer; click a panel to focus it.
 - **Copying:** drag over text in the chat or viewer and it is copied when you let go. `/copy` copies the last reply; `y` copies the selected tool's output (chat) or the whole tab without line numbers (viewer). Linux uses `wl-copy`, `xclip` or `xsel`; macOS `pbcopy`. Pigeon also sends OSC 52, so copying works over SSH in terminals that support it. Prefer your terminal's own selection? Set `mouse = false` in config.toml.
+- `Ctrl+B` lets the command the agent is waiting for go on in the background (in tmux, press it twice).
 - `Esc` interrupts the agent. `Ctrl+C` twice quits.
 
 Custom themes go in `~/.config/pigeon/themes/<name>.toml` with any of `bg`, `panel`, `border`, `fg`, `dim`, `accent`, `accent2`, `ok`, `warn`, `error`, `diff_add_bg`, `diff_add_fg`, `diff_del_bg`, `diff_del_fg`, `selection`, `status_bg` (hex colors) and `syntax` (a syntect theme name).

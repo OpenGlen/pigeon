@@ -741,6 +741,9 @@ pub async fn sessions(
             for m in &h.messages {
                 for b in &m.content {
                     match b {
+                        pigeon_core::Block::Notice { text } => {
+                            println!("  ! {}", text.lines().next().unwrap_or(""))
+                        }
                         pigeon_core::Block::Text { text } => {
                             println!("{:?}: {}", m.role, text.trim())
                         }

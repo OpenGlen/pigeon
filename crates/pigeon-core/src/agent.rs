@@ -22,6 +22,10 @@ use crate::session::{Record, SessionWriter};
 use crate::tool::{Tool, ToolCtx, ToolKind, ToolOutput, ToolRegistry};
 
 /// Added to the system prompt while the session is in plan mode.
+/// How often in a row finished background commands start the agent again
+/// without a message from the user.
+const MAX_WAKES: u32 = 10;
+
 const PLAN_MODE_PROMPT: &str = "\n\n# Plan only mode\nYou can read and search but not change anything. When asked to plan, \
 study the code, then hand the plan over with submit_plan before you answer: the complete plan as text, and one step per \
 piece of work that can be done and checked on its own. For every step give its substeps (concrete changes: files, functions, \
@@ -110,6 +114,8 @@ pub struct Agent {
     compact_guard: Option<(u64, u64)>,
     /// While set, only this tool is offered to the model.
     pub only_tool: Option<String>,
+    /// Turns started by finished commands since the user's last message.
+    wakes: u32,
     /// The plan waiting for the user's approval.
     pub plan: Option<crate::plan::PlanDraft>,
     /// Plans handed over in this turn, with the call that did.
@@ -180,6 +186,7 @@ impl Agent {
             compact_guard: None,
             window_warned: None,
             only_tool: None,
+            wakes: 0,
             plan: None,
             proposed: Mutex::default(),
             turn_todos: Mutex::default(),
@@ -701,9 +708,31 @@ impl Agent {
         cancel: CancellationToken,
     ) -> StopReason {
         let span = info_span!("request", model = %self.config.model_label);
-        self.run_inner(prompt, images, cancel)
+        self.run_inner(Some(prompt), images, cancel)
             .instrument(span)
             .await
+    }
+
+    /// Go on because background commands finished; the user said nothing new.
+    pub async fn run_finished_commands(&mut self, cancel: CancellationToken) -> StopReason {
+        let span = info_span!("request", model = %self.config.model_label);
+        self.run_inner(None, Vec::new(), cancel)
+            .instrument(span)
+            .await
+    }
+
+    /// Background commands that ended since the model last heard. Sub-agents
+    /// leave them to the main agent, which outlives them.
+    fn finished_commands(&self) -> Vec<Block> {
+        if self.config.subagent {
+            return Vec::new();
+        }
+        self.ctx
+            .processes
+            .take_finished()
+            .into_iter()
+            .map(|text| Block::Notice { text })
+            .collect()
     }
 
     /// The refusal for models that can't read images.
@@ -716,7 +745,7 @@ impl Agent {
 
     async fn run_inner(
         &mut self,
-        prompt: String,
+        prompt: Option<String>,
         images: Vec<crate::image::ImageRef>,
         cancel: CancellationToken,
     ) -> StopReason {
@@ -732,24 +761,37 @@ impl Agent {
             self.emit(AgentEvent::Error(self.no_vision_message()));
             return self.finish(StopReason::Other("error".into()), started);
         }
-        let mut prompt = prompt;
-        if let Some(o) = self
-            .hook("UserPromptSubmit", None, json!({"prompt": prompt}))
-            .await
-        {
-            if let Some(r) = o.stop.clone().or(o.block.clone()) {
-                self.emit(AgentEvent::Warning(format!(
-                    "A UserPromptSubmit hook stopped this message: {r}"
-                )));
-                return self.finish(StopReason::Other("blocked by hook".into()), started);
+        let mut content = Vec::new();
+        if let Some(mut prompt) = prompt {
+            self.wakes = 0;
+            if let Some(o) = self
+                .hook("UserPromptSubmit", None, json!({"prompt": prompt}))
+                .await
+            {
+                if let Some(r) = o.stop.clone().or(o.block.clone()) {
+                    self.emit(AgentEvent::Warning(format!(
+                        "A UserPromptSubmit hook stopped this message: {r}"
+                    )));
+                    return self.finish(StopReason::Other("blocked by hook".into()), started);
+                }
+                if let Some(ctx) = o.context_text() {
+                    prompt.push_str(&format!("\n\n<hook-context>\n{ctx}\n</hook-context>"));
+                }
             }
-            if let Some(ctx) = o.context_text() {
-                prompt.push_str(&format!("\n\n<hook-context>\n{ctx}\n</hook-context>"));
+            content = self.finished_commands();
+            content.push(Block::Text { text: prompt });
+            content.extend(images.into_iter().map(Block::Image));
+        } else {
+            self.wakes += 1;
+            content.extend(self.finished_commands());
+            if content.is_empty() {
+                return self.finish(StopReason::EndTurn, started);
             }
         }
-        let mut first = Message::user_text(prompt);
-        first.content.extend(images.into_iter().map(Block::Image));
-        self.push(first);
+        self.push(Message {
+            role: Role::User,
+            content,
+        });
         self.proposed.lock().unwrap().clear();
         *self.turn_todos.lock().unwrap() = None;
         self.warn_guessed_window();
@@ -869,6 +911,17 @@ impl Agent {
                 return self.finish(StopReason::Cancelled, started);
             }
             if calls.is_empty() {
+                // A command finished while the model wrote its answer.
+                if stop == StopReason::EndTurn && turn < self.config.max_turns {
+                    let content = self.finished_commands();
+                    if !content.is_empty() {
+                        self.push(Message {
+                            role: Role::User,
+                            content,
+                        });
+                        continue;
+                    }
+                }
                 // Stop hooks can send the agent back to work (at most 3 times).
                 if stop == StopReason::EndTurn && stop_continues < 3 {
                     let ev = if self.config.subagent {
@@ -913,7 +966,8 @@ impl Agent {
                 }
             }
 
-            let results = self.run_tools(calls, &invalid, &cancel).await;
+            let mut results = self.run_tools(calls, &invalid, &cancel).await;
+            results.extend(self.finished_commands());
             self.push(Message {
                 role: Role::User,
                 content: results,
@@ -930,6 +984,19 @@ impl Agent {
     fn finish(&mut self, stop: StopReason, started: Instant) -> StopReason {
         if stop == StopReason::EndTurn {
             self.offer_plan();
+        }
+        if !self.config.subagent {
+            // After an interruption or error, and after many turns without the
+            // user, finished commands wait for the user's next message.
+            let often = self.wakes >= MAX_WAKES;
+            if often && stop == StopReason::EndTurn {
+                self.emit(AgentEvent::Warning(format!(
+                    "Pigeon went on by itself {MAX_WAKES} times after background commands. It waits for your next message now."
+                )));
+            }
+            self.ctx
+                .processes
+                .hold_wakes(often || stop != StopReason::EndTurn);
         }
         let duration_ms = started.elapsed().as_millis();
         info!(stop = %stop.label(), ms = duration_ms as u64, "request finished");

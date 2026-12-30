@@ -159,6 +159,8 @@ pub struct ToolCtx {
     pub command_lock: Option<Arc<tokio::sync::Mutex<()>>>,
     /// Which agent this context belongs to (for conflict reports).
     pub agent_id: String,
+    /// A sub-agent's context.
+    pub subagent: bool,
     pub cancel: CancellationToken,
     /// Live output of the running tool, forwarded to the UI.
     pub output: Option<mpsc::UnboundedSender<String>>,
@@ -251,6 +253,7 @@ impl ToolCtx {
             read_files: Arc::new(Mutex::new(HashMap::new())),
             file_guard: Arc::new(FileGuard::default()),
             agent_id: "main".into(),
+            subagent: false,
             cancel: CancellationToken::new(),
             output: None,
             settings: Arc::new(BTreeMap::new()),

@@ -468,7 +468,8 @@ impl Daemon {
             .lock()
             .unwrap()
             .values()
-            .any(|a| a.busy || a.info.status.is_active());
+            // A running command would be stopped, and its end missed.
+            .any(|a| a.busy || a.info.status.is_active() || a.processes.running() > 0);
         let pending = !self.0.approvals.lock().unwrap().is_empty()
             || !self.0.questions.lock().unwrap().is_empty();
         !busy && !pending && !self.has_ticket_work() && self.0.clients.load(Ordering::SeqCst) == 0
@@ -728,6 +729,15 @@ impl Daemon {
     pub fn process_stop(&self, agent_id: &str, process_id: &str) -> Result<()> {
         self.process(agent_id, process_id)?.stop();
         Ok(())
+    }
+
+    /// Move the commands an agent waits for to the background.
+    pub fn processes_background(&self, agent_id: &str) -> Result<usize> {
+        let agents = self.0.agents.lock().unwrap();
+        let slot = agents
+            .get(agent_id)
+            .ok_or_else(|| anyhow!("no agent with id {agent_id}"))?;
+        Ok(slot.processes.detach())
     }
 
     // ------------------------------------------------------------ MCP servers
@@ -1176,6 +1186,7 @@ impl Daemon {
             self.0.opts.dirs.state.join("processes").join(&id),
         ));
         let processes = ctx.processes.clone();
+        processes.enable_wakes();
         ctx.file_guard = self.0.file_guard.clone();
         ctx.agent_id = id.clone();
         let mut settings = BTreeMap::new();
@@ -1559,7 +1570,7 @@ impl Daemon {
             let Some(slot) = agents.get_mut(id) else {
                 return;
             };
-            if slot.busy || slot.queue.is_empty() {
+            if slot.busy || (slot.queue.is_empty() && !slot.processes.should_wake()) {
                 return;
             }
             slot.busy = true;
@@ -1588,7 +1599,13 @@ impl Daemon {
                             let c = CancellationToken::new();
                             slot.cancel = Some(c.clone());
                             slot.info.queued = slot.queue.len();
-                            (p, c)
+                            (Some(p), c)
+                        }
+                        // Background commands finished: the agent goes on.
+                        None if slot.processes.should_wake() => {
+                            let c = CancellationToken::new();
+                            slot.cancel = Some(c.clone());
+                            (None, c)
                         }
                         None => {
                             slot.busy = false;
@@ -1597,6 +1614,11 @@ impl Daemon {
                             return;
                         }
                     }
+                };
+                let Some(prompt) = prompt else {
+                    guard.stop = Some(agent.lock().await.run_finished_commands(cancel).await);
+                    d.touch();
+                    continue;
                 };
                 // Status changes come from the agent's own events (TurnStarted /
                 // TurnFinished) in the event relay, so they stay in order with its messages.
@@ -1941,6 +1963,9 @@ impl Daemon {
                 Some(id),
                 serde_json::to_value(&info).unwrap_or(Value::Null),
             );
+        }
+        if matches!(ev, AgentEvent::Process(p) if !p.running) {
+            self.kick(id);
         }
     }
 

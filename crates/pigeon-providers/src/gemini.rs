@@ -87,7 +87,7 @@ pub fn to_contents(msgs: &[Message]) -> Vec<Value> {
                 .content
                 .iter()
                 .flat_map(|b| match b {
-                    Block::Text { text } => vec![json!({"text": text})],
+                    Block::Text { text } | Block::Notice { text } => vec![json!({"text": text})],
                     Block::ToolCall {
                         id,
                         name,

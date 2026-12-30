@@ -298,6 +298,9 @@ pub fn timeline(path: &Path) -> Result<String> {
                         Block::Text { text } => {
                             s.push_str(&format!("  {}\n", text.trim().replace('\n', "\n  ")))
                         }
+                        Block::Notice { text } => {
+                            s.push_str(&format!("  ! {}\n", text.lines().next().unwrap_or("")))
+                        }
                         Block::ToolCall { name, input, .. } => s.push_str(&format!(
                             "  → {name} {}\n",
                             truncate(&input.to_string(), 160)

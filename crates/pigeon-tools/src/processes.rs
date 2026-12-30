@@ -72,6 +72,10 @@ impl Tool for ProcessOutput {
                     .join(", ")
             ));
         };
+        // Its end counts as known once all its output has been read here.
+        if !p.is_running() {
+            p.mark_reported();
+        }
         let (mut text, truncated) =
             p.read(!input.get("all").and_then(Value::as_bool).unwrap_or(false));
         if let Some(f) = input

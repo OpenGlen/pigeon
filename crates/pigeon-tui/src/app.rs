@@ -467,6 +467,7 @@ impl App {
         let model_id = agent.config.model.clone();
         let session_id = agent.session_id().unwrap_or("").to_string();
         let process_table = Some(agent.ctx.processes.clone());
+        agent.ctx.processes.enable_wakes();
         let todos = agent
             .session_path()
             .map(session::load_todos)
@@ -745,6 +746,31 @@ impl App {
             let mut a = agent.lock().await;
             a.run_with_images(prompt, images, cancel).await;
         });
+    }
+
+    /// Let the idle agent go on when a background command finished. (pigeond
+    /// does this for attached sessions.)
+    fn wake(&mut self) {
+        let due = self.process_table.as_ref().is_some_and(|t| t.should_wake());
+        if self.busy || self.remote.is_some() || !due {
+            return;
+        }
+        let agent = self.agent.clone();
+        let cancel = CancellationToken::new();
+        self.cancel = Some(cancel.clone());
+        self.busy = true;
+        self.streaming = false;
+        self.turn_started = Some(Instant::now());
+        tokio::spawn(async move { agent.lock().await.run_finished_commands(cancel).await });
+    }
+
+    /// Ctrl+B: the agent stops waiting for the command it runs.
+    fn background_command(&mut self) {
+        if let Some(r) = &self.remote {
+            r.background();
+        } else if self.process_table.as_ref().is_none_or(|t| t.detach() == 0) {
+            self.toast("No command to move to the background.");
+        }
     }
 
     pub fn interrupt(&mut self) {
@@ -1083,6 +1109,8 @@ impl App {
                 }
                 if let Some(next) = self.queue.pop_front() {
                     self.launch(next);
+                } else {
+                    self.wake();
                 }
             }
             AgentEvent::Question(ask) => {
@@ -1131,10 +1159,21 @@ impl App {
                 }
                 self.debug = Some(d);
             }
-            AgentEvent::Process(p) => match self.processes.iter_mut().find(|x| x.id == p.id) {
-                Some(x) => *x = p,
-                None => self.processes.push(p),
-            },
+            AgentEvent::Process(p) => {
+                if let Some(line) = p.finished_line() {
+                    let level = if p.exit_code == Some(0) {
+                        Level::Info
+                    } else {
+                        Level::Warn
+                    };
+                    self.notice(level, line);
+                }
+                match self.processes.iter_mut().find(|x| x.id == p.id) {
+                    Some(x) => *x = p,
+                    None => self.processes.push(p),
+                }
+                self.wake();
+            }
             AgentEvent::Todos(t) => {
                 // The viewer turns to the Plan tab when a list first appears.
                 if self.todos.is_empty() && !t.is_empty() && self.viewer.follow {
@@ -1753,6 +1792,7 @@ impl App {
         ) {
             Ok(w) => {
                 a.messages.clear();
+                a.ctx.processes.forget_reports();
                 a.usage = Usage::default();
                 a.last_input_tokens = 0;
                 self.session_id = w.id.clone();
@@ -1797,6 +1837,7 @@ impl App {
                 self.items = items_from_history(&msgs);
                 self.todos = session::load_todos(&info.path);
                 a.messages = msgs;
+                a.ctx.processes.forget_reports();
                 self.session_id = w.id.clone();
                 a.set_session(w);
                 drop(a);
@@ -2097,6 +2138,11 @@ impl App {
                 s.reply(r);
                 self.step = None;
             }
+            return;
+        }
+
+        if ctrl && k.code == KeyCode::Char('b') && self.busy {
+            self.background_command();
             return;
         }
 
@@ -3403,6 +3449,10 @@ pub fn items_from_history(msgs: &[Message]) -> Vec<Item> {
                     });
                     items.push(Item::User(shown));
                 }
+                (_, Block::Notice { text }) => items.push(Item::Notice(
+                    Level::Info,
+                    text.lines().next().unwrap_or("").to_string(),
+                )),
                 (Role::User, Block::Image(im)) => {
                     let label = format!("[{}]", im.label());
                     match items.last_mut() {

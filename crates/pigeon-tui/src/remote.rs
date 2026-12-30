@@ -106,6 +106,17 @@ impl Remote {
         }
     }
 
+    /// Move the command the agent waits for to the background.
+    pub fn background(&self) {
+        if let Some(id) = self.id() {
+            self.call_bg(
+                methods::PROCESSES_BACKGROUND,
+                json!({"agent_id": id}),
+                "Could not move the command",
+            );
+        }
+    }
+
     pub fn stop(&self) {
         if let Some(id) = self.id() {
             self.call_bg(

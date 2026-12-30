@@ -175,6 +175,15 @@ fn activity_lines(app: &App, w: usize, screen_h: u16) -> Vec<Line<'static>> {
         if !app.queue.is_empty() {
             note.push_str(&format!(" · {} queued", app.queue.len()));
         }
+        // Only once it takes a while, so it doesn't flicker by.
+        let slow = app.items.iter().rev().take(20).any(|i| {
+            matches!(i, Item::Tool(t) if t.name == "shell"
+                && t.state == ToolState::Running
+                && t.started.elapsed().as_secs() >= 3)
+        });
+        if slow {
+            note.push_str(" · ctrl+b to run in background");
+        }
         note.push(')');
         let what = clip(
             current.as_deref().unwrap_or("Working"),
@@ -1634,6 +1643,10 @@ fn overlay(f: &mut Frame, app: &App, area: Rect) {
                     "Shift+Tab",
                     "cycle permission mode (Ask first → Accept edits → Auto → Plan only)",
                 ),
+                (
+                    "Ctrl+B",
+                    "let the running command go on in the background (tmux: press twice)",
+                ),
                 ("Ctrl+P", "model picker"),
                 ("? / /help", "this list (? in an empty prompt)"),
                 ("/", "commands (at the start of the prompt)"),
@@ -2290,6 +2303,32 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         assert!(app.overlay.is_none());
         assert_eq!(app.editor.text(), "/zz-notes ");
+    }
+
+    #[test]
+    fn a_slow_command_can_go_to_the_background() {
+        let (mut app, _t) = app();
+        app.busy = true;
+        started(&mut app, "1", "shell", "cargo build");
+        assert!(!screen(&mut app, 100, 40).contains("ctrl+b"));
+        if let Some(Item::Tool(t)) = app.items.last_mut() {
+            t.started -= std::time::Duration::from_secs(5);
+        }
+        assert!(screen(&mut app, 100, 40).contains("ctrl+b to run in background"));
+        key(&mut app, 'b', KeyModifiers::CONTROL);
+        assert!(screen(&mut app, 100, 40).contains("No command to move"));
+        let done = pigeon_core::process::ProcessInfo {
+            id: "bg_1".into(),
+            command: "cargo build".into(),
+            running: false,
+            exit_code: Some(0),
+            killed: false,
+            background: true,
+            log: String::new(),
+            seconds: 5,
+        };
+        app.on_agent_event(AgentEvent::Process(done));
+        assert!(screen(&mut app, 100, 40).contains("bg_1 finished (exit code 0): cargo build"));
     }
 
     #[test]

@@ -126,6 +126,15 @@ async fn start() -> Env {
                 ),
                 MockProvider::text("started"),
             ])),
+            "mock:wake" => Arc::new(MockProvider::new(vec![
+                MockProvider::tool_call(
+                    "b1",
+                    "shell",
+                    json!({"command": "sleep 1; echo built", "run_in_background": true}),
+                ),
+                MockProvider::text("started"),
+                MockProvider::text("the build is done"),
+            ])),
             "mock:two-asks" => Arc::new(MockProvider::new(vec![
                 // Two sub-agents ask at the same time.
                 MockProvider::tool_calls(&[
@@ -1075,6 +1084,39 @@ async fn background_commands_stop_with_the_agent() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(gone, "archiving the agent stops its background commands");
+    env.daemon.0.shutdown.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_command_wakes_the_idle_agent() {
+    let env = start().await;
+    let client = Client::connect(&env.endpoint).await.unwrap();
+    let mut events = client.subscribe(Subscribe::default()).await.unwrap();
+    let a: AgentInfo = client
+        .call(
+            methods::AGENTS_CREATE,
+            CreateAgent {
+                project: env.project.display().to_string(),
+                prompt: Some("build it".into()),
+                model: Some("mock:wake".into()),
+                mode: Some("bypass".into()),
+                title: None,
+            },
+        )
+        .await
+        .unwrap();
+    next_matching(&mut events, |e| is_status(e, &a.id, AgentStatus::Done)).await;
+    assert!(!env.daemon.is_idle(), "its command still runs");
+    next_matching(&mut events, |e| {
+        e.data["type"] == "assistant_message" && e.data.to_string().contains("the build is done")
+    })
+    .await;
+    let msgs = env.daemon.history(&a.id).unwrap();
+    assert!(
+        msgs.iter()
+            .flat_map(|m| &m.content)
+            .any(|b| matches!(b, pigeon_core::Block::Notice { text } if text.contains("built")))
+    );
     env.daemon.0.shutdown.cancel();
 }
 

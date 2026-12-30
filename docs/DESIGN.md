@@ -377,6 +377,7 @@ A real multi-line text editor (built on `ratatui-textarea`, the maintained succe
 | Shift+Enter / Alt+Enter / Ctrl+J | New line |
 | Esc | Cancel the running turn; close an overlay |
 | Shift+Tab | Cycle permission mode |
+| Ctrl+B | Move the running command to the background |
 | Ctrl+P | Model picker |
 | / | Command palette (at the start of the prompt) |
 | @ | File completion |
@@ -519,7 +520,8 @@ Verified live: your gitnexus server's 13 tools listed; Playwright (headless) ope
 | Piece | Where | Notes |
 |---|---|---|
 | Process table | pigeon-core/process.rs | One per agent (sub-agents share it); ids `bg_1`, `bg_2`, …; output to `<state>/processes/<agent>/<id>.log` plus an in-memory copy. `Executor::spawn_child` starts commands in their own process group; `kill_tree` ends the group. Everything stops with the agent: pigeond stop/archive, TUI exit, end of a headless run (`ToolCtx::stop_background`, which also runs `on_stop` hooks such as the debug session). |
-| Shell changes | pigeon-tools/shell.rs | `run_in_background: true` returns at once with the id. A foreground command that reaches its timeout moves to the background instead of being killed. |
+| Shell changes | pigeon-tools/shell.rs | `run_in_background: true` returns at once with the id. A foreground command that reaches its timeout moves to the background instead of being killed; so does one the user moves with Ctrl+B (`Proc::wait_or_detach`, `ProcessTable::detach`, `processes.background` in pigeond). |
+| Finish notices | process.rs, agent.rs | A background command that ends on its own is reported once to the main agent as `Block::Notice` (exit code, last 2,000 characters): with the next tool results, before the turn ends, or with the user's next message. When the agent is idle the TUI or pigeond starts it again (`ProcessTable::should_wake`, `Agent::run_finished_commands`), but not after an interruption or error, or after 10 such turns in a row. Not reported: stopped commands, and ones whose end was read with `process_output`. A notice is never the user's words: auto mode's check, titles and turn counts skip it. |
 | Process tools | pigeon-tools/processes.rs | `process_output {id, all?, filter?}` (new output since the last read, status, exit code), `process_stop {id}`, `process_list`; none ask (the agent started the processes). `AgentEvent::Process`. |
 | LSP client | pigeon-lsp | Content-Length framing (`framing.rs`, shared with DAP); `LspClient` (initialize, didOpen/didChange/didSave, `workspace/configuration` answered from settings, publishDiagnostics with per-file generations). `LspHub`: built-in servers rust-analyzer, typescript-language-server, pyright, gopls, clangd plus `[lsp.servers.<name>]`; started on first use per file type; up to 3 restarts. |
 | Diagnostics after edits | `CodeIntel::after_write` | `write_file`/`edit_file` wait for the server's report (until it settles; longer while a new server indexes, `[lsp] diagnostics_wait_ms`, default 1500) and append new problems (first 20) or "No problems left". `AgentEvent::Diagnostics`. |

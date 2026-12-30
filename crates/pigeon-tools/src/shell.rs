@@ -103,15 +103,26 @@ impl Tool for Shell {
             Ok(p) => p,
             Err(e) => return ToolOutput::error(format!("could not run the command: {e:#}")),
         };
+        // Only the main agent hears about it, and only where it is started again.
+        let told = if ctx.processes.wakes() && !ctx.subagent {
+            "\nYou get a message when it ends, so don't poll or sleep until then."
+        } else {
+            ""
+        };
         if background {
             return ToolOutput::ok(format!(
-                "Started in the background as {id}. Output is written to {log}.\nRead new output with process_output {{\"id\": \"{id}\"}}; stop it with process_stop.",
+                "Started in the background as {id}. Output is written to {log}.{told}\nRead new output with process_output {{\"id\": \"{id}\"}}; stop it with process_stop.",
                 id = proc.id,
                 log = proc.log.display()
             ))
             .with_summary(format!("background {}", proc.id));
         }
-        let outcome = proc.wait(Duration::from_secs(timeout), &ctx.cancel).await;
+        let limit = Duration::from_secs(timeout);
+        let outcome = if unattended {
+            proc.wait(limit, &ctx.cancel).await
+        } else {
+            proc.wait_or_detach(limit, &ctx.cancel).await
+        };
         let (stdout, stderr_raw) = proc.streams();
         let (stderr, final_cwd) = crate::executor::split_marker(&stderr_raw);
         if let Some(c) = &final_cwd
@@ -151,10 +162,18 @@ impl Tool for Shell {
                 // Like a background process from now on.
                 ctx.processes.move_to_background(&proc);
                 s.push_str(&format!(
-                    "\n[still running after {timeout} s; it continues in the background as {id}. Read more with process_output {{\"id\": \"{id}\"}}, or stop it with process_stop]",
+                    "\n[still running after {timeout} s; it continues in the background as {id}.{told} Read more with process_output {{\"id\": \"{id}\"}}, or stop it with process_stop]",
                     id = proc.id
                 ));
                 (false, format!("background {} after {timeout} s", proc.id))
+            }
+            pigeon_core::process::Wait::Detached => {
+                ctx.processes.move_to_background(&proc);
+                s.push_str(&format!(
+                    "\n[the user moved this command to the background; it keeps running as {id}. Go on with what doesn't depend on it.{told} Read more with process_output {{\"id\": \"{id}\"}}, or stop it with process_stop]",
+                    id = proc.id
+                ));
+                (false, format!("background {}", proc.id))
             }
             pigeon_core::process::Wait::Exited(code) => {
                 ctx.processes.forget(&proc.id);

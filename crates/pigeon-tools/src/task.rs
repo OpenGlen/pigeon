@@ -256,6 +256,7 @@ async fn run_child(
     });
     let mut cctx = parent.ctx.clone();
     cctx.agent_id = format!("{}/{}", parent.ctx.agent_id, def.name);
+    cctx.subagent = true;
     cctx.read_files = Arc::new(Mutex::new(Default::default()));
     let cwd = parent.ctx.cwd.lock().unwrap().clone();
     cctx.cwd = Arc::new(Mutex::new(cwd));

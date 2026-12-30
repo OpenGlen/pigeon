@@ -58,6 +58,8 @@ pub mod methods {
     pub const MCP_PRESETS: &str = "mcp.presets";
     pub const PROCESSES_OUTPUT: &str = "processes.output";
     pub const PROCESSES_STOP: &str = "processes.stop";
+    /// Move the commands an agent waits for to the background.
+    pub const PROCESSES_BACKGROUND: &str = "processes.background";
     pub const DEBUG_STOP: &str = "debug.stop";
     /// Summarize older messages now (`instructions` optional).
     pub const AGENTS_COMPACT: &str = "agents.compact";

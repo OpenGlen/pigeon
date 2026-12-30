@@ -13,7 +13,8 @@ fn adapters() -> PathBuf {
     std::env::var("PIGEON_ADAPTERS")
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
-            PathBuf::from(std::env::var("HOME").unwrap()).join(".local/share/pigeon/adapters")
+            PathBuf::from(std::env::var("HOME").unwrap_or_default())
+                .join(".local/share/pigeon/adapters")
         })
 }
 

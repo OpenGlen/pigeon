@@ -290,3 +290,26 @@ async fn the_user_moves_a_command_to_the_background() {
     until(|| c.processes.running() == 0).await;
     assert!(!c.processes.should_wake());
 }
+
+/// `server &` in a foreground command: the shell ends, but the server keeps the
+/// output pipes open. The turn must go on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_child_left_behind_does_not_hang_the_turn() {
+    use pigeon_core::testing::MockProvider as M;
+    let t = tempfile::tempdir().unwrap();
+    let (mut a, _rx) = agent(
+        t.path(),
+        vec![
+            M::tool_call(
+                "s",
+                "shell",
+                json!({"command": "true && sleep 12 &\necho started"}),
+            ),
+            M::text("went on"),
+        ],
+    );
+    let run = a.run("go".into(), tokio_util::sync::CancellationToken::new());
+    let ended = tokio::time::timeout(Duration::from_secs(6), run).await;
+    assert!(ended.is_ok(), "the turn hangs until the child ends");
+    assert_eq!(a.messages.last().unwrap().text(), "went on");
+}

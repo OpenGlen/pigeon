@@ -1,4 +1,5 @@
 //! Hooks in the agent loop, with real shell-script hooks.
+#![cfg(unix)]
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};

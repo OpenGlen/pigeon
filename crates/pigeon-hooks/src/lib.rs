@@ -295,11 +295,15 @@ async fn run_one(e: &Entry, payload: &Value, project: &Path) -> HookRun {
     } else {
         payload.clone()
     };
-    let mut cmd = if cfg!(windows) {
+    #[cfg(windows)]
+    let mut cmd = {
+        // cmd doesn't understand the usual escaping of quotes: pass the line as it is.
         let mut c = tokio::process::Command::new("cmd");
-        c.arg("/C").arg(&e.command);
+        c.raw_arg(format!("/S /C \"{}\"", e.command));
         c
-    } else {
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
         let mut c = tokio::process::Command::new("sh");
         c.arg("-c").arg(&e.command);
         c
@@ -542,6 +546,22 @@ mod tests {
         set.run(event, Some("shell"), json!({"tool_name": "shell", "tool_input": {"command": "rm -rf x", "path": "a.rs"}, "prompt": "hi"})).await
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn quotes_reach_cmd_unchanged() {
+        let o = outcome(
+            "Stop",
+            r#"echo {"decision":"block","reason":"run the tests first"}"#,
+            false,
+        )
+        .await;
+        assert_eq!(o.block.as_deref(), Some("run the tests first"));
+        let o = outcome("PreToolUse", "echo no rm please>&2& exit 2", false).await;
+        assert_eq!(o.block.as_deref(), Some("no rm please"));
+    }
+
+    // The hooks here are written for sh.
+    #[cfg(unix)]
     #[tokio::test]
     async fn exit_codes_and_json() {
         let o = outcome("PreToolUse", "echo 'no rm please' >&2; exit 2", false).await;

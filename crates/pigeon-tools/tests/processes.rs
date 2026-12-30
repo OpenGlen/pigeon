@@ -65,6 +65,9 @@ async fn background_output_and_stop() {
         .parse()
         .unwrap();
     assert!(alive(child));
+    // The pid file can be there before the output has been read from the pipe.
+    let p = c.processes.get("bg_1").unwrap();
+    until(|| p.tail(1000).contains("noise")).await;
 
     let first = ProcessOutput
         .call(json!({"id": "bg_1", "filter": "rea"}), &c)

@@ -611,3 +611,52 @@ fn snapshot_board() {
         });
     }
 }
+
+/// `/skills` typed in the composer's place, and a command that can be moved.
+#[test]
+#[ignore = "renders with the GPU; run with --ignored"]
+fn snapshot_skills_and_background() {
+    use crate::state::timeline::{ToolEntry, ToolState};
+    for (name, picker) in [("run-in-background", false), ("skill-picker", true)] {
+        render(name, 1280.0, 800.0, move |window, cx| {
+            let store = cx.new(|_| {
+                let mut s = Store::offline();
+                let mut a = agent("a1", "Fix the checkout button", None);
+                a.mode = "auto".into();
+                s.agents.push(a);
+                let skill = |name: &str, about: &str, on: bool| -> pigeon_core::skills::SkillEntry {
+                    serde_json::from_value(json!({"name": name, "description": about, "path": format!("/s/{name}/SKILL.md"), "dir": format!("/s/{name}"), "source": "pigeon_global", "enabled": on})).unwrap()
+                };
+                s.skills = vec![
+                    skill("code-review", "Review the current change for bugs", true),
+                    skill("release-notes", "Write release notes from the git history", true),
+                    skill("old-deploy", "Deploy to the old server", false),
+                ];
+                let mut tl = Timeline::default();
+                tl.loaded = true;
+                tl.items.push(Item::User("Build the shop and run every test.".into()));
+                tl.items.push(Item::Tool(ToolEntry {
+                    id: "t1".into(),
+                    name: "shell".into(),
+                    summary: "npm run build && npm test".into(),
+                    state: ToolState::Running,
+                    result: None,
+                    output: String::new(),
+                    preview: None,
+                    ms: None,
+                    children: vec![],
+                }));
+                s.timelines.insert("a1".into(), tl);
+                s
+            });
+            let shell = cx.new(|cx| crate::views::shell::Shell::with_store(store, window, cx));
+            shell.update(cx, |s, cx| {
+                s.open_agent("a1".into(), window, cx);
+                if picker {
+                    s.open_skill_picker(window, cx);
+                }
+            });
+            shell.into()
+        });
+    }
+}

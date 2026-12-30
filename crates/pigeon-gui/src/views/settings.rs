@@ -96,6 +96,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl 2", "Approvals"),
     ("Ctrl ,", "Settings"),
     ("Ctrl .", "Stop the open session"),
+    ("Ctrl B", "Move the running command to the background"),
     ("Ctrl =  /  Ctrl −", "Zoom in / out"),
     ("Ctrl 0", "Reset zoom"),
     ("J / K", "Move through approvals"),

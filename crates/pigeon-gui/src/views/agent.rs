@@ -235,6 +235,13 @@ impl AgentView {
             return;
         }
         let id = self.id.clone();
+        if text.trim() == "/skills" {
+            self.composer
+                .update(cx, |s, cx| s.set_value("", window, cx));
+            self.focus_composer(window, cx);
+            window.dispatch_action(Box::new(crate::views::shell::PickSkill), cx);
+            return;
+        }
         // `# note` saves a project memory instead of sending a message.
         if let Some(note) = text.trim_start().strip_prefix('#')
             && !note.starts_with('#')
@@ -281,6 +288,11 @@ impl AgentView {
         self.store.update(cx, |s, cx| s.stop(&id, cx));
     }
 
+    pub fn move_to_background(&mut self, cx: &mut Context<Self>) {
+        let id = self.id.clone();
+        self.store.update(cx, |s, cx| s.move_to_background(&id, cx));
+    }
+
     fn tool_row(&self, tl: &ToolEntry, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens();
         let selected = self.selected.as_deref() == Some(tl.id.as_str());
@@ -300,6 +312,14 @@ impl AgentView {
         };
         let id = tl.id.clone();
         let name = tl.name.clone();
+        // Not while it waits for approval: nothing runs yet.
+        let can_move = tl.name == "shell"
+            && tl.state == ToolState::Running
+            && self
+                .store
+                .read(cx)
+                .agent(&self.id)
+                .is_some_and(|a| a.status == AgentStatus::Running);
         h_flex()
             .id(SharedString::from(format!("tool-{}", tl.id)))
             .gap(px(10.))
@@ -359,6 +379,16 @@ impl AgentView {
                     .text_color(meta_color)
                     .child(meta),
             )
+            .children(can_move.then(|| {
+                Button::new(SharedString::from(format!("bg-{}", tl.id)))
+                    .ghost()
+                    .label("Run in background")
+                    .tooltip("Let the session go on without waiting (Ctrl B)")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.move_to_background(cx);
+                    }))
+            }))
             .into_any_element()
     }
 

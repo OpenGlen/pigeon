@@ -27,6 +27,8 @@ pub enum Conn {
 
 /// Things views may want to react to.
 pub enum StoreEvent {
+    /// The skills of the open session's project were read, to pick one.
+    SkillsReady,
     /// An agent this window created; open it.
     Created(String),
     /// A new approval arrived from the service.
@@ -846,6 +848,25 @@ impl Store {
         );
     }
 
+    /// Move the command the session waits for to the background.
+    pub fn move_to_background(&mut self, agent_id: &str, cx: &mut Context<Self>) {
+        self.call(
+            methods::PROCESSES_BACKGROUND,
+            json!({"agent_id": agent_id}),
+            cx,
+            |s, v: Value, cx| {
+                s.toast(
+                    if v["moved"].as_u64().unwrap_or(0) == 0 {
+                        "This session isn't waiting for a command."
+                    } else {
+                        "It goes on in the background. See Processes on the right."
+                    },
+                    cx,
+                );
+            },
+        );
+    }
+
     /// Summarize an agent's older messages now.
     pub fn compact(&mut self, agent_id: &str, cx: &mut Context<Self>) {
         self.toast("Compacting…".to_string(), cx);
@@ -1045,6 +1066,20 @@ impl Store {
                         log
                     },
                 );
+                cx.notify();
+            },
+        );
+    }
+
+    /// Read `project`'s skills, then let the user pick one (`SkillsReady`).
+    pub fn pick_skill(&mut self, project: &str, cx: &mut Context<Self>) {
+        self.call(
+            methods::SKILLS_LIST,
+            json!({"project": project}),
+            cx,
+            |s, v: Vec<pigeon_core::skills::SkillEntry>, cx| {
+                s.skills = v;
+                cx.emit(StoreEvent::SkillsReady);
                 cx.notify();
             },
         );

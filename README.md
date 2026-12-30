@@ -393,6 +393,8 @@ pigeon daemon status | stop | logs
 
 - **Sessions and projects.** Everything you start is a session that belongs to a project folder. Pick one with **Open folder…** (Ctrl O); with no folder, a session works in your home folder. The sidebar lists sessions from all projects, grouped by project: live ones first, then earlier saved ones (open one to read it, or continue it).
 - **Right rail.** Icons on the right open the Diff, Output, File, Plan, Processes, Problems and Debug panels, and one icon per sub-agent shows that sub-agent's steps. Click the open icon again to close the panel. Sub-agents show collapsed in the chat; expand one to see its latest steps.
+- **Background commands.** A running command has a **Run in background** button (Ctrl B): the session goes on without waiting, and hears when the command ends.
+- **Skills.** Type `/skills` to choose one of the project's skills, or `/name` to start one directly.
 - **Attachments.** The **+** button in the composer attaches images or files. Images go to the model as images; small text files go into the message; other files are passed by path.
 - **Settings** holds Skills, Sub-agents, Memory, MCP servers, Hooks and Usage (today's numbers and the token reports).
 
@@ -405,7 +407,7 @@ Linux build dependencies (Debian/Ubuntu): `libwayland-dev libfreetype-dev libfon
 
 ### Desktop shortcuts
 
-Ctrl K command palette · Ctrl M model picker · Ctrl N new session · Ctrl O open folder · Ctrl 1 start screen · Ctrl 2 approvals · Ctrl , settings · Ctrl . stop session · Ctrl = / Ctrl − / Ctrl 0 zoom · Ctrl Q quit.
+Ctrl K command palette · Ctrl M model picker · Ctrl N new session · Ctrl O open folder · Ctrl 1 start screen · Ctrl 2 approvals · Ctrl , settings · Ctrl . stop session · Ctrl B move the running command to the background · Ctrl = / Ctrl − / Ctrl 0 zoom · Ctrl Q quit.
 
 ### Attach the TUI to the service
 

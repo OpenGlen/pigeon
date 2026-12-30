@@ -41,6 +41,8 @@ actions!(
         ZoomReset,
         OpenPalette,
         PickModel,
+        PickSkill,
+        MoveToBackground,
         GoSettings
     ]
 );
@@ -64,6 +66,7 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
         KeyBinding::new("ctrl-0", ZoomReset, None),
         KeyBinding::new("ctrl-k", OpenPalette, None),
         KeyBinding::new("ctrl-m", PickModel, None),
+        KeyBinding::new("ctrl-b", MoveToBackground, None),
         KeyBinding::new("ctrl-,", GoSettings, None),
     ]);
     palette::bind_keys(cx);
@@ -185,6 +188,7 @@ impl Shell {
                     this.open_agent(id.clone(), window, cx);
                     this.store.update(cx, |s, cx| s.refresh_history(cx));
                 }
+                StoreEvent::SkillsReady => this.open_skill_picker(window, cx),
                 StoreEvent::QuestionAdded(q) => {
                     if !window.is_window_active() {
                         crate::prefs::notify(
@@ -535,6 +539,20 @@ impl Shell {
                 action: Action::Skill(k.name.clone()),
             });
         }
+        if matches!(self.route, Route::Agent(_)) {
+            items.push(cmd(
+                IconName::Star,
+                "Choose a skill",
+                "/skills",
+                Action::PickSkill,
+            ));
+            items.push(cmd(
+                IconName::Play,
+                "Move the running command to the background",
+                "Ctrl B",
+                Action::MoveToBackground,
+            ));
+        }
         for (id, name) in crate::theme::THEMES {
             let hint = if *id == crate::theme::theme_id() {
                 "current"
@@ -603,6 +621,59 @@ impl Shell {
             window,
             cx,
         );
+    }
+
+    /// Read the open session's skills; the picker opens when they are there.
+    fn pick_skill(&mut self, cx: &mut Context<Self>) {
+        let Route::Agent(id) = &self.route else {
+            return;
+        };
+        let Some(project) = self.store.read(cx).agent(id).map(|a| a.project.clone()) else {
+            return;
+        };
+        self.store.update(cx, |s, cx| s.pick_skill(&project, cx));
+    }
+
+    pub(crate) fn open_skill_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The user went somewhere else while they were read.
+        if !matches!(self.route, Route::Agent(_)) {
+            return;
+        }
+        let skills = &self.store.read(cx).skills;
+        let off = skills.iter().filter(|k| !k.enabled).count();
+        let mut items: Vec<Item> = skills
+            .iter()
+            .filter(|k| k.enabled)
+            .map(|k| Item {
+                group: "Skills for this project".into(),
+                icon: IconName::Star,
+                label: k.name.clone(),
+                hint: k.description.chars().take(90).collect(),
+                current: false,
+                action: Action::Skill(k.name.clone()),
+            })
+            .collect();
+        items.push(Item {
+            group: "Settings".into(),
+            icon: IconName::Settings,
+            label: "Switch skills on or off…".into(),
+            hint: if off > 0 {
+                format!("{off} switched off")
+            } else {
+                String::new()
+            },
+            current: false,
+            action: Action::Settings(Section::Skills),
+        });
+        self.open_overlay("Skills", "Search skills", items, false, window, cx);
+    }
+
+    fn move_to_background(&mut self, cx: &mut Context<Self>) {
+        if let Some(a) = &self.agent
+            && matches!(self.route, Route::Agent(_))
+        {
+            a.update(cx, |a, cx| a.move_to_background(cx));
+        }
     }
 
     pub(crate) fn open_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -698,6 +769,8 @@ impl Shell {
             Action::ZoomOut => crate::theme::set_zoom(crate::theme::zoom() - 0.1, window, cx),
             Action::ZoomReset => crate::theme::set_zoom(1.0, window, cx),
             Action::Theme(id) => crate::views::settings::apply_theme(&self.store, &id, window, cx),
+            Action::PickSkill => self.pick_skill(cx),
+            Action::MoveToBackground => self.move_to_background(cx),
             Action::Skill(name) => {
                 let text = format!("/{name} ");
                 match (&self.route, &self.agent) {
@@ -1625,6 +1698,8 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &PickModel, window, cx| this.open_model_picker(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &PickSkill, _, cx| this.pick_skill(cx)))
+            .on_action(cx.listener(|this, _: &MoveToBackground, _, cx| this.move_to_background(cx)))
             .on_action(
                 cx.listener(|this, _: &GoSettings, window, cx| {
                     this.go(Route::Settings, window, cx)

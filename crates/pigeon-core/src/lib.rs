@@ -4,9 +4,11 @@
 //! Nothing in this crate knows about a specific model API or about the screen.
 
 pub mod agent;
+pub mod auto;
 pub mod events;
 pub mod message;
 pub mod permission;
+pub mod plan;
 pub mod process;
 pub mod prompt;
 pub mod provider;
@@ -21,6 +23,7 @@ pub mod compact;
 pub mod hooks;
 pub mod image;
 pub mod memory;
+pub mod names;
 pub use agent::{Agent, AgentConfig};
 pub use events::{
     AgentEvent, PermissionAsk, PermissionReply, Question, QuestionAsk, QuestionOption,
@@ -28,6 +31,7 @@ pub use events::{
 };
 pub use image::{ImageRef, ImageStore};
 pub use message::{Block, Message, Role};
+pub use names::{model_name, model_title};
 pub use permission::{DesktopPolicy, DesktopRule, Mode, PermissionState, Rule, Verdict};
 pub use provider::{
     Effort, Event, EventStream, Provider, ProviderRequest, StopReason, ToolSpec, Usage,
@@ -38,7 +42,7 @@ pub use services::{
 };
 pub use tool::{
     CodeIntel, ComputerInfo, DebugInfo, DiagItem, ExecOutput, ExecSpec, Executor, Preview,
-    StopHook, Tool, ToolCtx, ToolKind, ToolOutput, ToolRegistry, ToolSource,
+    StopHook, Tool, ToolCtx, ToolKind, ToolOutput, ToolRegistry, ToolSource, tool_label,
 };
 
 /// Rough token estimate used for `/context` and logging (about 4 characters per token).

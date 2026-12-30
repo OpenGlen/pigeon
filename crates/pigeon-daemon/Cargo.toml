@@ -29,6 +29,7 @@ tracing-appender.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 rusqlite.workspace = true
+pigeon-tickets.workspace = true
 pigeon-mcp.workspace = true
 pigeon-lsp.workspace = true
 pigeon-dap.workspace = true

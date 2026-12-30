@@ -106,6 +106,17 @@ impl Remote {
         }
     }
 
+    /// Move the command the agent waits for to the background.
+    pub fn background(&self) {
+        if let Some(id) = self.id() {
+            self.call_bg(
+                methods::PROCESSES_BACKGROUND,
+                json!({"agent_id": id}),
+                "Could not move the command",
+            );
+        }
+    }
+
     pub fn stop(&self) {
         if let Some(id) = self.id() {
             self.call_bg(
@@ -155,7 +166,7 @@ fn title_from(prompt: &str) -> String {
 /// The TUI's permission prompt for a service approval; the reply is sent back.
 pub fn ask_for(remote: &Remote, a: ApprovalInfo) -> AgentEvent {
     let r = a.request;
-    let (ask, rx) = PermissionAsk::new(
+    let (mut ask, rx) = PermissionAsk::new(
         r.call_id,
         r.tool,
         r.kind,
@@ -163,6 +174,7 @@ pub fn ask_for(remote: &Remote, a: ApprovalInfo) -> AgentEvent {
         r.preview,
         r.outside_project,
     );
+    ask.reason = r.reason;
     let client = remote.client.clone();
     let approval_id = a.id;
     tokio::spawn(async move {

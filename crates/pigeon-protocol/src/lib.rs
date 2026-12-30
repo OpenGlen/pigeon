@@ -14,6 +14,8 @@ use serde_json::Value;
 /// Bumped when a change breaks older clients.
 pub const PROTOCOL_VERSION: u32 = 1;
 
+pub mod tickets;
+
 pub mod methods {
     pub const DAEMON_STATUS: &str = "daemon.status";
     pub const DAEMON_SHUTDOWN: &str = "daemon.shutdown";
@@ -56,6 +58,8 @@ pub mod methods {
     pub const MCP_PRESETS: &str = "mcp.presets";
     pub const PROCESSES_OUTPUT: &str = "processes.output";
     pub const PROCESSES_STOP: &str = "processes.stop";
+    /// Move the commands an agent waits for to the background.
+    pub const PROCESSES_BACKGROUND: &str = "processes.background";
     pub const DEBUG_STOP: &str = "debug.stop";
     /// Summarize older messages now (`instructions` optional).
     pub const AGENTS_COMPACT: &str = "agents.compact";
@@ -67,6 +71,24 @@ pub mod methods {
     pub const MEMORY_ADD: &str = "memory.add";
     /// `{project, name, global}`.
     pub const MEMORY_DELETE: &str = "memory.delete";
+    /// `{project, fingerprint}`: trust a project's own settings as the user saw them.
+    pub const PROJECTS_TRUST: &str = "projects.trust";
+    /// `ListTickets` → `[Ticket]`
+    pub const TICKETS_LIST: &str = "tickets.list";
+    /// `TicketRef` → the ticket's whole tree, main ticket first
+    pub const TICKETS_GET: &str = "tickets.get";
+    /// `ApprovePlan` → the main `Ticket`
+    pub const TICKETS_APPROVE: &str = "tickets.approve";
+    /// `UpdateTicket`
+    pub const TICKETS_UPDATE: &str = "tickets.update";
+    /// `StartTicket`
+    pub const TICKETS_START: &str = "tickets.start";
+    /// `PauseTicket`
+    pub const TICKETS_PAUSE: &str = "tickets.pause";
+    /// `TicketRef`: go on in its latest session → `AgentInfo`
+    pub const TICKETS_CONTINUE: &str = "tickets.continue";
+    /// `ResolveBlocker`
+    pub const TICKETS_RESOLVE: &str = "tickets.resolve_blocker";
     /// Stop computer use now (stops the agent's turn).
     pub const COMPUTER_STOP: &str = "computer.stop";
 }
@@ -86,6 +108,8 @@ pub mod kinds {
     /// `data`: `{id, answer}`
     pub const QUESTION_RESOLVED: &str = "question.resolved";
     pub const APPROVAL_RESOLVED: &str = "approval.resolved";
+    /// `data`: [`crate::tickets::TicketsChanged`]
+    pub const TICKET_UPDATED: &str = "ticket.updated";
     pub const FILE_CONFLICT: &str = "file.conflict";
     /// The client fell behind and missed events; it should re-fetch lists.
     pub const LAGGED: &str = "lagged";
@@ -256,6 +280,18 @@ pub struct AgentInfo {
     /// The agent's task list (`todo_write`).
     #[serde(default)]
     pub todos: Vec<pigeon_core::Todo>,
+    /// A finished plan waiting for the user's approval.
+    #[serde(default)]
+    pub plan: Option<pigeon_core::plan::PlanDraft>,
+    /// The ticket it works on.
+    #[serde(default)]
+    pub ticket: Option<tickets::TicketTag>,
+    /// What the project's own files ask for and don't get until they're trusted.
+    #[serde(default)]
+    pub untrusted: Vec<String>,
+    /// What those files looked like (names what is being trusted).
+    #[serde(default)]
+    pub fingerprint: Option<String>,
     /// The agent's MCP servers.
     #[serde(default)]
     pub mcp: Vec<McpState>,
@@ -527,6 +563,9 @@ pub struct RuleInfo {
     /// `global` or `project`
     pub scope: String,
     pub file: String,
+    /// The project of a `project` rule.
+    #[serde(default)]
+    pub project: String,
     pub hits: u64,
 }
 

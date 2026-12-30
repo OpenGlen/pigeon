@@ -43,6 +43,30 @@ fn render(
     h: f32,
     build: impl FnOnce(&mut gpui::Window, &mut gpui::App) -> gpui::AnyView + 'static,
 ) {
+    render_after(name, w, h, build, |_, _| {});
+}
+
+/// Like `render`, with something done to the window before the picture.
+fn render_after(
+    name: &str,
+    w: f32,
+    h: f32,
+    build: impl FnOnce(&mut gpui::Window, &mut gpui::App) -> gpui::AnyView + 'static,
+    act: impl FnOnce(&mut gpui::Window, &mut gpui::App) + 'static,
+) {
+    render_steps(name, w, h, build, vec![Box::new(act)]);
+}
+
+type Step = Box<dyn FnOnce(&mut gpui::Window, &mut gpui::App)>;
+
+/// Several steps, with time for each to take effect before the next.
+fn render_steps(
+    name: &str,
+    w: f32,
+    h: f32,
+    build: impl FnOnce(&mut gpui::Window, &mut gpui::App) -> gpui::AnyView + 'static,
+    steps: Vec<Step>,
+) {
     let out = std::path::PathBuf::from(
         std::env::var("SNAPSHOT_DIR")
             .unwrap_or_else(|_| std::env::temp_dir().display().to_string()),
@@ -71,6 +95,21 @@ fn render(
         cx.run_until_parked();
         std::thread::sleep(std::time::Duration::from_millis(150));
         let _ = cx.update_window(win.into(), |_, window, _| window.refresh());
+    }
+    for step in steps {
+        cx.update_window(win.into(), |_, window, cx| step(window, cx))
+            .unwrap();
+        for _ in 0..4 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            // Menus fade in: let their animation finish.
+            cx.advance_clock(std::time::Duration::from_millis(300));
+            let _ = cx.update_window(win.into(), |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window.simulate_next_frame(cx);
+            });
+        }
     }
     let img = cx.capture_screenshot(win.into()).expect("render to image");
     let path = out.join(format!("{name}.png"));
@@ -289,4 +328,286 @@ fn snapshot_settings_usage() {
         });
         v.into()
     });
+}
+
+fn click(window: &mut gpui::Window, cx: &mut gpui::App, x: f32, y: f32) {
+    let position = gpui::point(gpui::px(x), gpui::px(y));
+    window.dispatch_event(
+        gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+            position,
+            click_count: 1,
+            ..Default::default()
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+            position,
+            click_count: 1,
+            ..Default::default()
+        }),
+        cx,
+    );
+}
+
+#[test]
+#[ignore = "renders with the GPU; run with --ignored"]
+fn snapshot_settings_defaults() {
+    let build = |mode: &'static str, model: &'static str, search: &'static str| {
+        move |window: &mut gpui::Window, cx: &mut gpui::App| -> gpui::AnyView {
+            let store = cx.new(|_| {
+                let mut s = Store::offline();
+                s.settings = Some(pigeon_protocol::GlobalSettings {
+                    model: Some(model.into()),
+                    mode: Some(mode.into()),
+                    searxng_url: (!search.is_empty()).then(|| search.into()),
+                    ..Default::default()
+                });
+                s.providers = serde_json::from_value(json!([
+                    {"name": "dashscope", "label": "Alibaba DashScope", "key": "env", "needs_key": true, "base_url": "x", "error": null,
+                     "models": ["qwen-plus", "qwen3.8-omni-flash", "qwen3-vl-plus", "qwen3-vl-plus-2025-12-19"]},
+                    {"name": "anthropic", "label": "Anthropic", "key": "env", "needs_key": true, "base_url": "x", "error": null,
+                     "models": ["claude-opus-5-5", "claude-sonnet-5-5"]},
+                    {"name": "ollama", "label": "Ollama", "key": null, "needs_key": false, "base_url": "x", "error": null,
+                     "models": ["gemma4:e2b", "llava:latest"]}
+                ]))
+                .unwrap();
+                s
+            });
+            let v = cx.new(|cx| crate::views::settings::SettingsView::new(store, window, cx));
+            v.update(cx, |v, cx| {
+                v.show(crate::views::settings::Section::Defaults, cx)
+            });
+            v.into()
+        }
+    };
+    let usual = || build("default", "dashscope:qwen3.8-omni-flash", "");
+    render("settings-defaults", 1280.0, 800.0, usual());
+    render(
+        "settings-defaults-custom",
+        1280.0,
+        800.0,
+        build("bypass", "lab:my-model", "http://box.lan:8080/"),
+    );
+    let at = |y: f32| move |w: &mut gpui::Window, cx: &mut gpui::App| click(w, cx, 900.0, y);
+    render_after(
+        "settings-defaults-models",
+        1280.0,
+        800.0,
+        usual(),
+        at(105.0),
+    );
+    render_after("settings-defaults-modes", 1280.0, 800.0, usual(), at(180.0));
+    render_after(
+        "settings-defaults-search",
+        1280.0,
+        800.0,
+        usual(),
+        |w, cx| {
+            click(w, cx, 900.0, 105.0);
+            type_keys(w, cx, "vl");
+        },
+    );
+    render_after("settings-defaults-url", 1280.0, 800.0, usual(), |w, cx| {
+        click(w, cx, 900.0, 255.0);
+        type_keys(w, cx, "http://box:1");
+    });
+}
+
+fn type_keys(window: &mut gpui::Window, cx: &mut gpui::App, text: &str) {
+    for c in text.chars() {
+        window.dispatch_keystroke(
+            gpui::Keystroke {
+                key: c.to_string(),
+                key_char: Some(c.to_string()),
+                ..Default::default()
+            },
+            cx,
+        );
+    }
+}
+
+/// Choosing a mode saves it; when the save fails (no service here) the dropdown
+/// goes back to what's saved.
+#[test]
+#[ignore = "renders with the GPU; run with --ignored"]
+fn snapshot_settings_pick() {
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let (put, get) = (seen.clone(), seen.clone());
+    render_steps(
+        "settings-defaults-pick",
+        1280.0,
+        800.0,
+        move |window, cx| {
+            let store = cx.new(|_| {
+                let mut s = Store::offline();
+                s.settings = Some(Default::default());
+                s
+            });
+            let st = store.clone();
+            let v = cx.new(|cx| crate::views::settings::SettingsView::new(st, window, cx));
+            v.update(cx, |v, cx| {
+                assert_eq!(
+                    v.shown(cx).map(|s| s.map(|s| s.to_string())),
+                    ["", "default", ""].map(|s| Some(s.to_string()))
+                );
+                v.show(crate::views::settings::Section::Defaults, cx)
+            });
+            *put.borrow_mut() = Some((store, v.clone()));
+            v.into()
+        },
+        vec![
+            Box::new(|w, cx| click(w, cx, 900.0, 180.0)),
+            Box::new(|w, cx| type_keys(w, cx, "plan")),
+            Box::new(|w, cx| {
+                w.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+            }),
+            Box::new(move |_, cx| {
+                let g = get.borrow();
+                let (store, view) = g.as_ref().unwrap();
+                let (store, view): (
+                    &gpui::Entity<Store>,
+                    &gpui::Entity<crate::views::settings::SettingsView>,
+                ) = (store, view);
+                assert_eq!(store.read(cx).settings_rev, 1, "one save was tried");
+                assert_eq!(
+                    view.read(cx).shown(cx)[1].as_deref(),
+                    Some("default"),
+                    "back to what's saved"
+                );
+            }),
+        ],
+    );
+    // Entities must go before the app does.
+    seen.borrow_mut().take();
+}
+
+#[test]
+#[ignore = "renders with the GPU; run with --ignored"]
+fn snapshot_model_picker() {
+    for (name, model) in [
+        ("model-picker", "ollama:gemma4:e2b"),
+        ("model-picker-scrolled", "dashscope:qwen-model-70"),
+        ("model-picker-unlisted", "lab:my-model"),
+    ] {
+        render(name, 1280.0, 800.0, move |window, cx| {
+            let store = cx.new(|_| {
+                let mut s = Store::offline();
+                let mut a = agent("a1", "Review the site", None);
+                a.model = model.into();
+                s.agents = vec![a];
+                let many: Vec<String> = (0..80).map(|i| format!("qwen-model-{i}")).collect();
+                s.providers = serde_json::from_value(json!([
+                    {"name": "ollama", "label": "Ollama", "key": null, "needs_key": false, "base_url": "x", "error": null,
+                     "models": ["spark-x2.6-4b-abliterated:q4_k_m", "hf.co/FrostWolfAI/Spark-X2.6-4B-abliterated-GGUF:Q4_K_M",
+                                "SparkLLM/Spark-X2.6-4B:q4_k_m", "lfm3-omni:latest", "gemma4:e4b", "gemma4:e2b", "glm-ocr:latest"]},
+                    {"name": "dashscope", "label": "Alibaba DashScope", "key": "env", "needs_key": true, "base_url": "x", "error": null, "models": many}
+                ]))
+                .unwrap();
+                s
+            });
+            let v = cx.new(|cx| crate::views::shell::Shell::with_store(store, window, cx));
+            v.update(cx, |v, cx| {
+                v.open_agent("a1".into(), window, cx);
+                v.open_model_picker(window, cx);
+            });
+            v.into()
+        });
+    }
+}
+
+fn plan_draft() -> pigeon_core::plan::PlanDraft {
+    pigeon_core::plan::PlanDraft::from_input(&json!({"title": "Add dark mode", "plan": "# Dark mode\n\nThe complete plan.", "steps": [
+        {"key": "tokens", "title": "Theme tokens", "details": "Add dark values", "files": ["src/tokens.rs"], "depends_on": [],
+         "substeps": [{"title": "tokens.rs: add dark values"}, {"title": "test: contrast"}]},
+        {"key": "toggle", "title": "Settings toggle", "files": ["src/settings.rs"], "depends_on": ["tokens"], "substeps": []},
+        {"key": "logo", "title": "Logo variant", "files": ["assets/logo.svg"], "depends_on": [], "substeps": [], "blockers": ["the dark logo file"]}
+    ]}))
+    .unwrap()
+    .following(None)
+}
+
+#[test]
+#[ignore = "renders with the GPU; run with --ignored"]
+fn snapshot_plan_card() {
+    render("plan-card", 1280.0, 800.0, |window, cx| {
+        let store = cx.new(|_| {
+            let mut s = Store::offline();
+            let mut a = agent("a1", "Add dark mode", None);
+            a.status = pigeon_protocol::AgentStatus::Done;
+            a.plan = Some(plan_draft());
+            a.untrusted = vec![
+                "allow without asking: shell".into(),
+                "MCP server helper: npx some-server".into(),
+            ];
+            a.fingerprint = Some("f".into());
+            s.agents.push(a);
+            let mut tl = Timeline::default();
+            tl.loaded = true;
+            tl.items.push(Item::User("Plan a dark mode".into()));
+            tl.items.push(Item::Assistant("Here is the plan.".into()));
+            s.timelines.insert("a1".into(), tl);
+            s
+        });
+        let view = cx.new(|cx| crate::views::agent::AgentView::new(store, "a1".into(), window, cx));
+        view.into()
+    });
+}
+
+fn board_tickets() -> Vec<pigeon_protocol::tickets::Ticket> {
+    use pigeon_protocol::tickets::TicketStatus;
+    let db = pigeon_tickets::Tickets::in_memory().unwrap();
+    let root = db.create("/home/user/work/shop", &plan_draft()).unwrap();
+    let mut second = plan_draft();
+    second.title = "Faster checkout".into();
+    let second = db
+        .create("/home/user/work/shop", &second.following(None))
+        .unwrap();
+    let t = db.tree(second).unwrap();
+    db.set_status(t[1].id, TicketStatus::Done).unwrap();
+    let mut all = db.list(None).unwrap();
+    // As if sessions worked on it.
+    let t = db.tree(root).unwrap();
+    for k in &mut all {
+        if k.id == t[1].id {
+            k.status = TicketStatus::Running;
+            k.lane = pigeon_protocol::tickets::Lane::InProgress;
+        }
+        if k.root == second && k.title == "Settings toggle" {
+            k.status = TicketStatus::NeedsYou;
+            k.lane = pigeon_protocol::tickets::Lane::NeedsYou;
+            k.note = "It ran out of turns".into();
+        }
+    }
+    all
+}
+
+#[test]
+#[ignore = "renders with the GPU; run with --ignored"]
+fn snapshot_board() {
+    let tickets = board_tickets();
+    let find = |title: &str| tickets.iter().find(|t| t.title == title).unwrap().id;
+    for (name, open) in [
+        ("board", None),
+        ("board-step", Some(find("Logo variant"))),
+        ("board-plan", Some(find("Add dark mode"))),
+    ] {
+        let tickets = tickets.clone();
+        render(name, 1280.0, 800.0, move |window, cx| {
+            let store = cx.new(|_| {
+                let mut s = Store::offline();
+                let mut a = agent("a1", "Add dark mode", None);
+                a.status = pigeon_protocol::AgentStatus::Done;
+                s.agents.push(a);
+                s.tickets = tickets;
+                s
+            });
+            let shell = cx.new(|cx| crate::views::shell::Shell::with_store(store, window, cx));
+            shell.update(cx, |s, cx| {
+                s.open_agent("a1".into(), window, cx);
+                s.open_board(open, window, cx);
+            });
+            shell.into()
+        });
+    }
 }

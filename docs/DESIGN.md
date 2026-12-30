@@ -221,11 +221,13 @@ All paths are resolved against the project root. Paths outside it always need pe
 |---|---|---|---|---|
 | **default** | auto | ask | ask | ask |
 | **accept-edits** | auto | auto | ask | ask |
+| **auto** | auto | auto | checked | checked |
 | **plan** | auto | blocked | blocked | ask |
 | **bypass** | auto | auto | auto | auto |
 
 - Plan mode tells the model to investigate and propose a plan only. Leaving plan mode is the user's choice.
-- Bypass needs an explicit confirmation when turned on and shows a red status bar.
+- Auto mode (`pigeon-core/src/auto.rs`): a call that would ask goes to a separate, tool-less request to the session's model first. The check sees the call and the user's own messages, never tool output or the agent's text, and answers allow or ask. Only a clear allow runs; anything else (unclear, cut off, failed, over 45 s, over 12,000 characters) asks the user and shows the reason, or is denied in headless mode. A fixed list (`sudo`, `git push`, recursive deletes, …), protected files (`.git`, `.pigeon`, …) and paths outside the project skip the check and ask. Deny rules and hooks come first. Its tokens count towards usage and budgets. It isn't containment; that's the sandbox's job.
+- Bypass needs an explicit confirmation when turned on and shows a red warning in the footer.
 
 ### 7.2 Prompt choices
 
@@ -242,6 +244,12 @@ deny  = ["shell:rm -rf*", "shell:git push*"]
 ```
 
 Deny rules win over allow rules and over every mode except bypass.
+
+Rules saved with "always allow in this project" are kept in `<data>/projects/<key>/rules.toml`, not in the project.
+
+### 7.4 Project trust
+
+A project's own files (`.pigeon/config.toml`, the nearest `.mcp.json`) can run programs and skip questions. Until the user trusts them exactly as they are (fingerprint in `<state>/trusted-projects.json`; desktop card, `pigeon trust`), only their deny rules and switched-off skills and servers count. Changing the files ends the trust; edits made through Pigeon keep it. `mode = "bypass"` is never taken from a project. Hooks keep their own trust (`pigeon hooks trust`).
 
 ---
 
@@ -307,41 +315,48 @@ Built with ratatui and crossterm. Screens and states are shown in the mockups.
 ### 10.1 Layout
 
 ```
-┌ header: pigeon · project · branch ─────────────────────────── model ┐
-│ ╭ Chat ─────────────────────────╮ ╭ Viewer ─────────────────────────╮ │
-│ │ messages, tool calls,         │ │ tabs: File · Diff · Output ·    │ │
-│ │ permission prompts            │ │       Context · Events          │ │
-│ │                               │ │ follows what the agent reads,   │ │
-│ ├ Prompt ───────────────────────┤ │ edits or runs                   │ │
-│ │ 1 │ multi-line editor         │ │                                 │ │
-│ ╰───────────────────────────────╯ ╰─────────────────────────────────╯ │
-└ status bar: mode · context · cost · key hints ────────────────────────┘
+◆ Pigeon v0.1.0                                  logo, model, folder · branch
+  Qwen Plus · session 0192f3ab
+  ~/work/shop · main
+
+❯ fix the cart total                             message
+
+● Edit(src/cart.rs)                              step, colored by its state
+  ⎿  Added 3 lines, removed 1 line               its result, diff or output
+
+✻ Run the tests… (34s · esc to interrupt)        progress and open tasks
+  ■ Run the tests
+──────────────────────────────────────────
+❯ prompt                                         grows up to 12 lines
+──────────────────────────────────────────
+? for shortcuts            model · context       footer
 ```
 
-- **Left column:** chat on top, prompt editor below. The editor grows with its content up to 12 lines, then scrolls.
-- **Right column (viewer):** shows the file, diff or command output for the most recent tool call. It **follows the agent** by default; pressing `f` pins the current view. Tabs:
+- **Footer:** the mode (when it isn't Ask first) and anything that needs attention (computer use, errors, background commands, debugger, MCP) on the left; model and context on the right. Short messages take the right side.
+- **Viewer:** closed at the start. `Ctrl+O` opens the last step in it, `Ctrl+\` shows or hides it, and `/context`, `/events`, `/tasks` and `/debug` open their tab. It **follows the agent** by default; pressing `f` pins the current view. Tabs:
   - **File:** syntax-highlighted file the agent read, scrolled to the lines it read.
   - **Diff:** the pending or last applied edit, unified or side by side (`d` toggles).
   - **Output:** live stdout/stderr of the running or last shell command.
+  - **Plan, Processes, Problems, Debug:** the task list, background commands, language-server diagnostics and the debug session.
   - **Context:** what the next request will contain (same as `/context`).
   - **Events:** raw AgentEvent stream (the debug panel).
-- **Split:** default 55 / 45. `Ctrl+←` / `Ctrl+→` resize. Below 100 columns the viewer is hidden and `Ctrl+\` toggles it as a full-width overlay.
-- **Focus:** `Alt+1` chat, `Alt+2` viewer, `Alt+3` editor. The editor has focus by default. The focused panel has an accent border.
-- **Chat details:** line breaks from the model are kept as written; markdown rendering (`pulldown-cmark`), code highlighting (`syntect`), streaming text, one line per tool call with state (running, done, error, denied); selecting a tool call opens it in the viewer.
-- **Permission prompts:** shown inline in the chat; the viewer switches to the diff or command being approved.
-- **Overlays:** model picker, slash command palette, session picker, theme picker; drawn centered over a dimmed layout.
+- **Split:** default 55 / 45. `Ctrl+←` / `Ctrl+→` resize. Below 100 columns the viewer covers the chat.
+- **Focus:** `Alt+1` chat, `Alt+2` viewer, `Alt+3` editor. The editor has focus by default. The footer lists the focused part's keys.
+- **Chat details:** line breaks from the model are kept as written; markdown rendering (`pulldown-cmark`), code highlighting (`syntect`), streaming text. A step shows up to 3 lines of output or 12 of a diff; a sub agent shows its latest 3 steps while it works, and all of them when selected.
+- **Permission prompts:** shown inline in the chat with the whole diff or command; `d` opens the details in the viewer.
+- **Pickers:** model, mode, theme, session and plan open as a sheet at the bottom, over the prompt. The `/` and `@` menus are plain lists under the prompt.
 
 ### 10.2 Prompt editor
 
 A real multi-line text editor (built on `ratatui-textarea`, the maintained successor of `tui-textarea`), standard keys, no vim mode.
 
-- Line numbers, soft wrap, cursor movement by character, word (`Alt+←/→`), line and page.
+- Soft wrap, cursor movement by character, word (`Alt+←/→`), line and page.
 - Selection with `Shift` + arrows; `Ctrl+A` selects all; cut, copy and paste with `Ctrl+X`, `Ctrl+C` (when text is selected), `Ctrl+V`.
 - Undo and redo: `Ctrl+Z`, `Ctrl+Y` (or `Ctrl+Shift+Z`).
 - `Home` / `End` line start and end; `Ctrl+Backspace` deletes a word; `Ctrl+K` deletes to end of line.
 - **Enter** sends. **Shift+Enter** inserts a new line where the terminal reports it (kitty keyboard protocol, Windows Terminal, WezTerm, iTerm2); **Alt+Enter** and **Ctrl+J** always work.
 - Bracketed paste: a paste longer than 10 lines becomes a chip (`[pasted 214 lines #1]`); `Ctrl+E` expands chips in place; the full text is always sent.
-- `@` opens fuzzy file completion; the highlighted file previews in the viewer. Chosen files are attached as references.
+- `@` opens fuzzy file completion; the highlighted file previews in the viewer when it is open. Chosen files are attached as references.
 - `/` at the start of the prompt opens the command palette.
 - `↑` on the first line and `↓` on the last line browse prompt history (per project).
 - A draft is kept when switching sessions or quitting by accident.
@@ -362,11 +377,14 @@ A real multi-line text editor (built on `ratatui-textarea`, the maintained succe
 | Shift+Enter / Alt+Enter / Ctrl+J | New line |
 | Esc | Cancel the running turn; close an overlay |
 | Shift+Tab | Cycle permission mode |
+| Ctrl+B | Move the running command to the background |
 | Ctrl+P | Model picker |
 | / | Command palette (at the start of the prompt) |
 | @ | File completion |
 | Alt+1 / Alt+2 / Alt+3 | Focus chat / viewer / editor |
 | Ctrl+← / Ctrl+→ | Resize the split (when chat or viewer is focused) |
+| ? | Keys and commands (in an empty prompt) |
+| Ctrl+O | Open the last step in the viewer |
 | Ctrl+\ | Show or hide the viewer |
 | f | Viewer: follow the agent or pin the current view |
 | d | Viewer: unified or side-by-side diff |
@@ -449,13 +467,14 @@ Exit codes in headless mode: 0 done, 1 error, 2 refused, 3 max turns reached, 13
 | 4 ✓ | Background processes, LSP diagnostics after edits and the `lsp` tool, debugger (DAP) tool (see 18) |
 | 5 ✓ | Images in messages, screenshots, computer use (see 19) |
 | 6 ✓ | Memory, hooks, automatic compaction, prompt caching tuning, token budgets and reports (see 20) |
+| Tickets ✓ | Approved plans become tickets that sessions work on (see 21) |
 | 7 | Sandbox backend for `Executor` (design pending from the owner; microsandbox is the candidate), git worktrees, scheduled runs |
 
 ---
 
 ## 15. Open questions
 
-1. Sandbox design: waiting for the owner's description.
+1. Sandbox design: the owner means the model of `os-operator/scripts/taskbench` (run freely in a box, approve what leaves it). Platforms and how changes reach the project aren't decided.
 2. ~~OpenCode Zen base URL~~: resolved (see 4.2). Auth is a Bearer key per its examples; not yet tested against the live service.
 3. Default model when no config exists: implemented as Anthropic if a key is present, otherwise the first model of a running Ollama, otherwise the TUI opens the model picker (headless mode exits with an explanation).
 
@@ -501,7 +520,8 @@ Verified live: your gitnexus server's 13 tools listed; Playwright (headless) ope
 | Piece | Where | Notes |
 |---|---|---|
 | Process table | pigeon-core/process.rs | One per agent (sub-agents share it); ids `bg_1`, `bg_2`, …; output to `<state>/processes/<agent>/<id>.log` plus an in-memory copy. `Executor::spawn_child` starts commands in their own process group; `kill_tree` ends the group. Everything stops with the agent: pigeond stop/archive, TUI exit, end of a headless run (`ToolCtx::stop_background`, which also runs `on_stop` hooks such as the debug session). |
-| Shell changes | pigeon-tools/shell.rs | `run_in_background: true` returns at once with the id. A foreground command that reaches its timeout moves to the background instead of being killed. |
+| Shell changes | pigeon-tools/shell.rs | `run_in_background: true` returns at once with the id. A foreground command that reaches its timeout moves to the background instead of being killed; so does one the user moves with Ctrl+B (`Proc::wait_or_detach`, `ProcessTable::detach`, `processes.background` in pigeond). |
+| Finish notices | process.rs, agent.rs | A background command that ends on its own is reported once to the main agent as `Block::Notice` (exit code, last 2,000 characters): with the next tool results, before the turn ends, or with the user's next message. When the agent is idle the TUI or pigeond starts it again (`ProcessTable::should_wake`, `Agent::run_finished_commands`), but not after an interruption or error, or after 10 such turns in a row. Not reported: stopped commands, and ones whose end was read with `process_output`. A notice is never the user's words: auto mode's check, titles and turn counts skip it. |
 | Process tools | pigeon-tools/processes.rs | `process_output {id, all?, filter?}` (new output since the last read, status, exit code), `process_stop {id}`, `process_list`; none ask (the agent started the processes). `AgentEvent::Process`. |
 | LSP client | pigeon-lsp | Content-Length framing (`framing.rs`, shared with DAP); `LspClient` (initialize, didOpen/didChange/didSave, `workspace/configuration` answered from settings, publishDiagnostics with per-file generations). `LspHub`: built-in servers rust-analyzer, typescript-language-server, pyright, gopls, clangd plus `[lsp.servers.<name>]`; started on first use per file type; up to 3 restarts. |
 | Diagnostics after edits | `CodeIntel::after_write` | `write_file`/`edit_file` wait for the server's report (until it settles; longer while a new server indexes, `[lsp] diagnostics_wait_ms`, default 1500) and append new problems (first 20) or "No problems left". `AgentEvent::Diagnostics`. |
@@ -544,7 +564,7 @@ Not verified: live screenshots and input on a real screen; macOS and Windows bac
 
 | Piece | Where | Notes |
 |---|---|---|
-| Context windows | pigeon-providers/limits.rs, pigeon-config `model_context_window` | `[models."p:m"] context_window`, then the provider (Ollama: the server's effective `num_ctx`, 4096 by default; Gemini `inputTokenLimit`; OpenAI-style `context_length` / `max_input_tokens`), then a table, then 32k. Remembered so `pricing::context_window` (TUI meter, MCP deferral) sees it; refreshed on model switch. |
+| Context windows | pigeon-providers/limits.rs, pigeon-config `model_context_window` | `[models."p:m"] context_window`, then the provider (Ollama: the server's effective `num_ctx`, 4096 by default; Gemini `inputTokenLimit`; OpenAI-style `context_length` / `max_input_tokens`), then a table, then 128k (a guess: warned once per model, shown as `~` in the TUI meter, lowered when the provider rejects a request as too long). Compaction that frees too little is held off (to 95% of a known window, or until an overflow error for a guess) instead of repeating every step. Remembered so `pricing::context_window` (TUI meter, MCP deferral) sees it; refreshed on model switch. |
 | Compaction | pigeon-core/compact.rs, `Agent::compact` | Before each model call at `[compaction] threshold` (0.85) of the window, and once after a context-length error. Keeps the last `keep_recent_turns` (2) user turns; within one long turn, the last steps (never splitting a call from its result). The summary request uses the normal system prompt and tools (cached prefix reused) plus a summary prompt; the text is not streamed to the UI. The summary goes in front of the kept messages with the list of files read (the read set is cleared, so they are re-read before edits). Session record `Compact { messages }` replaces history on load. `AgentEvent::Compacted`; `/compact [instructions]`, `agents.compact`, a desktop Compact button. A failed automatic attempt isn't retried until the conversation grows. |
 | Prompt caching | agent.rs `prune_images`, anthropic.rs | Image pruning moves in steps of keep/2 so old messages stay identical; `[providers.<name>] cache_ttl = "1h"` (Anthropic); `/context` shows the session's cache-hit rate. Anthropic already had tool, system and automatic conversation caching. |
 | Memory | pigeon-core/memory.rs, pigeon-tools/memory.rs | Project folder `<data>/memory/<project key>`, global `<config>/memory`; one file per memory (frontmatter name, description, type user/feedback/project/reference) and a `MEMORY.md` index (one line per memory). Both indexes (200 lines each) and guidance go into the system prompt; the folders are read roots. `memory` tool (save/read/delete/list; Read kind). `# note`: TUI asks project memory / global memory / PIGEON.md, saves without a model call and tells the running conversation; desktop saves to project memory. `/memory`, `pigeon memory list|show|add|rm`, `memory.list/add/delete`, desktop Memory tab. Instruction files also load `~/.claude/CLAUDE.md`; `@path` imports (relative or `~/`, 5 levels, once each, not in code blocks). |
@@ -554,3 +574,23 @@ Not verified: live screenshots and input on a real screen; macOS and Windows bac
 
 Verified live with qwen-plus: compaction mid-task (20k window, threshold 0.5) kept a fact that existed only in the summary; memories saved by the CLI were used by a new session and the agent saved one itself; a PreToolUse hook blocked `rm -rf` and a Stop hook made the agent list files before finishing; a 6k per-agent budget stopped the run, and `pigeon usage` reported it.
 
+---
+
+## 21. Tickets (built 2026-11-29)
+
+Plan: `docs/plans/tickets-plan.md`.
+
+| Piece | Where | Notes |
+|---|---|---|
+| Plans | pigeon-core/plan.rs, pigeon-tools/plan.rs, `Agent::offer_plan` | `submit_plan` (Plan only mode and the `plan` sub-agent): title, complete plan, steps with key, details, files, `depends_on`, blockers, acceptance, sub-steps. Checked (keys, cycles, paths inside the project); always ends in a verification step after everything. A checklist or plan-mode `todo_write` becomes a plan too, one step after another. Offered only when a turn ends normally and the agent didn't go on to do the work. The id stays while it's discussed, the revision grows; `Record::Plan` / `PlanApproved`. |
+| Store | pigeon-tickets | SQLite `<data>/tickets.db`, written by pigeond only. Main ticket (complete plan), step tickets, sub-step tickets, numbered per project. Stored: open, starting, running, needs_you, done, cancelled. Blocked and Ready are worked out. A cancelled step counts as not needed. |
+| Approval | pigeond `tickets.approve` | Names id and revision; refused while the session works. Nothing exists before it. |
+| Scheduler | pigeon-daemon/scheduler.rs | One session per step. Starts when dependencies are done, no blocker is open, files don't overlap a running ticket's (none listed = runs alone, and isn't starved) and fewer than 3 run in the project. Claim with a run id, create the session, link it, then send. |
+| Done | `ticket_settled` | Only when the turn ended normally, nothing is queued, every sub-step was reported with `ticket_update` and the run is current. Otherwise Needs you, with the reason; nothing that depends on it starts. Sessions that forget are reminded, then get a turn in which `ticket_update` is the only tool. `AgentStatus::Done` isn't used: it covers cut-off answers too. |
+| A ticket's session | `instructions` | In the system prompt, so compaction keeps it. Mode (ask first or accept edits) and model are fixed on the run, also on resume; never bypass. No install offers, no background commands. Writing to the session continues a ticket that needs the user. |
+| Safety in one folder | `FileClaims`, `command_lock` in `ToolCtx` | `write_file`/`edit_file` refuse a file another running ticket has (by where the path leads); a free one is claimed until the run ends. Commands of ticket sessions run one at a time per project, locked after approval. |
+| Surfaces | desktop Tickets board and plan card, TUI `/plan` `/tickets`, `pigeon tickets` | |
+
+Limits: a shell command can still change any file, and a build can see another step's half-finished work (worktrees or the sandbox would fix that). Whether a sub-step is really finished is the session's own word; the verification step is the check on it.
+
+Verified live with qwen-plus: planning with correct dependencies, approval in the TUI, and a four-step plan worked through in parallel to a working result. qwen-plus sometimes writes its report as text instead of calling the tool; when the reminders don't help the ticket waits for the user. Not verified: the board in the running desktop app; macOS and Windows.

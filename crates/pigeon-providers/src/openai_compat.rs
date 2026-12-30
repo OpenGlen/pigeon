@@ -110,7 +110,7 @@ pub fn to_messages(msgs: &[Message]) -> Vec<Value> {
                                 images.extend(imgs.iter().map(image_part));
                             }
                         }
-                        Block::Text { text: t } => text.push(t.clone()),
+                        Block::Text { text: t } | Block::Notice { text: t } => text.push(t.clone()),
                         Block::Image(i) => images.push(image_part(i)),
                         _ => {}
                     }

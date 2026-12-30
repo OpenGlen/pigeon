@@ -29,8 +29,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libfreetype-dev libfontconfig-dev libxcb1-dev libvulkan-dev
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets --keep-going -- -D warnings
+      # Every failure in one run, also when clippy found something.
+      - run: cargo test --workspace --no-fail-fast
+        if: ${{ !cancelled() }}
       - name: Build the desktop app with X11 too (Linux)
         if: runner.os == 'Linux'
         run: cargo build -p pigeon-gui --features x11

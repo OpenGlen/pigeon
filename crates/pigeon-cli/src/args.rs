@@ -22,7 +22,7 @@ pub struct Args {
     #[arg(short, long)]
     pub model: Option<String>,
 
-    /// Permission mode: default, accept-edits, plan, bypass
+    /// Permission mode: default, accept-edits, auto, plan, bypass
     #[arg(long)]
     pub mode: Option<String>,
 
@@ -143,11 +143,66 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: Option<ApprovalsCmd>,
     },
+    /// Trust this project's own settings (.pigeon/config.toml, .mcp.json) as they are
+    Trust {
+        /// Only show what they ask for
+        #[arg(long)]
+        show: bool,
+        /// Stop trusting them
+        #[arg(long)]
+        revoke: bool,
+    },
+    /// Tickets: approved plans, their steps and where they stand
+    Tickets {
+        #[command(subcommand)]
+        cmd: Option<TicketsCmd>,
+    },
     /// Questions sessions asked you (ask_user)
     Questions {
         #[command(subcommand)]
         cmd: Option<QuestionsCmd>,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum TicketsCmd {
+    /// This project's tickets (the default)
+    List {
+        /// Every project
+        #[arg(long)]
+        all: bool,
+        /// Finished plans too
+        #[arg(long)]
+        done: bool,
+    },
+    /// A ticket with everything about it; a main ticket shows its complete plan
+    Show { number: String },
+    /// Work on a main ticket (its steps as they become ready) or on one step
+    Start {
+        number: String,
+        /// Edit files without asking (commands still ask)
+        #[arg(long)]
+        accept_edits: bool,
+        #[arg(short, long)]
+        model: Option<String>,
+    },
+    /// Start no more steps
+    Pause {
+        number: String,
+        /// Stop the sessions at work too
+        #[arg(long)]
+        stop: bool,
+    },
+    /// Go on with a ticket that needs you, in its latest session
+    Continue { number: String },
+    /// Mark a ticket done (and what's under it)
+    Done { number: String },
+    /// Open a ticket again
+    Reopen { number: String },
+    /// Cancel a ticket (nothing waits for it any more)
+    Cancel { number: String },
+    /// Say that a ticket's blockers are out of the way
+    Resolve { number: String },
 }
 
 #[derive(Subcommand, Debug)]

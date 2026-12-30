@@ -8,6 +8,8 @@ pub enum Mode {
     #[default]
     Default,
     AcceptEdits,
+    /// Edits run; what else would ask goes to a model check first (`auto.rs`).
+    Auto,
     Plan,
     Bypass,
 }
@@ -17,15 +19,47 @@ impl Mode {
         match self {
             Mode::Default => "default",
             Mode::AcceptEdits => "accept-edits",
+            Mode::Auto => "auto",
             Mode::Plan => "plan",
             Mode::Bypass => "bypass",
+        }
+    }
+    pub const ALL: [Mode; 5] = [
+        Mode::Default,
+        Mode::AcceptEdits,
+        Mode::Auto,
+        Mode::Plan,
+        Mode::Bypass,
+    ];
+
+    /// The mode's name as people read it.
+    pub const fn title(&self) -> &'static str {
+        match self {
+            Mode::Default => "Ask first",
+            Mode::AcceptEdits => "Accept edits",
+            Mode::Auto => "Auto",
+            Mode::Plan => "Plan only",
+            Mode::Bypass => "Don't ask",
+        }
+    }
+    /// What the mode means, in a few words.
+    pub const fn about(&self) -> &'static str {
+        match self {
+            Mode::Default => "Asks before edits, commands and web requests",
+            Mode::AcceptEdits => "Edits files freely; asks before commands and web requests",
+            Mode::Auto => {
+                "Edits files freely; a model check runs safe steps and asks about the rest"
+            }
+            Mode::Plan => "Reads and plans; changes nothing",
+            Mode::Bypass => "Does everything without asking",
         }
     }
     /// Next mode for Shift+Tab. Bypass is never entered by cycling.
     pub fn next(&self) -> Mode {
         match self {
             Mode::Default => Mode::AcceptEdits,
-            Mode::AcceptEdits => Mode::Plan,
+            Mode::AcceptEdits => Mode::Auto,
+            Mode::Auto => Mode::Plan,
             Mode::Plan => Mode::Default,
             Mode::Bypass => Mode::Default,
         }
@@ -38,11 +72,12 @@ impl std::str::FromStr for Mode {
         Ok(match s {
             "default" => Mode::Default,
             "accept-edits" | "acceptEdits" | "accept_edits" => Mode::AcceptEdits,
+            "auto" => Mode::Auto,
             "plan" => Mode::Plan,
             "bypass" => Mode::Bypass,
             _ => {
                 return Err(format!(
-                    "unknown mode '{s}' (default, accept-edits, plan, bypass)"
+                    "unknown mode '{s}' (default, accept-edits, auto, plan, bypass)"
                 ));
             }
         })
@@ -171,6 +206,7 @@ impl std::str::FromStr for DesktopRule {
 pub struct DesktopPolicy {
     pub default: (DesktopRule, DesktopRule),
     pub accept_edits: (DesktopRule, DesktopRule),
+    pub auto: (DesktopRule, DesktopRule),
     pub plan: (DesktopRule, DesktopRule),
     pub bypass: (DesktopRule, DesktopRule),
 }
@@ -181,6 +217,7 @@ impl Default for DesktopPolicy {
         Self {
             default: (Ask, Ask),
             accept_edits: (Allow, Once),
+            auto: (Allow, Once),
             plan: (Allow, Deny),
             bypass: (Allow, Allow),
         }
@@ -192,11 +229,12 @@ impl DesktopPolicy {
         match mode {
             Mode::Default => self.default,
             Mode::AcceptEdits => self.accept_edits,
+            Mode::Auto => self.auto,
             Mode::Plan => self.plan,
             Mode::Bypass => self.bypass,
         }
     }
-    /// Change one mode's cells (`mode` as in config: default, accept_edits, plan, bypass).
+    /// Change one mode's cells (`mode` as in config: default, accept_edits, auto, plan, bypass).
     pub fn set(
         &mut self,
         mode: &str,
@@ -206,6 +244,7 @@ impl DesktopPolicy {
         let cell = match mode.replace('-', "_").as_str() {
             "default" => &mut self.default,
             "accept_edits" => &mut self.accept_edits,
+            "auto" => &mut self.auto,
             "plan" => &mut self.plan,
             "bypass" => &mut self.bypass,
             o => return Err(format!("unknown mode '{o}' in [desktop.permissions]")),
@@ -286,7 +325,9 @@ impl PermissionState {
         }
         match kind {
             ToolKind::Read => Verdict::Allow,
-            ToolKind::Write if self.mode == Mode::AcceptEdits => Verdict::Allow,
+            ToolKind::Write if matches!(self.mode, Mode::AcceptEdits | Mode::Auto) => {
+                Verdict::Allow
+            }
             _ => Verdict::Ask,
         }
     }
@@ -431,6 +472,15 @@ mod tests {
             p(Mode::AcceptEdits).check("shell", Execute, "ls", false),
             Verdict::Ask
         );
+        // Auto edits; commands go to the check, which starts from "ask".
+        let auto = p(Mode::Auto);
+        assert_eq!(auto.check("edit_file", Write, "a", false), Verdict::Allow);
+        assert_eq!(auto.check("edit_file", Write, "/x", true), Verdict::Ask);
+        assert_eq!(auto.check("shell", Execute, "ls", false), Verdict::Ask);
+        for m in Mode::ALL {
+            assert_eq!(m.label().parse::<Mode>(), Ok(m));
+            assert_ne!(m.next(), Mode::Bypass);
+        }
         assert!(matches!(
             p(Mode::Plan).check("edit_file", Write, "a", false),
             Verdict::Deny(_)

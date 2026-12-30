@@ -270,6 +270,12 @@ impl Render for ApprovalsView {
                                     )
                                     .child(format!("{}:{}", r.tool, r.subject)),
                             )
+                            .children(r.reason.as_ref().map(|why| {
+                                h_flex()
+                                    .gap(px(14.))
+                                    .child(div().w(px(110.)).text_color(t.muted).child("Auto mode"))
+                                    .child(div().flex_1().text_color(t.yellow).child(why.clone()))
+                            }))
                             .child(if r.outside_project {
                                 h_flex()
                                     .gap(px(14.))

@@ -42,10 +42,10 @@ fn native(text: &str) -> Option<&'static str> {
     }
     #[cfg(windows)]
     {
-        if let Ok(mut c) = arboard::Clipboard::new() {
-            if c.set_text(text.to_string()).is_ok() {
-                return Some("clipboard");
-            }
+        if let Ok(mut c) = arboard::Clipboard::new()
+            && c.set_text(text.to_string()).is_ok()
+        {
+            return Some("clipboard");
         }
         return None;
     }

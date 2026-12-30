@@ -31,6 +31,12 @@ pub enum Block {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<crate::image::ImageRef>,
     },
+    /// Something Pigeon tells the model between the user's messages, e.g. that a
+    /// background command finished. May quote command output, so it never counts
+    /// as the user's own words.
+    Notice {
+        text: String,
+    },
     /// An image the user attached.
     Image(crate::image::ImageRef),
     /// Provider-specific block replayed unchanged to the provider that produced it
@@ -93,7 +99,7 @@ impl Message {
         self.content
             .iter()
             .map(|b| match b {
-                Block::Text { text } => text.len(),
+                Block::Text { text } | Block::Notice { text } => text.len(),
                 Block::ToolCall { input, name, .. } => name.len() + input.to_string().len(),
                 Block::ToolResult { output, images, .. } => {
                     output.len()

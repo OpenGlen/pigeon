@@ -31,6 +31,9 @@ pub struct ApprovalRequest {
     pub subject: String,
     pub preview: Option<Preview>,
     pub outside_project: bool,
+    /// Why the automatic check (auto mode) left this to the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// Answers permission questions. Without one, the agent emits
@@ -50,6 +53,8 @@ pub struct PermissionAsk {
     pub summary: String,
     pub preview: Option<Preview>,
     pub outside_project: bool,
+    /// Why the automatic check (auto mode) left this to the user.
+    pub reason: Option<String>,
     reply: Arc<Mutex<Option<oneshot::Sender<PermissionReply>>>>,
 }
 
@@ -71,6 +76,7 @@ impl PermissionAsk {
                 summary,
                 preview,
                 outside_project,
+                reason: None,
                 reply: Arc::new(Mutex::new(Some(tx))),
             },
             rx,
@@ -244,6 +250,8 @@ pub enum AgentEvent {
     Error(String),
     /// The agent's task list changed (`todo_write`).
     Todos(Vec<crate::services::Todo>),
+    /// A finished plan for the user to approve (replaces an earlier revision).
+    Plan(Box<crate::plan::PlanDraft>),
     /// The model asks the user something; reply through the ask (TUI).
     Question(QuestionAsk),
     /// A question was answered (here or in another window).
@@ -350,6 +358,7 @@ impl AgentEvent {
                 "type":"turn_finished","stop":stop.label(),"ms":duration_ms}),
             AgentEvent::Error(e) => json!({"type":"error","message":e}),
             AgentEvent::Todos(t) => json!({"type":"todos","todos":t}),
+            AgentEvent::Plan(p) => json!({"type":"plan","plan":p}),
             AgentEvent::Process(p) => json!({"type":"process","process":p}),
             AgentEvent::Diagnostics(d) => json!({"type":"diagnostics","items":d}),
             AgentEvent::Debug(d) => json!({"type":"debug","debug":d}),
@@ -436,6 +445,7 @@ impl AgentEvent {
             "warning" => AgentEvent::Warning(s("message")),
             "error" => AgentEvent::Error(s("message")),
             "todos" => AgentEvent::Todos(serde_json::from_value(v.get("todos")?.clone()).ok()?),
+            "plan" => AgentEvent::Plan(serde_json::from_value(v.get("plan")?.clone()).ok()?),
             "process" => {
                 AgentEvent::Process(serde_json::from_value(v.get("process")?.clone()).ok()?)
             }
@@ -495,6 +505,7 @@ impl AgentEvent {
             AgentEvent::TurnFinished { .. } => "TurnFinished",
             AgentEvent::Error(_) => "Error",
             AgentEvent::Todos(_) => "Todos",
+            AgentEvent::Plan(_) => "Plan",
             AgentEvent::Process(_) => "Process",
             AgentEvent::Diagnostics(_) => "Diagnostics",
             AgentEvent::Debug(_) => "Debug",
@@ -616,6 +627,11 @@ mod json_tests {
                 variables: vec![("x".into(), "1".into())],
                 exit_code: None,
             }),
+            AgentEvent::Plan(Box::new(crate::plan::PlanDraft {
+                id: "p".into(),
+                title: "t".into(),
+                ..Default::default()
+            })),
             AgentEvent::Todos(vec![crate::services::Todo::new(
                 "a",
                 crate::services::TodoStatus::InProgress,

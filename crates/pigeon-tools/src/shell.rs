@@ -86,6 +86,12 @@ impl Tool for Shell {
             .get("run_in_background")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let unattended = ctx.settings.contains_key(pigeon_core::tool::UNATTENDED);
+        if unattended && background {
+            return ToolOutput::error(
+                "Commands can't be left running while you work on a ticket. Run it to its end, or do without it.",
+            );
+        }
         let proc = match ctx.processes.start(
             &ctx.executor,
             &command,
@@ -97,15 +103,26 @@ impl Tool for Shell {
             Ok(p) => p,
             Err(e) => return ToolOutput::error(format!("could not run the command: {e:#}")),
         };
+        // Only the main agent hears about it, and only where it is started again.
+        let told = if ctx.processes.wakes() && !ctx.subagent {
+            "\nYou get a message when it ends, so don't poll or sleep until then."
+        } else {
+            ""
+        };
         if background {
             return ToolOutput::ok(format!(
-                "Started in the background as {id}. Output is written to {log}.\nRead new output with process_output {{\"id\": \"{id}\"}}; stop it with process_stop.",
+                "Started in the background as {id}. Output is written to {log}.{told}\nRead new output with process_output {{\"id\": \"{id}\"}}; stop it with process_stop.",
                 id = proc.id,
                 log = proc.log.display()
             ))
             .with_summary(format!("background {}", proc.id));
         }
-        let outcome = proc.wait(Duration::from_secs(timeout), &ctx.cancel).await;
+        let limit = Duration::from_secs(timeout);
+        let outcome = if unattended {
+            proc.wait(limit, &ctx.cancel).await
+        } else {
+            proc.wait_or_detach(limit, &ctx.cancel).await
+        };
         let (stdout, stderr_raw) = proc.streams();
         let (stderr, final_cwd) = crate::executor::split_marker(&stderr_raw);
         if let Some(c) = &final_cwd
@@ -135,14 +152,28 @@ impl Tool for Shell {
                 s.push_str("\n[cancelled by the user]");
                 (true, "cancelled".to_string())
             }
+            pigeon_core::process::Wait::TimedOut if unattended => {
+                proc.stop();
+                ctx.processes.forget(&proc.id);
+                s.push_str(&format!("\n[stopped after {timeout} s]"));
+                (true, format!("stopped after {timeout} s"))
+            }
             pigeon_core::process::Wait::TimedOut => {
                 // Like a background process from now on.
                 ctx.processes.move_to_background(&proc);
                 s.push_str(&format!(
-                    "\n[still running after {timeout} s; it continues in the background as {id}. Read more with process_output {{\"id\": \"{id}\"}}, or stop it with process_stop]",
+                    "\n[still running after {timeout} s; it continues in the background as {id}.{told} Read more with process_output {{\"id\": \"{id}\"}}, or stop it with process_stop]",
                     id = proc.id
                 ));
                 (false, format!("background {} after {timeout} s", proc.id))
+            }
+            pigeon_core::process::Wait::Detached => {
+                ctx.processes.move_to_background(&proc);
+                s.push_str(&format!(
+                    "\n[the user moved this command to the background; it keeps running as {id}. Go on with what doesn't depend on it.{told} Read more with process_output {{\"id\": \"{id}\"}}, or stop it with process_stop]",
+                    id = proc.id
+                ));
+                (false, format!("background {}", proc.id))
             }
             pigeon_core::process::Wait::Exited(code) => {
                 ctx.processes.forget(&proc.id);
@@ -153,6 +184,8 @@ impl Tool for Shell {
         };
         if let Some(c) = &final_cwd
             && *c != cwd
+            // The same folder through a symlink isn't a change.
+            && c.canonicalize().ok() != cwd.canonicalize().ok()
         {
             s.push_str(&format!("\n[working directory is now {}]", c.display()));
         }
@@ -182,6 +215,15 @@ mod tests {
         assert!(out.content.contains("hi") && out.content.contains("exit code 0"));
         let out = Shell.call(json!({"command":"pwd"}), &c).await;
         assert!(out.content.contains("/sub"), "{}", out.content);
+        // A folder reached through a symlink (macOS's temp folder) hasn't changed.
+        std::os::unix::fs::symlink(d.path().join("sub"), d.path().join("link")).unwrap();
+        let c = ToolCtx::new(d.path().join("link"), Arc::new(HostExecutor::new()));
+        let out = Shell.call(json!({"command":"cd \"$(pwd -P)\""}), &c).await;
+        assert!(
+            !out.content.contains("working directory"),
+            "{}",
+            out.content
+        );
         let out = Shell.call(json!({"command":"false"}), &c).await;
         assert!(out.is_error && out.content.contains("exit code 1"));
     }

@@ -76,6 +76,8 @@ pub enum Route {
     /// A live session.
     Agent(String),
     Approvals,
+    /// The current project's tickets.
+    Board,
     /// A saved session, read-only (with "Continue this session").
     Replay(String),
     Settings,
@@ -87,6 +89,7 @@ impl Route {
             Route::Home => "Start",
             Route::Agent(_) | Route::Replay(_) => "Sessions",
             Route::Approvals => "Approvals",
+            Route::Board => "Tickets",
             Route::Settings => "Settings",
         }
     }
@@ -143,6 +146,7 @@ pub struct Shell {
     approvals: Entity<ApprovalsView>,
     approvals_focus: FocusHandle,
     replay: Option<Entity<ReplayView>>,
+    board: Entity<crate::views::kanban::BoardView>,
     settings: Entity<SettingsView>,
     palette: Option<Entity<PaletteView>>,
     /// Project groups showing all their earlier sessions.
@@ -212,6 +216,27 @@ impl Shell {
             },
         )
         .detach();
+        let board = {
+            let st = store.clone();
+            cx.new(|cx| crate::views::kanban::BoardView::new(st, cx))
+        };
+        cx.subscribe_in(
+            &board,
+            window,
+            |this, _, ev: &crate::views::kanban::BoardEvent, window, cx| {
+                let crate::views::kanban::BoardEvent::OpenSession { agent, path } = ev;
+                // Live sessions open; ended ones are shown read-only.
+                let live = agent
+                    .clone()
+                    .filter(|a| this.store.read(cx).agent(a).is_some());
+                match (live, path) {
+                    (Some(a), _) => this.open_agent(a, window, cx),
+                    (None, Some(p)) => this.open_replay(p.clone(), cx),
+                    _ => {}
+                }
+            },
+        )
+        .detach();
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
         // Expire toasts.
         cx.spawn(async move |this, cx| {
@@ -241,6 +266,7 @@ impl Shell {
             approvals,
             approvals_focus: cx.focus_handle(),
             replay: None,
+            board,
             settings,
             palette: None,
             expanded: HashSet::new(),
@@ -280,10 +306,22 @@ impl Shell {
             Route::Approvals => window.focus(&self.approvals_focus, cx),
             Route::Settings => self.settings.update(cx, |v, cx| v.refresh(cx)),
             Route::Home => self.store.update(cx, |s, cx| s.refresh_history(cx)),
+            Route::Board => {
+                let p = self.current_project(cx);
+                self.board.update(cx, |b, cx| b.show(p, cx));
+            }
             _ => {}
         }
         self.route = route;
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn open_board(&mut self, ticket: Option<i64>, window: &mut Window, cx: &mut Context<Self>) {
+        self.go(Route::Board, window, cx);
+        if let Some(id) = ticket {
+            self.board.update(cx, |b, _| b.open_ticket(id));
+        }
     }
 
     fn settings_at(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
@@ -422,10 +460,11 @@ impl Shell {
 
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cmd = |icon, label: &str, hint: &str, action| Item {
-            group: "Commands",
+            group: "Commands".into(),
             icon,
             label: label.into(),
             hint: hint.into(),
+            current: false,
             action,
         };
         let mut items = vec![
@@ -441,6 +480,12 @@ impl Shell {
                 "Go to Approvals",
                 "Ctrl 2",
                 Action::Go(Route::Approvals),
+            ),
+            cmd(
+                IconName::LayoutDashboard,
+                "Tickets",
+                "",
+                Action::Go(Route::Board),
             ),
             cmd(
                 IconName::Settings,
@@ -482,10 +527,11 @@ impl Shell {
         }
         for k in self.store.read(cx).skills.iter().filter(|k| k.enabled) {
             items.push(Item {
-                group: "Skills",
+                group: "Skills".into(),
                 icon: IconName::Star,
                 label: format!("Skill: {}", k.name),
                 hint: k.description.chars().take(60).collect(),
+                current: false,
                 action: Action::Skill(k.name.clone()),
             });
         }
@@ -516,17 +562,18 @@ impl Shell {
         let store = self.store.read(cx);
         for a in &store.agents {
             items.push(Item {
-                group: "Sessions",
+                group: "Sessions".into(),
                 icon: IconName::Bot,
                 label: a.title.clone(),
                 hint: format!("{} · {}", group_name(&a.project), status_label(a.status))
                     .to_lowercase(),
+                current: false,
                 action: Action::OpenAgent(a.id.clone()),
             });
         }
         for s in store.sessions.iter().take(40) {
             items.push(Item {
-                group: "Earlier sessions",
+                group: "Earlier sessions".into(),
                 icon: IconName::BookOpen,
                 label: s.title.clone(),
                 hint: format!(
@@ -534,15 +581,17 @@ impl Shell {
                     group_name(&s.project),
                     crate::views::history::ago(&s.modified)
                 ),
+                current: false,
                 action: Action::Replay(s.path.clone()),
             });
         }
         for s in store.sessions.iter().take(10) {
             items.push(Item {
-                group: "Continue an earlier session",
+                group: "Continue an earlier session".into(),
                 icon: IconName::Play,
                 label: s.title.clone(),
                 hint: group_name(&s.project),
+                current: false,
                 action: Action::Resume(s.path.clone()),
             });
         }
@@ -556,7 +605,7 @@ impl Shell {
         );
     }
 
-    fn open_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let agent = match &self.route {
             Route::Agent(id) => Some(id.clone()),
             _ => None,
@@ -566,51 +615,53 @@ impl Shell {
             Some(id) => store.agent(id).map(|a| a.model.clone()),
             None => store.settings.as_ref().and_then(|s| s.model.clone()),
         };
-        let models = store.all_models();
         let loading = store.providers.is_empty();
+        let mut items: Vec<Item> = Vec::new();
+        let row = |group: &str, label: String, hint: &str, model: &str| Item {
+            group: group.to_string(),
+            icon: IconName::Bot,
+            label,
+            hint: hint.to_string(),
+            current: current.as_deref() == Some(model),
+            action: Action::SetModel {
+                agent: agent.clone(),
+                model: model.to_string(),
+            },
+        };
+        for p in &store.providers {
+            for m in &p.models {
+                items.push(row(
+                    &p.label,
+                    pigeon_core::model_title(m),
+                    m,
+                    &format!("{}:{m}", p.name),
+                ));
+            }
+        }
+        // The model in use is always there, also when no provider lists it.
+        if let Some(c) = current.as_deref().filter(|c| !c.is_empty())
+            && !items.iter().any(|i| i.current)
+        {
+            let name = pigeon_core::model_name(c);
+            items.insert(0, row("Current", name, c, c));
+        }
+        // Keeps the session id for typed entries even when nothing is listed.
+        if items.is_empty() {
+            items.push(row("", "Automatic".into(), "the first local model", ""));
+        }
         if loading {
             self.store.update(cx, |s, cx| s.refresh_providers(cx));
         }
-        let mut items: Vec<Item> = models
-            .into_iter()
-            .map(|m| Item {
-                group: "Models",
-                icon: IconName::Bot,
-                hint: if current.as_deref() == Some(m.as_str()) {
-                    "current".into()
-                } else {
-                    String::new()
-                },
-                action: Action::SetModel {
-                    agent: agent.clone(),
-                    model: m.clone(),
-                },
-                label: m,
-            })
-            .collect();
         let title = if agent.is_some() {
             "Model for this session"
         } else {
             "Default model"
         };
         let ph = if loading {
-            "Loading models… or type provider:model"
+            "Loading models…"
         } else {
-            "Filter models, or type provider:model"
+            "Search models"
         };
-        // Keep the session id for typed entries even when the list is empty.
-        if items.is_empty() {
-            items.push(Item {
-                group: "Models",
-                icon: IconName::Bot,
-                label: current.clone().unwrap_or_else(|| "no models listed".into()),
-                hint: "current".into(),
-                action: Action::SetModel {
-                    agent: agent.clone(),
-                    model: current.unwrap_or_default(),
-                },
-            });
-        }
         self.open_overlay(title, ph, items, true, window, cx);
     }
 
@@ -918,6 +969,9 @@ impl Shell {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.project = Some(p.clone());
                     this.switcher_open = false;
+                    if this.route == Route::Board {
+                        this.board.update(cx, |b, cx| b.show(p.clone(), cx));
+                    }
                     cx.notify();
                 }))
                 .child(ui::dot(dot))
@@ -1065,9 +1119,32 @@ impl Shell {
         match here {
             Some(g) if !g.live.is_empty() || !g.earlier.is_empty() => {
                 if !g.live.is_empty() {
-                    list = list.child(ui::section("Active"));
-                    for a in &g.live {
+                    let (tickets, own): (Vec<_>, Vec<_>) =
+                        g.live.iter().partition(|a| a.ticket.is_some());
+                    if !own.is_empty() {
+                        list = list.child(ui::section("Active"));
+                    }
+                    for a in own {
                         list = list.child(self.session_row(a, cx));
+                    }
+                    // Sessions of one plan stay together.
+                    let mut roots: BTreeMap<i64, Vec<&AgentInfo>> = BTreeMap::new();
+                    for a in tickets {
+                        if let Some(t) = &a.ticket {
+                            roots.entry(t.root).or_default().push(a);
+                        }
+                    }
+                    for (_, mut sessions) in roots {
+                        sessions.sort_by_key(|a| a.ticket.as_ref().map(|t| t.number));
+                        let title = sessions[0]
+                            .ticket
+                            .as_ref()
+                            .map(|t| t.root_title.clone())
+                            .unwrap_or_default();
+                        list = list.child(ui::section(title));
+                        for a in sessions {
+                            list = list.child(self.session_row(a, cx));
+                        }
                     }
                 }
                 if !g.earlier.is_empty() {
@@ -1146,6 +1223,18 @@ impl Shell {
                     .gap(px(2.))
                     .border_t_1()
                     .border_color(t.line)
+                    .child(
+                        self.side_link(
+                            "side-board",
+                            IconName::LayoutDashboard,
+                            "Tickets",
+                            self.route == Route::Board,
+                            None,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.go(Route::Board, window, cx)),
+                        ),
+                    )
                     .child(
                         self.side_link(
                             "side-approvals",
@@ -1485,6 +1574,7 @@ impl Render for Shell {
                 None => self.home(cx),
             },
             Route::Settings => self.settings.clone().into_any_element(),
+            Route::Board => self.board.clone().into_any_element(),
             Route::Approvals => div()
                 .size_full()
                 .key_context("Approvals")

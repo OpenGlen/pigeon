@@ -6886,6 +6886,7 @@ dependencies = [
  "pigeon-providers",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "toml 1.2.3+spec-1.1.0",
@@ -6933,6 +6934,7 @@ dependencies = [
  "pigeon-mcp",
  "pigeon-protocol",
  "pigeon-providers",
+ "pigeon-tickets",
  "pigeon-tools",
  "rusqlite",
  "serde",
@@ -6983,6 +6985,7 @@ dependencies = [
  "pigeon-core",
  "pigeon-hooks",
  "pigeon-protocol",
+ "pigeon-tickets",
  "serde",
  "serde_json",
  "tokio",
@@ -7085,6 +7088,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pigeon-tickets"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "pigeon-core",
+ "pigeon-protocol",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "pigeon-tools"
 version = "0.1.0"
 dependencies = [
@@ -7098,6 +7115,7 @@ dependencies = [
  "htmd",
  "ignore",
  "libc",
+ "pigeon-config",
  "pigeon-core",
  "regex",
  "reqwest",
@@ -7129,6 +7147,7 @@ dependencies = [
  "pigeon-mcp",
  "pigeon-protocol",
  "pigeon-providers",
+ "pigeon-tools",
  "pulldown-cmark",
  "ratatui",
  "ratatui-textarea",

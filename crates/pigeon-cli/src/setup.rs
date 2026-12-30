@@ -51,6 +51,7 @@ pub fn find_session(dirs: &Dirs, cwd: &Path, id: &str) -> Result<PathBuf> {
 
 pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> Result<Built> {
     let loaded = pigeon_config::load(&dirs, &cwd)?;
+    let untrusted = loaded.untrusted;
     let cfg = loaded.config;
     let mut runtime = Runtime::new(cfg.clone(), dirs.clone());
     runtime.record = args.record.clone();
@@ -221,6 +222,7 @@ pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> 
         subagent: false,
         budget: cfg.budget.budget(),
         context_window: runtime.context_window(&label).await,
+        context_window_guessed: pigeon_config::pricing::window_guessed(&label),
         compaction: {
             let (auto, threshold, keep_recent_turns) = pigeon_config::compaction(&cfg);
             pigeon_core::compact::CompactSettings {
@@ -260,7 +262,13 @@ pub async fn build(args: &Args, dirs: Dirs, cwd: PathBuf, interactive: bool) -> 
     if !hookset.is_empty() {
         agent.hooks = Some(Arc::new(hookset));
     }
-    for n in hook_notes {
+    let trust_note = (!untrusted.is_empty()).then(|| {
+        format!(
+            "This project's own settings aren't trusted, so they only restrict. They ask for:\n{}\nRun `pigeon trust` here to use them.",
+            untrusted.iter().map(|u| format!("  {u}")).collect::<Vec<_>>().join("\n")
+        )
+    });
+    for n in hook_notes.into_iter().chain(trust_note) {
         let _ = agent
             .event_sender()
             .send(pigeon_core::AgentEvent::Warning(n));

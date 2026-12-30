@@ -245,6 +245,10 @@ async fn run_child(
     // Tools: the parent's, narrowed by the definition, never `task` (one level deep).
     let tools = parent.tools.filtered(|n| {
         n != "task"
+            // A ticket is reported on by the session that has it.
+            && n != "ticket_update"
+            // Planning is for sub-agents that list the tool.
+            && (n != pigeon_core::plan::SUBMIT_PLAN || def.tools.is_some())
             && def
                 .tools
                 .as_ref()
@@ -252,6 +256,7 @@ async fn run_child(
     });
     let mut cctx = parent.ctx.clone();
     cctx.agent_id = format!("{}/{}", parent.ctx.agent_id, def.name);
+    cctx.subagent = true;
     cctx.read_files = Arc::new(Mutex::new(Default::default()));
     let cwd = parent.ctx.cwd.lock().unwrap().clone();
     cctx.cwd = Arc::new(Mutex::new(cwd));
@@ -339,6 +344,7 @@ async fn run_child(
     });
     let stop = child.run(prompt, ctx.cancel.clone()).await;
     let answer = last_answer(&child.messages);
+    let submitted = child.plan.take();
     drop(child);
     let (steps, usage) = fwd.await.unwrap_or_default();
     let tokens = usage.input + usage.output + usage.cache_read;
@@ -359,17 +365,23 @@ async fn run_child(
     } else {
         answer
     };
-    // The plan sub-agent's checklist becomes this session's plan list.
-    if def.name == "plan" {
+    // The plan sub-agent's plan becomes this session's, for the user to approve.
+    if def.name == "plan"
+        && stop == pigeon_core::StopReason::EndTurn
+        && let Some(s) = &ctx.services
+    {
         let todos = pigeon_core::checklist_from_markdown(&text);
-        if !todos.is_empty()
-            && let Some(s) = &ctx.services
-        {
+        let plan = submitted.or_else(|| {
+            pigeon_core::plan::PlanDraft::from_checklist(description, &text, &todos).ok()
+        });
+        if let Some(plan) = plan {
+            let todos = plan.todos();
             s.emit(pigeon_core::AgentEvent::Todos(todos.clone()));
             s.record(pigeon_core::session::Record::Todos { todos });
+            s.propose_plan(plan);
             text.push_str(
-                "\n\n(Pigeon put this checklist in the session's task list. Keep it current with todo_write, \
-                 including the subtasks, as you work.)",
+                "\n\n(Pigeon put this plan in the session's task list and offers it to the user for approval when your turn \
+                 ends. If you were asked to carry it out now, go on and keep the list current with todo_write, including the subtasks.)",
             );
         }
     }

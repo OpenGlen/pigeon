@@ -111,7 +111,9 @@ pub fn to_messages(msgs: &[Message]) -> Vec<Value> {
                 .content
                 .iter()
                 .map(|b| match b {
-                    Block::Text { text } => json!({"type": "text", "text": text}),
+                    Block::Text { text } | Block::Notice { text } => {
+                        json!({"type": "text", "text": text})
+                    }
                     Block::ToolCall {
                         id, name, input, ..
                     } => json!({"type": "tool_use", "id": id, "name": name, "input": input}),

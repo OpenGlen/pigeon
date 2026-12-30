@@ -169,7 +169,16 @@ pub struct ModelRow {
     pub detail: String,
     pub pick: Option<String>,
     pub header: bool,
+    /// The model in use.
+    pub current: bool,
 }
+
+pub const PLAN_CHOICES: [&str; 4] = [
+    "Create tickets",
+    "Create and start (asks before edits and commands)",
+    "Create and start (edits files freely, asks before commands)",
+    "Keep planning",
+];
 
 pub enum Overlay {
     Models(ModelPicker),
@@ -184,7 +193,15 @@ pub enum Overlay {
     Modes {
         sel: usize,
     },
+    Skills {
+        filter: String,
+        sel: usize,
+    },
     BypassConfirm {
+        sel: usize,
+    },
+    /// A finished plan: make tickets of it?
+    Plan {
         sel: usize,
     },
     /// `# note`: where to save it.
@@ -210,6 +227,12 @@ pub struct Popup {
 pub const COMMANDS: &[(&str, &str)] = &[
     ("/model", "switch model or provider"),
     ("/mode", "change permission mode"),
+    ("/plan", "the plan waiting for approval"),
+    ("/tickets", "this project's tickets"),
+    (
+        "/skills",
+        "skills for this project: start one, switch them on or off",
+    ),
     ("/theme", "change theme"),
     ("/resume", "open a previous session"),
     (
@@ -260,7 +283,6 @@ pub struct App {
     pub runtime: Arc<Runtime>,
     pub dirs: Dirs,
     pub cwd: PathBuf,
-    pub project: String,
     pub branch: Option<String>,
     pub themes: Vec<Theme>,
     pub theme_id: String,
@@ -318,6 +340,11 @@ pub struct App {
     pub remote: Option<crate::remote::Remote>,
     /// The agent's task list (`todo_write`).
     pub todos: Vec<pigeon_core::Todo>,
+    /// The plan waiting for approval.
+    pub plan: Option<pigeon_core::plan::PlanDraft>,
+    event_tx: tokio::sync::mpsc::UnboundedSender<AgentEvent>,
+    /// Not shown to the user yet.
+    pub plan_new: bool,
     pub question: Option<QuestionState>,
     /// Skills for this project (`/name` starts one).
     pub skills: Vec<pigeon_core::skills::SkillEntry>,
@@ -434,19 +461,18 @@ impl App {
             &theme,
         );
         let perms = agent.permissions.clone();
+        let plan = agent.plan.clone();
+        let event_tx = agent.events_sender();
         let model_label = agent.config.model_label.clone();
         let model_id = agent.config.model.clone();
         let session_id = agent.session_id().unwrap_or("").to_string();
         let process_table = Some(agent.ctx.processes.clone());
+        agent.ctx.processes.enable_wakes();
         let todos = agent
             .session_path()
             .map(session::load_todos)
             .unwrap_or_default();
         let items = items_from_history(&agent.messages);
-        let project = cwd
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| cwd.display().to_string());
         let branch = std::fs::read_to_string(cwd.join(".git/HEAD"))
             .ok()
             .and_then(|h| h.trim().strip_prefix("ref: refs/heads/").map(String::from));
@@ -457,7 +483,6 @@ impl App {
             runtime,
             dirs,
             cwd: cwd.clone(),
-            project,
             branch,
             themes,
             theme_id,
@@ -498,7 +523,7 @@ impl App {
             toast: None,
             quit_armed: None,
             should_quit: false,
-            show_viewer: true,
+            show_viewer: false,
             narrow_viewer: false,
             last_wide: true,
             chat_rect: Default::default(),
@@ -517,6 +542,9 @@ impl App {
             needs_model,
             remote: None,
             todos,
+            plan,
+            plan_new: false,
+            event_tx,
             question: None,
             skills: Vec::new(),
             mcp: None,
@@ -564,7 +592,7 @@ impl App {
         if let Ok(mut a) = self.agent.try_lock() {
             a.record_mode(m);
         }
-        self.toast(format!("Mode: {}", m.label()));
+        self.toast(format!("Mode: {}", m.title()));
     }
 
     pub fn tick(&mut self) {
@@ -718,6 +746,31 @@ impl App {
             let mut a = agent.lock().await;
             a.run_with_images(prompt, images, cancel).await;
         });
+    }
+
+    /// Let the idle agent go on when a background command finished. (pigeond
+    /// does this for attached sessions.)
+    fn wake(&mut self) {
+        let due = self.process_table.as_ref().is_some_and(|t| t.should_wake());
+        if self.busy || self.remote.is_some() || !due {
+            return;
+        }
+        let agent = self.agent.clone();
+        let cancel = CancellationToken::new();
+        self.cancel = Some(cancel.clone());
+        self.busy = true;
+        self.streaming = false;
+        self.turn_started = Some(Instant::now());
+        tokio::spawn(async move { agent.lock().await.run_finished_commands(cancel).await });
+    }
+
+    /// Ctrl+B: the agent stops waiting for the command it runs.
+    fn background_command(&mut self) {
+        if let Some(r) = &self.remote {
+            r.background();
+        } else if self.process_table.as_ref().is_none_or(|t| t.detach() == 0) {
+            self.toast("No command to move to the background.");
+        }
     }
 
     pub fn interrupt(&mut self) {
@@ -1034,6 +1087,10 @@ impl App {
                     self.computer = None;
                 }
                 self.busy = false;
+                if self.plan_new && self.overlay.is_none() {
+                    self.plan_new = false;
+                    self.overlay = Some(Overlay::Plan { sel: 0 });
+                }
                 self.streaming = false;
                 self.cancel = None;
                 self.ask = None;
@@ -1052,6 +1109,8 @@ impl App {
                 }
                 if let Some(next) = self.queue.pop_front() {
                     self.launch(next);
+                } else {
+                    self.wake();
                 }
             }
             AgentEvent::Question(ask) => {
@@ -1087,7 +1146,7 @@ impl App {
             } => self.on_sub_agent(&call_id, &agent, *event),
             AgentEvent::Diagnostics(items) => self.problems = items,
             AgentEvent::Debug(d) => {
-                // Show the Debug tab when a session starts.
+                // The viewer turns to the Debug tab when a session starts.
                 if self
                     .debug
                     .as_ref()
@@ -1097,21 +1156,35 @@ impl App {
                 {
                     self.viewer.tab = Tab::Debug;
                     self.viewer.scroll = 0;
-                    self.show_viewer = true;
                 }
                 self.debug = Some(d);
             }
-            AgentEvent::Process(p) => match self.processes.iter_mut().find(|x| x.id == p.id) {
-                Some(x) => *x = p,
-                None => self.processes.push(p),
-            },
+            AgentEvent::Process(p) => {
+                if let Some(line) = p.finished_line() {
+                    let level = if p.exit_code == Some(0) {
+                        Level::Info
+                    } else {
+                        Level::Warn
+                    };
+                    self.notice(level, line);
+                }
+                match self.processes.iter_mut().find(|x| x.id == p.id) {
+                    Some(x) => *x = p,
+                    None => self.processes.push(p),
+                }
+                self.wake();
+            }
             AgentEvent::Todos(t) => {
-                // Show the Plan tab when a list first appears.
+                // The viewer turns to the Plan tab when a list first appears.
                 if self.todos.is_empty() && !t.is_empty() && self.viewer.follow {
                     self.viewer.tab = Tab::Plan;
                     self.viewer.scroll = 0;
                 }
                 self.todos = t;
+            }
+            AgentEvent::Plan(p) => {
+                self.plan = Some(*p);
+                self.plan_new = true;
             }
             AgentEvent::TurnStarted { .. } | AgentEvent::RequestSent { .. } => {}
         }
@@ -1153,10 +1226,7 @@ impl App {
         if lines.len() == 1 {
             lines.push("  none configured".into());
         }
-        lines.push(format!(
-            "\nmode {} asks before running commands",
-            p.mode.label()
-        ));
+        lines.push(format!("\nmode: {}", p.mode.title()));
         lines.join("\n")
     }
 
@@ -1274,71 +1344,116 @@ impl App {
         }));
     }
 
+    /// The service: the attached one, or the one on this computer (started if needed).
+    async fn service(
+        remote: Option<Arc<pigeon_client::Client>>,
+    ) -> anyhow::Result<Arc<pigeon_client::Client>> {
+        match remote {
+            Some(c) => Ok(c),
+            None => Ok(Arc::new(
+                pigeon_client::Client::connect_or_start(&pigeon_protocol::default_endpoint())
+                    .await?,
+            )),
+        }
+    }
+
+    /// Where background work reports to this screen.
+    fn events_tx(&self) -> tokio::sync::mpsc::UnboundedSender<AgentEvent> {
+        match &self.remote {
+            Some(r) => r.tx.clone(),
+            None => self.event_tx.clone(),
+        }
+    }
+
+    fn approve_plan(&mut self, start: Option<&'static str>) {
+        let Some(plan) = self.plan.take() else { return };
+        let agent_id = self.remote.as_ref().and_then(|r| r.id());
+        let client = self.remote.as_ref().map(|r| r.client.clone());
+        let agent = self.agent.clone();
+        let tx = self.events_tx();
+        let project = self.cwd.display().to_string();
+        tokio::spawn(async move {
+            let local = agent_id.is_none();
+            let mut params = serde_json::json!({"agent_id": agent_id, "draft_id": plan.id, "revision": plan.revision});
+            if local {
+                params["draft"] = serde_json::json!(plan);
+                params["project"] = serde_json::json!(project);
+            }
+            let r: anyhow::Result<_> = async {
+                let c = Self::service(client).await?;
+                let t: pigeon_protocol::tickets::Ticket = c
+                    .call(pigeon_protocol::methods::TICKETS_APPROVE, params)
+                    .await?;
+                Ok((c, t))
+            }
+            .await;
+            match r {
+                Ok((c, t)) => {
+                    if local {
+                        agent.lock().await.plan_approved(&plan.id);
+                    }
+                    let _ = tx.send(AgentEvent::Warning(format!(
+                        "Created {} {} and its tickets. `/tickets` lists them.",
+                        t.label(),
+                        t.title
+                    )));
+                    if let Some(mode) = start {
+                        let r: anyhow::Result<pigeon_protocol::tickets::Ticket> = c
+                            .call(
+                                pigeon_protocol::methods::TICKETS_START,
+                                serde_json::json!({"id": t.id, "mode": mode}),
+                            )
+                            .await;
+                        let _ = tx.send(match r {
+                            Ok(_) => AgentEvent::Warning(
+                                "Work started in the background service. `pigeon approvals` lists what its sessions ask.".into(),
+                            ),
+                            Err(e) => AgentEvent::Error(service_error("Could not start", &e)),
+                        });
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(AgentEvent::Error(service_error(
+                        "Could not create the tickets",
+                        &e,
+                    )));
+                    // Still waiting for approval.
+                    let _ = tx.send(AgentEvent::Plan(Box::new(plan)));
+                }
+            }
+        });
+    }
+
+    fn show_tickets(&mut self) {
+        let client = self.remote.as_ref().map(|r| r.client.clone());
+        let tx = self.events_tx();
+        let project = self.cwd.display().to_string();
+        tokio::spawn(async move {
+            let r: anyhow::Result<Vec<pigeon_protocol::tickets::Ticket>> = async {
+                Self::service(client)
+                    .await?
+                    .call(
+                        pigeon_protocol::methods::TICKETS_LIST,
+                        serde_json::json!({"project": project}),
+                    )
+                    .await
+            }
+            .await;
+            let _ = tx.send(match r {
+                Ok(t) if t.is_empty() => {
+                    AgentEvent::Warning("This project has no tickets yet.".into())
+                }
+                Ok(t) => AgentEvent::Warning(format!(
+                    "Tickets\n{}",
+                    pigeon_protocol::tickets::tree_text(&t).trim_end()
+                )),
+                Err(e) => AgentEvent::Error(service_error("Could not list the tickets", &e)),
+            });
+        });
+    }
+
     pub fn model_rows(&self, mp: &ModelPicker) -> Vec<ModelRow> {
-        let mut rows = Vec::new();
-        let f = mp.filter.to_lowercase();
-        if f.contains(':') {
-            rows.push(ModelRow {
-                label: format!("Use {}", mp.filter),
-                detail: "model id typed above".into(),
-                pick: Some(mp.filter.clone()),
-                header: false,
-            });
-        }
-        let Some(entries) = &mp.entries else {
-            return rows;
-        };
-        for e in entries {
-            let status = match (&e.models, &e.key) {
-                (Ok(_), Some(src)) => format!("✓ key: {src}"),
-                (Ok(_), None) => format!("● {}", e.base_url),
-                (Err(err), _) => format!("✗ {err}"),
-            };
-            let models: Vec<&pigeon_providers::models::ModelInfo> = match &e.models {
-                Ok(m) => m
-                    .iter()
-                    .filter(|m| {
-                        f.is_empty() || format!("{}:{}", e.name, m.id).to_lowercase().contains(&f)
-                    })
-                    .collect(),
-                Err(_) => vec![],
-            };
-            if !f.is_empty() && models.is_empty() && !e.name.contains(&f) {
-                continue;
-            }
-            rows.push(ModelRow {
-                label: e.label.clone(),
-                detail: status,
-                pick: None,
-                header: true,
-            });
-            for m in models.iter().take(if f.is_empty() { 12 } else { 50 }) {
-                let label = format!("{}:{}", e.name, m.id);
-                let current = label == self.model_label;
-                rows.push(ModelRow {
-                    detail: format!(
-                        "{}{}",
-                        m.detail.clone().unwrap_or_default(),
-                        if current { "  current" } else { "" }
-                    ),
-                    label: m.id.clone(),
-                    pick: Some(label),
-                    header: false,
-                });
-            }
-            if let Ok(m) = &e.models
-                && f.is_empty()
-                && m.len() > 12
-            {
-                rows.push(ModelRow {
-                    label: format!("… {} more, type to filter", m.len() - 12),
-                    detail: String::new(),
-                    pick: None,
-                    header: false,
-                });
-            }
-        }
-        rows
+        model_rows(mp.entries.as_deref(), &mp.filter, &self.model_label)
     }
 
     pub fn switch_model(&mut self, name: &str) {
@@ -1351,7 +1466,7 @@ impl App {
                 .unwrap_or_default();
             self.needs_model = false;
             self.overlay = None;
-            self.toast(format!("Model: {name}"));
+            self.toast(format!("Model: {}", pigeon_core::model_name(name)));
             if let Some(next) = self.queue.pop_front() {
                 self.chat_scroll = 0;
                 self.launch(next);
@@ -1381,12 +1496,13 @@ impl App {
                     let mut a = agent.lock().await;
                     a.config.vision = v;
                     a.config.context_window = w;
+                    a.config.context_window_guessed = pigeon_config::pricing::window_guessed(&l);
                 });
                 self.model_label = choice.label.clone();
                 self.model_id = choice.model;
                 self.needs_model = false;
                 self.overlay = None;
-                self.toast(format!("Model: {}", choice.label));
+                self.toast(format!("Model: {}", pigeon_core::model_name(&choice.label)));
                 if let Some(next) = self.queue.pop_front() {
                     self.chat_scroll = 0;
                     self.launch(next);
@@ -1408,19 +1524,28 @@ impl App {
         match name {
             "/model" if !arg.is_empty() => self.switch_model(arg),
             "/model" => self.open_models(),
+            "/plan" => match self.plan {
+                Some(_) if !self.busy => self.overlay = Some(Overlay::Plan { sel: 0 }),
+                Some(_) => self.toast("Wait for the session to finish first."),
+                None => self.toast("No plan is waiting. Ask for one in Plan only mode."),
+            },
+            "/tickets" => self.show_tickets(),
             "/mode" => match arg.parse::<Mode>() {
                 Ok(Mode::Bypass) => self.overlay = Some(Overlay::BypassConfirm { sel: 0 }),
                 Ok(m) => self.set_mode(m),
                 Err(_) => {
-                    let sel = match self.mode() {
-                        Mode::Default => 0,
-                        Mode::AcceptEdits => 1,
-                        Mode::Plan => 2,
-                        Mode::Bypass => 3,
-                    };
+                    let now = self.mode();
+                    let sel = Mode::ALL.iter().position(|m| *m == now).unwrap_or(0);
                     self.overlay = Some(Overlay::Modes { sel });
                 }
             },
+            "/skills" => {
+                self.reload_skills();
+                self.overlay = Some(Overlay::Skills {
+                    filter: arg.to_string(),
+                    sel: 0,
+                });
+            }
             "/theme" => {
                 let sel = self
                     .themes
@@ -1468,7 +1593,7 @@ impl App {
             "/debug" => self.debug_command(arg),
             "/context" => {
                 self.viewer.tab = Tab::Context;
-                self.show_viewer = true;
+                self.open_viewer();
                 if let Ok(a) = self.agent.try_lock() {
                     self.viewer.context = Some(a.context_breakdown());
                 }
@@ -1494,12 +1619,49 @@ impl App {
             },
             "/events" => {
                 self.viewer.tab = Tab::Events;
-                self.show_viewer = true;
+                self.open_viewer();
             }
             "/help" => self.overlay = Some(Overlay::Help),
             "/exit" | "/quit" => self.should_quit = true,
             _ => self.toast(format!("Unknown command {name}. Type / to see the list.")),
         }
+    }
+
+    /// Look for skills again, with the settings as they are now.
+    fn reload_skills(&mut self) {
+        let disabled = match pigeon_config::load(&self.dirs, &self.cwd) {
+            Ok(l) => l.config.skills.disabled,
+            Err(_) => self.runtime.cfg.skills.disabled.clone(),
+        };
+        self.skills = pigeon_config::skills::discover(&self.dirs, &self.cwd, &disabled);
+    }
+
+    /// The skills the picker shows for `filter`.
+    pub fn skill_rows(&self, filter: &str) -> Vec<&pigeon_core::skills::SkillEntry> {
+        let f = filter.trim().to_lowercase();
+        self.skills
+            .iter()
+            .filter(|s| {
+                s.name.to_lowercase().contains(&f) || s.description.to_lowercase().contains(&f)
+            })
+            .collect()
+    }
+
+    fn switch_skill(&mut self, name: &str, on: bool) {
+        if let Err(e) = pigeon_config::skills::set_enabled(&self.dirs, name, on) {
+            self.toast(format!("Can't change {name}: {e:#}"));
+            return;
+        }
+        self.reload_skills();
+        let now = self.skills.iter().any(|s| s.name == name && s.enabled);
+        self.toast(if now != on {
+            format!("{name} stays off: this project's settings switch it off.")
+        } else {
+            format!(
+                "{name} is {}. The agent sees the change in new sessions.",
+                if on { "on" } else { "off" }
+            )
+        });
     }
 
     /// Save a `#` note: 0 project memory, 1 global memory, 2 the project's PIGEON.md.
@@ -1630,6 +1792,7 @@ impl App {
         ) {
             Ok(w) => {
                 a.messages.clear();
+                a.ctx.processes.forget_reports();
                 a.usage = Usage::default();
                 a.last_input_tokens = 0;
                 self.session_id = w.id.clone();
@@ -1674,6 +1837,7 @@ impl App {
                 self.items = items_from_history(&msgs);
                 self.todos = session::load_todos(&info.path);
                 a.messages = msgs;
+                a.ctx.processes.forget_reports();
                 self.session_id = w.id.clone();
                 a.set_session(w);
                 drop(a);
@@ -1831,6 +1995,14 @@ impl App {
                 // A wide character fills two cells; skip the filler.
                 skip = crate::render::width(cell).saturating_sub(1);
             }
+            // The chat's marks aren't part of the text.
+            if sel.pane == Pane::Chat {
+                for mark in ["● ", "❯ "] {
+                    if let Some(rest) = line.strip_prefix(mark) {
+                        line = format!("  {rest}");
+                    }
+                }
+            }
             lines.push(line.trim_end().to_string());
         }
         while lines.last().is_some_and(|l| l.is_empty()) {
@@ -1969,6 +2141,11 @@ impl App {
             return;
         }
 
+        if ctrl && k.code == KeyCode::Char('b') && self.busy {
+            self.background_command();
+            return;
+        }
+
         match k.code {
             KeyCode::Esc => {
                 if self.popup.take().is_some() {
@@ -2017,7 +2194,7 @@ impl App {
             }
             KeyCode::F(12) => {
                 self.viewer.tab = Tab::Events;
-                self.show_viewer = true;
+                self.open_viewer();
                 return;
             }
             KeyCode::Char('o') if ctrl => {
@@ -2033,8 +2210,7 @@ impl App {
             }
             KeyCode::Char('2') if alt => {
                 self.focus = Focus::Viewer;
-                self.show_viewer = true;
-                self.narrow_viewer = true;
+                self.open_viewer();
                 return;
             }
             KeyCode::Char('3') if alt => {
@@ -2067,12 +2243,40 @@ impl App {
         }
     }
 
-    fn toggle_viewer(&mut self) {
+    pub fn viewer_open(&self) -> bool {
         if self.last_wide {
-            self.show_viewer = !self.show_viewer;
+            self.show_viewer
         } else {
-            self.narrow_viewer = !self.narrow_viewer;
+            self.narrow_viewer
         }
+    }
+
+    /// Show the viewer: beside the chat, or over it on narrow screens.
+    fn open_viewer(&mut self) {
+        if self.last_wide {
+            self.show_viewer = true;
+        } else {
+            self.narrow_viewer = true;
+        }
+    }
+
+    fn toggle_viewer(&mut self) {
+        if !self.viewer_open() {
+            self.open_viewer();
+            return;
+        }
+        self.show_viewer = false;
+        self.narrow_viewer = false;
+        if self.focus == Focus::Viewer {
+            self.focus = Focus::Editor;
+        }
+    }
+
+    /// Select a step; the viewer shows it if it is open.
+    fn select_tool(&mut self, idx: usize) {
+        let open = (self.show_viewer, self.narrow_viewer);
+        self.open_tool(idx);
+        (self.show_viewer, self.narrow_viewer) = open;
     }
 
     fn open_tool(&mut self, idx: usize) {
@@ -2085,7 +2289,7 @@ impl App {
             );
             self.selected_tool = Some(idx);
             self.viewer.follow = false;
-            self.show_viewer = true;
+            self.open_viewer();
             self.show_preview(&id, &name, &out, prev.as_ref(), true);
         }
     }
@@ -2108,14 +2312,14 @@ impl App {
                     Some(s) => tools.iter().rev().find(|&&i| i < s).copied().or(Some(s)),
                 };
                 if let Some(n) = next {
-                    self.open_tool(n);
+                    self.select_tool(n);
                 }
             }
             KeyCode::Down => {
                 if let Some(s) = self.selected_tool
                     && let Some(n) = tools.iter().find(|&&i| i > s).copied()
                 {
-                    self.open_tool(n);
+                    self.select_tool(n);
                 }
             }
             KeyCode::Home => self.chat_scroll = usize::MAX / 2,
@@ -2233,6 +2437,13 @@ impl App {
         match k.code {
             KeyCode::Enter if shift || alt => self.editor.insert_newline(),
             KeyCode::Enter => self.submit(),
+            KeyCode::Char('?')
+                if self.editor.text().is_empty()
+                    && self.ask.is_none()
+                    && self.question.is_none() =>
+            {
+                self.overlay = Some(Overlay::Help);
+            }
             _ => {
                 if let EditorAction::Unhandled = self.editor.handle_key(k) {
                     match k.code {
@@ -2324,6 +2535,8 @@ impl App {
                     .filter(|s| s.enabled && format!("/{}", s.name).starts_with(tok.as_str()))
                     .map(|s| (format!("/{}", s.name), format!("skill · {}", s.description))),
             );
+            // A command typed in full comes first: `/mode` before `/model`.
+            items.sort_by_key(|(c, _)| *c != tok);
             if items.is_empty() {
                 self.popup = None;
             } else {
@@ -2587,7 +2800,7 @@ impl App {
             return;
         }
         self.viewer.tab = Tab::Debug;
-        self.show_viewer = true;
+        self.open_viewer();
         if self.debug.is_none() {
             self.toast("No debug session.");
         }
@@ -2609,7 +2822,7 @@ impl App {
             return;
         }
         self.viewer.tab = Tab::Processes;
-        self.show_viewer = true;
+        self.open_viewer();
         if self.processes.is_empty() {
             self.toast("No background commands.");
         }
@@ -2851,8 +3064,26 @@ impl App {
                 st.ask.reply(PermissionReply::Deny { note: None });
                 return true;
             }
+            // Show or hide the viewer.
+            KeyCode::Char('\\') | KeyCode::Char('4')
+                if k.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
+                return false;
+            }
+            // The first press opens the viewer; then it switches the diff's
+            // layout, or closes the viewer where it covers the prompt.
             KeyCode::Char('d') => {
-                self.viewer.side_by_side = !self.viewer.side_by_side;
+                let open = if self.last_wide {
+                    self.show_viewer
+                } else {
+                    self.narrow_viewer
+                };
+                if !open || !self.last_wide {
+                    self.toggle_viewer();
+                    return true;
+                } else {
+                    self.viewer.side_by_side = !self.viewer.side_by_side;
+                }
                 None
             }
             KeyCode::PageUp | KeyCode::PageDown => return false,
@@ -2914,7 +3145,10 @@ impl App {
             }
             ToolKind::Observe => "Yes, and allow screenshots this session".to_string(),
             ToolKind::Control => "Yes, and allow mouse/keyboard control this session".to_string(),
-            _ => format!("Yes, and allow {} this session", st.ask.tool),
+            _ => format!(
+                "Yes, and allow {} this session",
+                pigeon_core::tool_label(&st.ask.tool)
+            ),
         };
         [
             "Yes".into(),
@@ -2933,9 +3167,9 @@ impl App {
             }
             Overlay::Modes { sel } => match k.code {
                 KeyCode::Up => *sel = sel.saturating_sub(1),
-                KeyCode::Down => *sel = (*sel + 1).min(3),
+                KeyCode::Down => *sel = (*sel + 1).min(Mode::ALL.len() - 1),
                 KeyCode::Enter => {
-                    let m = [Mode::Default, Mode::AcceptEdits, Mode::Plan, Mode::Bypass][*sel];
+                    let m = Mode::ALL[*sel];
                     if m == Mode::Bypass {
                         self.overlay = Some(Overlay::BypassConfirm { sel: 0 });
                     } else {
@@ -2946,6 +3180,50 @@ impl App {
                 KeyCode::Esc => self.overlay = None,
                 _ => {}
             },
+            Overlay::Skills { filter, sel } => {
+                let (f, i) = (filter.clone(), *sel);
+                match k.code {
+                    KeyCode::Up => *sel = sel.saturating_sub(1),
+                    KeyCode::Down => {
+                        let n = self.skill_rows(&f).len();
+                        if let Some(Overlay::Skills { sel, .. }) = &mut self.overlay {
+                            *sel = (i + 1).min(n.saturating_sub(1));
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        filter.pop();
+                        *sel = 0;
+                    }
+                    KeyCode::Esc => self.overlay = None,
+                    KeyCode::Enter | KeyCode::Char(' ') => {
+                        let Some((name, on)) = self
+                            .skill_rows(&f)
+                            .get(i)
+                            .map(|s| (s.name.clone(), s.enabled))
+                        else {
+                            return;
+                        };
+                        if k.code == KeyCode::Char(' ') {
+                            self.switch_skill(&name, !on);
+                        } else if on {
+                            self.overlay = None;
+                            self.focus = Focus::Editor;
+                            self.editor.set_text(&format!("/{name} "));
+                        } else {
+                            self.toast(format!("{name} is off. Space switches it on."));
+                        }
+                    }
+                    KeyCode::Char(c)
+                        if !k
+                            .modifiers
+                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                    {
+                        filter.push(c);
+                        *sel = 0;
+                    }
+                    _ => {}
+                }
+            }
             Overlay::Remember { text, sel } => match k.code {
                 KeyCode::Up => *sel = sel.saturating_sub(1),
                 KeyCode::Down => *sel = (*sel + 1).min(2),
@@ -2953,6 +3231,22 @@ impl App {
                     let (text, where_) = (text.clone(), *sel);
                     self.overlay = None;
                     self.remember(&text, where_);
+                }
+                KeyCode::Esc => self.overlay = None,
+                _ => {}
+            },
+            Overlay::Plan { sel } => match k.code {
+                KeyCode::Up => *sel = sel.saturating_sub(1),
+                KeyCode::Down => *sel = (*sel + 1).min(PLAN_CHOICES.len() - 1),
+                KeyCode::Enter => {
+                    let sel = *sel;
+                    self.overlay = None;
+                    match sel {
+                        0 => self.approve_plan(None),
+                        1 => self.approve_plan(Some("default")),
+                        2 => self.approve_plan(Some("accept-edits")),
+                        _ => {}
+                    }
                 }
                 KeyCode::Esc => self.overlay = None,
                 _ => {}
@@ -2990,7 +3284,7 @@ impl App {
                             ));
                             self.viewer.tab = Tab::Output;
                             self.viewer.follow = false;
-                            self.show_viewer = true;
+                            self.open_viewer();
                         }
                         Err(e) => self.notice(Level::Error, format!("{e:#}")),
                     }
@@ -3155,6 +3449,10 @@ pub fn items_from_history(msgs: &[Message]) -> Vec<Item> {
                     });
                     items.push(Item::User(shown));
                 }
+                (_, Block::Notice { text }) => items.push(Item::Notice(
+                    Level::Info,
+                    text.lines().next().unwrap_or("").to_string(),
+                )),
                 (Role::User, Block::Image(im)) => {
                     let label = format!("[{}]", im.label());
                     match items.last_mut() {
@@ -3316,4 +3614,170 @@ pub fn image_paths(text: &str) -> Vec<std::path::PathBuf> {
         out.push(path);
     }
     out
+}
+
+fn service_error(what: &str, e: &anyhow::Error) -> String {
+    if format!("{e:#}").contains("unknown method") {
+        format!(
+            "{what}: the running service is older than this pigeon. Restart it: pigeon daemon stop"
+        )
+    } else {
+        format!("{what}: {e:#}")
+    }
+}
+
+/// The model picker's rows: every provider's models by readable name, the one in
+/// use (also when no provider lists it), and what was typed when it's an id of
+/// its own.
+pub fn model_rows(
+    entries: Option<&[pigeon_config::runtime::ProviderEntry]>,
+    filter: &str,
+    current: &str,
+) -> Vec<ModelRow> {
+    let words: Vec<String> = filter
+        .to_lowercase()
+        .split_whitespace()
+        .map(String::from)
+        .collect();
+    let hit = |hay: &str| {
+        let hay = hay.to_lowercase();
+        words.iter().all(|w| hay.contains(w))
+    };
+    let row = |label: String, detail: String, pick: String| ModelRow {
+        current: pick == current,
+        label,
+        detail,
+        pick: Some(pick),
+        header: false,
+    };
+    let header = |label: &str, detail: String| ModelRow {
+        label: label.into(),
+        detail,
+        pick: None,
+        header: true,
+        current: false,
+    };
+    let mut rows = Vec::new();
+    for e in entries.unwrap_or_default() {
+        let status = match (&e.models, &e.key) {
+            (Ok(_), Some(src)) => format!("✓ key: {src}"),
+            (Ok(_), None) => format!("● {}", e.base_url),
+            (Err(err), _) => format!("✗ {err}"),
+        };
+        let models: Vec<ModelRow> = e
+            .models
+            .iter()
+            .flatten()
+            .map(|m| {
+                let title = pigeon_core::model_title(&m.id);
+                let detail = match &m.detail {
+                    Some(d) if !d.is_empty() => format!("{} · {d}", m.id),
+                    _ => m.id.clone(),
+                };
+                row(title, detail, format!("{}:{}", e.name, m.id))
+            })
+            .filter(|r| {
+                hit(&format!(
+                    "{} {} {}",
+                    e.label,
+                    r.label,
+                    r.pick.as_deref().unwrap_or_default()
+                ))
+            })
+            .collect();
+        if models.is_empty() && !hit(&format!("{} {}", e.label, e.name)) {
+            continue;
+        }
+        rows.push(header(&e.label, status));
+        rows.extend(models);
+    }
+    let listed = rows.iter().any(|r| r.current);
+    let known = |id: &str| {
+        entries.unwrap_or_default().iter().any(|e| {
+            e.models
+                .iter()
+                .flatten()
+                .any(|m| format!("{}:{}", e.name, m.id) == id)
+        })
+    };
+    let name = pigeon_core::model_name(current);
+    if entries.is_some()
+        && !listed
+        && current.contains(':')
+        && !known(current)
+        && hit(&format!("{name} {current}"))
+    {
+        rows.insert(0, row(name, current.into(), current.into()));
+        rows.insert(0, header("Current", String::new()));
+    }
+    let typed = filter.trim();
+    if typed.contains(':') && !typed.contains(char::is_whitespace) && !known(typed) {
+        rows.push(row(
+            format!("Use {typed}"),
+            "provider:model, as typed".into(),
+            typed.into(),
+        ));
+    }
+    rows
+}
+
+#[cfg(test)]
+mod model_picker_tests {
+    use super::*;
+    use pigeon_config::runtime::ProviderEntry;
+    use pigeon_providers::models::ModelInfo;
+
+    fn entry(name: &str, label: &str, ids: &[&str]) -> ProviderEntry {
+        ProviderEntry {
+            name: name.into(),
+            label: label.into(),
+            key: None,
+            needs_key: false,
+            base_url: "x".into(),
+            models: Ok(ids
+                .iter()
+                .map(|i| ModelInfo {
+                    id: i.to_string(),
+                    detail: None,
+                })
+                .collect()),
+        }
+    }
+
+    #[test]
+    fn rows() {
+        let many: Vec<String> = (0..30).map(|i| format!("qwen-m{i}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let es = vec![
+            entry("ollama", "Ollama", &["gemma4:e2b", "gemma4:e4b"]),
+            entry("dashscope", "Alibaba DashScope", &many),
+        ];
+        let picks = |f: &str, cur: &str| -> Vec<String> {
+            model_rows(Some(&es), f, cur)
+                .into_iter()
+                .filter_map(|r| r.pick)
+                .collect()
+        };
+        assert_eq!(
+            picks("", "ollama:gemma4:e2b").len(),
+            32,
+            "nothing is cut off"
+        );
+        let rows = model_rows(Some(&es), "", "dashscope:qwen-m29");
+        let cur: Vec<_> = rows.iter().filter(|r| r.current).collect();
+        assert_eq!(cur.len(), 1);
+        assert_eq!(cur[0].label, "Qwen M29");
+        // An id with a tag isn't a provider: the listed model comes first.
+        assert_eq!(
+            picks("gemma4:e2b", "x:y"),
+            ["ollama:gemma4:e2b", "gemma4:e2b"]
+        );
+        assert_eq!(picks("ollama:gemma4:e2b", "x:y"), ["ollama:gemma4:e2b"]);
+        assert_eq!(picks("lab:mine", "x:y"), ["lab:mine"]);
+        assert_eq!(picks("ALIBABA m7", "x:y"), ["dashscope:qwen-m7"]);
+        // The model in use is there even if no provider lists it.
+        assert_eq!(picks("", "lab:mine")[0], "lab:mine");
+        assert!(model_rows(None, "", "lab:mine").is_empty());
+        assert_eq!(model_rows(None, "lab:mine", "").len(), 1);
+    }
 }

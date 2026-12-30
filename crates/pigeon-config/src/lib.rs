@@ -8,6 +8,7 @@ pub mod rules;
 pub mod runtime;
 pub mod skills;
 pub mod subagents;
+pub mod trust;
 pub mod usage;
 
 pub use runtime::{NoProvider, ProviderEntry, Runtime};
@@ -326,6 +327,8 @@ impl Dirs {
 pub struct Loaded {
     pub config: Config,
     pub files: Vec<PathBuf>,
+    /// What the project asks for and doesn't get until the user trusts it.
+    pub untrusted: Vec<String>,
 }
 
 pub fn read_file(path: &Path) -> Result<Config> {
@@ -344,9 +347,30 @@ pub fn load(dirs: &Dirs, cwd: &Path) -> Result<Loaded> {
     }
     let project = cwd.join(".pigeon").join("config.toml");
     if project.exists() {
-        let p = read_file(&project)?;
+        let trusted = trust::is_trusted(dirs, cwd);
+        let p = match read_file(&project) {
+            Ok(p) if trusted => Config {
+                // Not even a trusted project turns every question off.
+                mode: p.mode.clone().filter(|m| m != "bypass"),
+                ..p
+            },
+            Ok(p) => trust::restrict(p),
+            Err(e) if trusted => return Err(e),
+            Err(_) => Config::default(),
+        };
         merge(&mut loaded.config, p);
         loaded.files.push(project);
+    }
+    if !trust::is_trusted(dirs, cwd) {
+        loaded.untrusted = trust::wants(cwd);
+    }
+    // Rules the user saved for this project.
+    let rules = trust::rules_file(dirs, cwd);
+    if rules.exists() {
+        let r = read_file(&rules)?;
+        loaded.config.permissions.allow.extend(r.permissions.allow);
+        loaded.config.permissions.deny.extend(r.permissions.deny);
+        loaded.files.push(rules);
     }
     Ok(loaded)
 }
@@ -722,24 +746,33 @@ pub fn computer_options(cfg: &Config) -> Option<(bool, u64)> {
     ))
 }
 
+/// Assumed for models nothing is known about. If it's too large, the agent
+/// compacts and retries when the provider rejects the request.
+pub const DEFAULT_WINDOW: u64 = 128_000;
+
 /// The model's context window: config, then what the provider reports, then a
-/// table of known models, then 32k. Remembered for `pricing::context_window`.
+/// table of known models, then [`DEFAULT_WINDOW`] (a guess, see
+/// `pricing::window_guessed`). Remembered for `pricing::context_window`.
 pub async fn model_context_window(
     cfg: &Config,
     choice: &ModelChoice,
     http: &pigeon_providers::reqwest::Client,
 ) -> u64 {
+    let mut guessed = false;
     let w = match cfg.models.get(&choice.label).and_then(|m| m.context_window) {
         Some(w) => w,
         None => {
             match pigeon_providers::limits::probe_window(&choice.spec, &choice.model, http).await {
                 Some(w) => w,
                 None => pigeon_providers::limits::known_window(choice.spec.kind, &choice.model)
-                    .unwrap_or(32_000),
+                    .unwrap_or_else(|| {
+                        guessed = true;
+                        DEFAULT_WINDOW
+                    }),
             }
         }
     };
-    pricing::remember_window(&choice.label, w);
+    pricing::remember_window(&choice.label, w, guessed);
     w
 }
 

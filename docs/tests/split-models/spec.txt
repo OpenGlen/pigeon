@@ -1,0 +1,7 @@
+Plan a small expense tracker in this empty Python project (standard library only, Python 3). Required behaviour:
+- store.py: load(path) returns a list of expense dicts (an empty list when the file doesn't exist); save(path, items) writes them as JSON. An expense is {"date": "YYYY-MM-DD", "amount": float, "category": str, "note": str}.
+- report.py: total(items) returns the sum of amounts as a float; by_category(items) returns a dict of category to summed amount; by_month(items) returns a dict of "YYYY-MM" to summed amount.
+- validate.py: check(expense) returns a list of error strings, empty when valid. Errors: date not a real date in YYYY-MM-DD form, amount not a number or not above 0, category empty or only spaces.
+- cli.py: `python3 cli.py --file F add DATE AMOUNT CATEGORY [NOTE]` validates and appends (on errors print them to stderr, exit code 1, and store nothing); `python3 cli.py --file F total` prints the total with two decimals; `python3 cli.py --file F report` prints one line per category, "category amount" with two decimals, sorted by category.
+- README.md: how to use the CLI.
+Keep steps small and self-contained: the files can be written independently except cli.py, which uses the other three. Don't ask questions; submit the plan.

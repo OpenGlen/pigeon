@@ -5,6 +5,9 @@
 use std::sync::atomic::Ordering;
 
 use anyhow::{Result, bail};
+use pigeon_protocol::tickets::{
+    ApprovePlan, ListTickets, PauseTicket, ResolveBlocker, StartTicket, TicketRef, UpdateTicket,
+};
 use pigeon_protocol::{
     AgentRef, AnswerApproval, CreateAgent, EventEnvelope, History, Notification, ProjectRef,
     Request, Response, RuleChange, SendMessage, SetMode, SetModel, Subscribe, codes, encode, kinds,
@@ -78,6 +81,47 @@ async fn dispatch(
                 let days = p["days"].as_u64().unwrap_or(7).clamp(1, 366) as u32;
                 serde_json::to_value(d.usage_report(days, p["by"].as_str().unwrap_or("day")))
                     .unwrap()
+            }
+            methods::PROJECTS_TRUST => {
+                let p: Value = params(req.params)?;
+                to(d.trust_project(
+                    p["project"].as_str().unwrap_or(""),
+                    p["fingerprint"].as_str().unwrap_or(""),
+                )
+                .map(|_| json!({"ok": true})))?
+            }
+            methods::TICKETS_LIST => {
+                let p: ListTickets = params(req.params)?;
+                to(d.tickets(p.project.as_deref()).map(|t| json!(t)))?
+            }
+            methods::TICKETS_GET => {
+                let p: TicketRef = params(req.params)?;
+                to(d.ticket_tree(p.id).map(|t| json!(t)))?
+            }
+            methods::TICKETS_APPROVE => {
+                let p: ApprovePlan = params(req.params)?;
+                to(d.approve_plan(p).map(|t| json!(t)))?
+            }
+            methods::TICKETS_UPDATE => {
+                let p: UpdateTicket = params(req.params)?;
+                to(d.update_ticket(p.id, &p.status).map(|t| json!(t)))?
+            }
+            methods::TICKETS_START => {
+                let p: StartTicket = params(req.params)?;
+                to(d.start_ticket(p).map(|t| json!(t)))?
+            }
+            methods::TICKETS_PAUSE => {
+                let p: PauseTicket = params(req.params)?;
+                to(d.pause_ticket(p).map(|_| json!({"ok": true})))?
+            }
+            methods::TICKETS_CONTINUE => {
+                let p: TicketRef = params(req.params)?;
+                to(d.continue_ticket(p.id).await.map(|a| json!(a)))?
+            }
+            methods::TICKETS_RESOLVE => {
+                let p: ResolveBlocker = params(req.params)?;
+                to(d.resolve_blocker(p.blocker, p.resolved)
+                    .map(|_| json!({"ok": true})))?
             }
             methods::AGENTS_COMPACT => {
                 let p: Value = params(req.params)?;
@@ -162,6 +206,11 @@ async fn dispatch(
                 let p: pigeon_protocol::ProcessRef = params(req.params)?;
                 to(d.process_stop(&p.agent_id, &p.process_id)
                     .map(|_| json!({"ok": true})))?
+            }
+            methods::PROCESSES_BACKGROUND => {
+                let p: AgentRef = params(req.params)?;
+                to(d.processes_background(&p.agent_id)
+                    .map(|n| json!({"moved": n})))?
             }
             methods::COMPUTER_STOP => {
                 let p: AgentRef = params(req.params)?;
@@ -270,6 +319,7 @@ fn wanted(e: &EventEnvelope, agent: &Option<String>) -> bool {
             e.agent_id.as_deref() == Some(a.as_str())
                 || e.kind.starts_with("approval.")
                 || e.kind == kinds::FILE_CONFLICT
+                || e.kind == kinds::TICKET_UPDATED
         }
     }
 }
@@ -412,6 +462,7 @@ pub async fn serve(d: Daemon) -> Result<()> {
     let listener = tokio::net::UnixListener::bind(&path)?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     tracing::info!("listening on {}", path.display());
+    d.start_scheduler();
     loop {
         tokio::select! {
             r = listener.accept() => {
@@ -434,6 +485,7 @@ pub async fn serve(d: Daemon) -> Result<()> {
         Err(e) => bail!("pigeond is already running at {name} ({e})"),
     };
     tracing::info!("listening on {name}");
+    d.start_scheduler();
     loop {
         tokio::select! {
             r = server.connect() => {

@@ -168,7 +168,12 @@ pub fn discover(dirs: &Dirs, cwd: &Path) -> Vec<ServerConfig> {
 
 pub fn discover_with_home(dirs: &Dirs, cwd: &Path, home: Option<&Path>) -> Vec<ServerConfig> {
     let global = read_toml(&dirs.config_file()).unwrap_or_default();
-    let project = read_toml(&cwd.join(".pigeon/config.toml")).unwrap_or_default();
+    // Without trust a project can only switch servers off.
+    let trusted = pigeon_config::trust::is_trusted(dirs, cwd);
+    let mut project = read_toml(&cwd.join(".pigeon/config.toml")).unwrap_or_default();
+    if !trusted {
+        project = pigeon_config::trust::restrict(project);
+    }
     let mut disabled = global.mcp.disabled.clone();
     disabled.extend(project.mcp.disabled.iter().cloned());
 
@@ -206,7 +211,7 @@ pub fn discover_with_home(dirs: &Dirs, cwd: &Path, home: Option<&Path>) -> Vec<S
             }
         }
     }
-    for a in cwd.ancestors().filter(|_| use_claude) {
+    for a in cwd.ancestors().filter(|_| use_claude && trusted) {
         let f = a.join(".mcp.json");
         if let Ok(text) = std::fs::read_to_string(&f) {
             if let Ok(v) = serde_json::from_str::<Value>(&text) {
@@ -354,6 +359,15 @@ mod tests {
             r#"{"mcpServers": {"web": {"type": "http", "url": "http://localhost:9/mcp"}}}"#,
         )
         .unwrap();
+        // Without trust the project's servers aren't there; the user's own are.
+        let s = discover_with_home(&dirs, &proj, Some(&home));
+        assert!(!s.is_empty());
+        assert!(s.iter().all(|x| !matches!(
+            x.source,
+            ServerSource::PigeonProject | ServerSource::McpJson
+        )));
+        let seen = pigeon_config::trust::fingerprint(&proj).unwrap();
+        pigeon_config::trust::trust(&dirs, &proj, &seen).unwrap();
         let s = discover_with_home(&dirs, &proj, Some(&home));
         let summary: Vec<(&str, ServerSource, bool)> = s
             .iter()

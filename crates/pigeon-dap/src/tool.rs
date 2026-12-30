@@ -227,7 +227,10 @@ impl DebugTool {
         let (Some(cmd), Some(services)) = (&m.install, &ctx.services) else {
             return false;
         };
-        if !services.interactive || !self.slot.offered.lock().unwrap().insert(m.name.to_string()) {
+        if ctx.settings.contains_key(pigeon_core::tool::UNATTENDED)
+            || !services.interactive
+            || !self.slot.offered.lock().unwrap().insert(m.name.to_string())
+        {
             return false;
         }
         let q = pigeon_core::Question {

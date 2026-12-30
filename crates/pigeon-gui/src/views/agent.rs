@@ -19,7 +19,8 @@ use crate::state::Store;
 use crate::state::timeline::{Item, ToolEntry, ToolState};
 use crate::theme::{MONO_FONT, tokens};
 use crate::ui::{self, Status};
-use crate::views::board::{status_label, status_of, tool_label, verb};
+use crate::views::board::{mode_label, status_label, status_of, verb};
+use pigeon_core::tool_label;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -673,6 +674,186 @@ impl AgentView {
         col
     }
 
+    /// The project's own settings wait for the user's trust.
+    fn trust_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = tokens();
+        let info = self.store.read(cx).agent(&self.id)?;
+        if info.untrusted.is_empty() {
+            return None;
+        }
+        let seen = info.fingerprint.clone()?;
+        let key = (info.project.clone(), 0);
+        if self.store.read(cx).plans_hidden.contains(&key) {
+            return None;
+        }
+        let project = info.project.clone();
+        let mut asks = v_flex().gap(px(3.));
+        for w in &info.untrusted {
+            asks = asks.child(
+                div()
+                    .font_family(MONO_FONT)
+                    .text_size(px(12.))
+                    .text_color(t.muted)
+                    .child(w.clone()),
+            );
+        }
+        Some(
+            v_flex()
+                .gap(px(10.))
+                .p(px(14.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(t.yellow.opacity(0.4))
+                .bg(t.yellow.opacity(0.05))
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("Trust this project's own settings?"),
+                )
+                .child(div().text_size(px(12.5)).text_color(t.muted).child(
+                    "They came with the folder and can run programs and skip questions. Until you trust them they can only make Pigeon stricter. They ask for:",
+                ))
+                .child(asks)
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .child(Button::new("trust-no").primary().label("Keep ignoring them").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                let key = key.clone();
+                                this.store.update(cx, |s, cx| {
+                                    s.plans_hidden.insert(key);
+                                    cx.notify();
+                                });
+                            }),
+                        ))
+                        .child(Button::new("trust-yes").label("Trust them").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.store
+                                    .update(cx, |s, cx| s.trust_project(&project, &seen, cx));
+                            }),
+                        )),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// A finished plan: make tickets of it, or go on planning.
+    fn plan_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = tokens();
+        let store = self.store.read(cx);
+        let info = store.agent(&self.id)?;
+        let p = info.plan.clone()?;
+        let key = (p.id.clone(), p.revision);
+        if info.status.is_active() || store.plans_hidden.contains(&key) {
+            return None;
+        }
+        let mut steps = v_flex().gap(px(5.));
+        for (i, s) in p.steps.iter().enumerate() {
+            steps = steps.child(
+                h_flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .w(px(18.))
+                            .flex_none()
+                            .text_color(t.dim)
+                            .child(format!("{}", i + 1)),
+                    )
+                    .child(div().flex_1().min_w_0().child(s.title.clone()))
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(px(260.))
+                            .text_size(px(12.))
+                            .text_color(if s.blockers.is_empty() {
+                                t.dim
+                            } else {
+                                t.yellow
+                            })
+                            .child(p.step_note(i)),
+                    ),
+            );
+        }
+        let subs: usize = p.steps.iter().map(|s| s.substeps.len()).sum();
+        let order = if p.from_checklist {
+            "One step after another, as the plan doesn't say what depends on what".to_string()
+        } else {
+            format!("Order: {}", p.order())
+        };
+        let (agent, plan) = (self.id.clone(), p.clone());
+        let mk = |id: &'static str,
+                  label: &'static str,
+                  start: Option<&'static str>,
+                  cx: &mut Context<Self>| {
+            let (agent, plan) = (agent.clone(), plan.clone());
+            Button::new(id)
+                .label(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.store
+                        .update(cx, |s, cx| s.approve_plan(&agent, &plan, start, cx));
+                }))
+        };
+        Some(
+            v_flex()
+                .gap(px(10.))
+                .p(px(14.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(t.line2)
+                .bg(t.s2)
+                .child(
+                    v_flex()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("Plan: {}", p.title)),
+                        )
+                        .child(div().text_size(px(12.)).text_color(t.dim).child(format!(
+                            "1 main ticket, {} step tickets, {subs} sub-steps",
+                            p.steps.len()
+                        ))),
+                )
+                .child(steps)
+                .child(div().text_size(px(12.)).text_color(t.muted).child(order))
+                .child(div().text_size(px(12.)).text_color(t.dim).child(
+                    "Up to 3 sessions work in this folder at once, each on its own files. Their commands run one at a time, but a command can still change any file.",
+                ))
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .flex_wrap()
+                        .child(mk("plan-create", "Create tickets", None, cx).primary())
+                        .child(
+                            mk("plan-ask", "Create and start", Some("default"), cx).tooltip(
+                                "Sessions work through the steps and ask before edits and commands",
+                            ),
+                        )
+                        .child(
+                            mk(
+                                "plan-edits",
+                                "Create and start, accept edits",
+                                Some("accept-edits"),
+                                cx,
+                            )
+                            .tooltip("They edit files freely and ask before commands"),
+                        )
+                        .child(Button::new("plan-keep").label("Keep planning").on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                let key = key.clone();
+                                this.store.update(cx, |s, cx| {
+                                    s.plans_hidden.insert(key);
+                                    cx.notify();
+                                });
+                                this.focus_composer(window, cx);
+                            }),
+                        )),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn approval_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = tokens();
         let p = self.store.read(cx).pending_for(&self.id)?.clone();
@@ -713,6 +894,12 @@ impl AgentView {
                     verb(&p.request.tool),
                     p.request.summary
                 )))
+                .children(p.request.reason.as_ref().map(|why| {
+                    div()
+                        .text_size(px(12.))
+                        .text_color(t.yellow)
+                        .child(format!("Auto mode asks: {why}"))
+                }))
                 .child(if p.request.outside_project {
                     div()
                         .text_size(px(12.))
@@ -1493,6 +1680,12 @@ impl Render for AgentView {
                     .into_any_element(),
             });
         }
+        if let Some(card) = self.trust_card(cx) {
+            tl = tl.child(card);
+        }
+        if let Some(card) = self.plan_card(cx) {
+            tl = tl.child(card);
+        }
         if let Some(card) = self.approval_card(cx) {
             tl = tl.child(card);
         }
@@ -1681,7 +1874,9 @@ impl Render for AgentView {
                     cx.notify();
                 }))
                 .child(ui::section_inline("Permission mode").px(px(8.)).py(px(4.)));
-            for (id, label, about) in MODES {
+            for (id, label, about) in
+                pigeon_core::Mode::ALL.map(|m| (m.label(), m.title(), m.about()))
+            {
                 let on = id == current_mode;
                 m = m.child(
                     h_flex()
@@ -1782,14 +1977,25 @@ impl Render for AgentView {
                         ""
                     }))
                     .child(
-                        chip("model-chip", &info.model, Some(IconName::ChevronUp)).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                // From the focused composer the action reaches the shell.
-                                this.focus_composer(window, cx);
-                                window
-                                    .dispatch_action(Box::new(crate::views::shell::PickModel), cx);
-                            }),
-                        ),
+                        chip(
+                            "model-chip",
+                            &pigeon_core::model_name(&info.model),
+                            Some(IconName::ChevronUp),
+                        )
+                        .tooltip({
+                            let id = info.model.clone();
+                            move |w, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(format!(
+                                    "Model: {id} (Ctrl M to change)"
+                                ))
+                                .build(w, cx)
+                            }
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            // From the focused composer the action reaches the shell.
+                            this.focus_composer(window, cx);
+                            window.dispatch_action(Box::new(crate::views::shell::PickModel), cx);
+                        })),
                     )
                     .child(
                         Button::new("send")
@@ -1864,26 +2070,6 @@ fn rail_label(text: &str, on: bool) -> gpui_kit::Div {
         .text_color(if on { t.text } else { t.dim })
         .whitespace_nowrap()
         .child(text.to_string())
-}
-
-/// The permission modes, as (id, label, what it means).
-const MODES: [(&str, &str, &str); 4] = [
-    ("default", "Ask first", "Asks before edits and commands"),
-    (
-        "accept-edits",
-        "Accept edits",
-        "Edits files freely; asks before commands",
-    ),
-    ("plan", "Plan only", "Reads and plans; changes nothing"),
-    ("bypass", "Don't ask", "Does everything without asking"),
-];
-
-fn mode_label(id: &str) -> String {
-    MODES
-        .iter()
-        .find(|m| m.0 == id)
-        .map(|m| m.1.to_string())
-        .unwrap_or_else(|| id.to_string())
 }
 
 /// A small clickable pill in the composer footer.

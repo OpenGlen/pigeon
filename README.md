@@ -1,36 +1,109 @@
-# Pigeon
+<p align="center">
+  <img src="packaging/icons/pigeon.svg" width="120" alt="Pigeon icon">
+</p>
 
-An open, model-agnostic coding agent for the terminal, written in Rust.
+<h1 align="center">Pigeon</h1>
+
+<p align="center">An open coding agent that works with any model, in the terminal and on the desktop. Written in Rust.</p>
+
+![Pigeon in the terminal: it reads a file, fixes a crash, runs the tests and reports back](docs/images/tui.png)
 
 Pigeon reads and edits files, runs commands, searches code and the web, and asks before it changes anything. It works with Anthropic, Google Gemini, OpenAI, Ollama, OpenRouter, Alibaba DashScope (Qwen), OpenCode Zen, and any OpenAI-compatible endpoint. You can switch models in the middle of a conversation.
 
-Status: **Phase 1** (core agent, providers, tools, permissions, sessions, TUI). See [docs/DESIGN.md](docs/DESIGN.md) for the full design and roadmap.
+- **You decide what runs.** Five permission modes, from asking about everything to Auto, where a model check runs safe steps and asks you about the rest.
+- **Plans become tickets.** Approve a plan and sessions work through its steps, up to three at a time.
+- **Made to extend.** Skills, sub-agents, MCP servers, hooks and memory, including the ones you already have for Claude Code.
+- **Knows your code.** Language servers report errors after each edit, and a debugger the agent can drive.
+
+This is an early release. See [docs/DESIGN.md](docs/DESIGN.md) for the full design.
+
+| Auto mode asks before a risky step | Sub-agents in the desktop app |
+|---|---|
+| ![A deploy command waiting for approval, with the reason](docs/images/tui-auto.png) | ![A desktop session with two sub-agents and their steps](docs/images/desktop-session.png) |
+
+![The ticket board in the desktop app, with blocked, running and finished steps](docs/images/desktop-tickets.png)
+
+*Screenshots use sample projects and scripted replies.*
 
 ## Install
+
+### Packages
+
+Download the file for your system from the [latest release](https://github.com/OpenGlen/pigeon/releases/latest). Each one has the terminal app (`pigeon`), the desktop app (`pigeon-desktop`) and the background service (`pigeond`).
+
+**Debian and Ubuntu** (`.deb`, x86_64):
+
+```sh
+sudo apt install ./pigeon_*.deb
+```
+
+**Other Linux** (`.AppImage`, x86_64):
+
+```sh
+chmod +x Pigeon-*.AppImage
+./Pigeon-*.AppImage            # the desktop app
+./Pigeon-*.AppImage pigeon     # the terminal app
+```
+
+**macOS** (`.dmg`, Apple Silicon): open it and drag Pigeon into Applications. The app isn't notarized yet, so macOS blocks it the first time: allow it under System Settings › Privacy & Security › Open Anyway. To use `pigeon` in a terminal:
+
+```sh
+sudo ln -s /Applications/Pigeon.app/Contents/MacOS/pigeon /usr/local/bin/pigeon
+```
+
+**Windows** (`.msi`): run the installer, then open a new terminal. It isn't signed yet, so SmartScreen may warn you.
+
+### From source
 
 Requires Rust 1.88 or newer.
 
 ```sh
-cargo install --path crates/pigeon-cli
+git clone https://github.com/OpenGlen/pigeon
+cd pigeon
+cargo install --path crates/pigeon-cli       # pigeon, the terminal app
+cargo install --path crates/pigeon-daemon    # pigeond, for background sessions
 ```
 
-This installs the `pigeon` binary.
+For the desktop app, see [Desktop app](#desktop-app-preview).
 
-## Quick start
+## Use it
+
+**1. Connect a model.** Either store an API key, or run a model on your own computer with [Ollama](https://ollama.com):
 
 ```sh
-pigeon login anthropic          # store a key in the OS keychain (input hidden)
+pigeon login anthropic                   # the key goes into your system's keychain
+pigeon doctor                            # check keys, providers and web search
+```
+
+**2. Start it in your project:**
+
+```sh
 cd your-project
-pigeon                          # open the TUI
+pigeon                                   # or: pigeon --model ollama:gemma4:e4b
 ```
 
 With no configuration, Pigeon uses Anthropic's `claude-opus-5-5` when a key is available, otherwise the first model of a running local Ollama, otherwise it asks you to pick one.
 
+**3. Say what you want,** for example `The login test fails. Find out why and fix it.` Pigeon shows each step, and asks before it edits a file or runs a command.
+
+**4. Get to know these keys:**
+
+| Key | What it does |
+|---|---|
+| `Shift+Tab` | Change the permission mode: Ask first, Accept edits, Auto, Plan only |
+| `@` | Attach a file |
+| `/` | Commands, such as `/model`, `/skills` and `/resume` |
+| `Ctrl+P` | Switch models |
+| `Ctrl+B` | Let a long command go on in the background |
+| `Ctrl+O` | See the last step in full |
+| `Esc` | Interrupt |
+| `?` | Every key |
+
+**Without the interface,** for scripts and quick questions:
+
 ```sh
-pigeon --model ollama:gemma4:e4b                  # pick a model
-pigeon -p "run the tests and fix any failure" --mode accept-edits   # headless
-pigeon --continue                                 # continue the last session here
-pigeon doctor                                     # check keys, providers, web search
+pigeon -p "run the tests and fix any failure" --mode accept-edits
+pigeon --continue                        # go on with the last session here
 ```
 
 ## Models
@@ -56,7 +129,7 @@ Global: `~/.config/pigeon/config.toml` on Linux; the platform's usual config fol
 
 ```toml
 model = "anthropic:claude-opus-5-5"
-mode = "default"            # default, accept-edits, plan, bypass
+mode = "default"            # default, accept-edits, auto, plan, bypass
 theme = "pigeon-dark"       # pigeon-dark, pigeon-light, high-contrast, dusk, or a custom theme
 mouse = true                # false: no mouse capture, use the terminal's own text selection
 
@@ -93,6 +166,7 @@ Pigeon also reads instruction files into its system prompt: `~/.config/pigeon/PI
 | `shell` | Run a command (bash/sh, PowerShell on Windows) | yes |
 | `web_fetch` | Fetch a page as Markdown | yes |
 | `web_search` | Search through your SearXNG instance | yes |
+| `submit_plan` | Hand over a finished plan for approval (Plan only mode) | no |
 | `todo_write` | Keep a task list you can see (Plan tab) | no |
 | `ask_user` | Ask you a question with 2–4 options (or your own answer) | no |
 | `skill` | Load a skill's instructions | no |
@@ -106,7 +180,18 @@ Anything outside the project directory always asks, except in bypass mode. Files
 
 ## Skills and sub-agents
 
-**Skills** are folders with a `SKILL.md` (a `name` and `description` header, then instructions; the same format as Claude Code). Pigeon looks in `<project>/.pigeon/skills`, `~/.config/pigeon/skills`, `<project>/.claude/skills` and `~/.claude/skills`, in that order; the first skill with a name wins. Agents see the list and load one with the `skill` tool when a task matches, and you can start one yourself with `/name …` in the TUI or the desktop app. `pigeon skills` lists them; `pigeon skills disable <name>` turns one off.
+**Skills** are folders with a `SKILL.md` (a `name` and `description` header, then instructions; the same format as Claude Code). Pigeon looks in `<project>/.pigeon/skills`, `~/.config/pigeon/skills`, `<project>/.claude/skills` and `~/.claude/skills`, in that order; the first skill with a name wins. Agents see the list and load one with the `skill` tool when a task matches, and you can start one yourself with `/name …` in the TUI or the desktop app. `/skills` in the TUI lists them, starts one and switches them on or off; `pigeon skills` lists them; `pigeon skills disable <name>` turns one off.
+
+**Tickets.** Plan something in Plan only mode; when the plan is ready, approve it to create tickets: one with the complete plan, one per step and one per sub-step, with what depends on what and what's blocked. Start them and sessions work through the steps, up to three at a time when they change different files; `pigeon approvals` shows what they ask. A ticket that didn't clearly finish waits for you. See them in the desktop app (Tickets), in the TUI (`/plan`, `/tickets`) or with:
+
+```sh
+pigeon tickets                        # this project's tickets
+pigeon tickets show 1                 # the complete plan
+pigeon tickets start 1 --accept-edits # work on it
+pigeon tickets pause 1 --stop
+```
+
+**Project trust.** A project's own `.pigeon/config.toml` and `.mcp.json` can only make Pigeon stricter until you trust them (`pigeon trust`). Changing them ends the trust.
 
 **Sub-agents** run inside the agent that starts them (the `task` tool): their steps show nested under the task step, several run in parallel, and their final answer is the tool result. Built in: `general` (same tools), `explore` and `plan` (read-only). `plan` always answers with a checklist where each step has a sub-checklist of its concrete changes, and that checklist becomes the session's task list (the Plan panel), sub-items included. `todo_write` items can have `subtasks` too. Add your own as `<name>.md` in `.pigeon/agents` or `~/.config/pigeon/agents` (header: `name`, `description`, `tools`, `model`; body: extra instructions). Claude Code's `.claude/agents` files work too: tool names like `Read`/`Bash` and models like `sonnet` are mapped. Sub-agents follow the same permission mode and rules as their parent; their prompts are labelled with their name. Give one a cheaper model with:
 
@@ -140,7 +225,7 @@ Servers come from `[mcp.servers.<name>]` in Pigeon's config (global or `.pigeon/
 
 ## Background commands, code intelligence and debugging
 
-**Background commands.** Agents start dev servers, watchers and long builds with `shell` and `run_in_background`, then read their output with `process_output` and end them with `process_stop`. A command that runs past its timeout moves to the background instead of being killed. They all stop when the agent stops, is archived, or the TUI exits. See them in the TUI's Processes tab (`/tasks`, `/tasks stop bg_1`) or the desktop app's Processes tab.
+**Background commands.** Agents start dev servers, watchers and long builds with `shell` and `run_in_background`, then read their output with `process_output` and end them with `process_stop`. A command that runs past its timeout moves to the background instead of being killed. `Ctrl+B` moves the one that is running there right away. When a background command ends, the agent is told its exit code and last output, and goes on by itself if it was idle (not after you interrupted it, and at most 10 times without a message from you). `pigeond` doesn't quit for being idle while one is running. They all stop when the agent stops, is archived, or the TUI exits. See them in the TUI's Processes tab (`/tasks`, `/tasks stop bg_1`) or the desktop app's Processes tab.
 
 **Language servers.** After every `write_file` or `edit_file`, the language server's new errors and warnings are added to the result, so the agent sees a type error right after making it. The `lsp` tool answers code-navigation questions. Built in: rust-analyzer (`.rs`), typescript-language-server (`.ts`, `.tsx`, `.js`, `.jsx`), pyright (`.py`), gopls (`.go`) and clangd (`.c`, `.cpp`, `.h`). When one is missing, Pigeon asks once whether to install it and shows the exact command (never with sudo). `pigeon lsp status` lists them; `pigeon lsp install rust-analyzer` installs one. Add or change servers:
 
@@ -159,7 +244,7 @@ extensions = { ".zig" = "zig" }
 ## Images
 
 Models that can see images get them wherever they come from:
-- **TUI:** paste one with Ctrl+V, drop or paste an image file's path, or mention it with `@shot.png`. Attached images are listed in the prompt box title; Backspace in an empty prompt removes the last one.
+- **TUI:** paste one with Ctrl+V, drop or paste an image file's path, or mention it with `@shot.png`. Attached images are listed above the prompt; Backspace in an empty prompt removes the last one.
 - **Desktop app:** paste, drag and drop, or use the + button (it also attaches other files).
 - **CLI:** `pigeon sessions send <id> "what's wrong here?" --image shot.png`.
 - **Agents themselves:** `read_file` shows image files as images, and screenshots from MCP tools (Playwright, Chrome DevTools) reach the model too.
@@ -175,7 +260,7 @@ vision = true
 
 ## Computer use
 
-With the `computer` tool, an agent takes screenshots and uses the mouse and keyboard. It clicks, types, presses shortcuts, scrolls and drags, and checks each step with a new screenshot. While it works, the TUI status bar and the desktop app show it (with a Stop button, and a notification when control starts). Esc stops it. If you move the mouse yourself, Pigeon stops, where the system lets it read the cursor (X11, macOS, Windows).
+With the `computer` tool, an agent takes screenshots and uses the mouse and keyboard. It clicks, types, presses shortcuts, scrolls and drags, and checks each step with a new screenshot. While it works, the TUI footer and the desktop app show it (with a Stop button, and a notification when control starts). Esc stops it. If you move the mouse yourself, Pigeon stops, where the system lets it read the cursor (X11, macOS, Windows).
 
 What asks depends on the permission mode:
 
@@ -183,6 +268,7 @@ What asks depends on the permission mode:
 |---|---|---|
 | default | asks each time ("this session" stops asking) | asks each time |
 | accept-edits | no | asks once per session |
+| auto | no | asks once per session |
 | plan | no | not allowed |
 | bypass | no | no |
 
@@ -231,20 +317,23 @@ Pigeon warns at 80% and stops at the limit (`/budget 5M` raises this agent's for
 
 ## Permission modes
 
-`Shift+Tab` cycles default → accept-edits → plan.
+`Shift+Tab` cycles default → accept-edits → auto → plan.
 
 | Mode | Reads | File edits | Commands | Web |
 |---|---|---|---|---|
 | default | run | ask | ask | ask |
 | accept-edits | run | run | ask | ask |
+| auto | run | run | checked | checked |
 | plan | run | blocked | blocked | ask |
 | bypass | run | run | run | run |
+
+In **auto** mode, a separate request to the session's model checks each command, web request and MCP action. Clearly safe steps run; for the rest Pigeon asks you and says why. It always asks about paths outside the project, `.git` and settings files, `sudo`, `git push`, deleting folders and similar, and whenever the check is unclear or fails. The check uses tokens and is only as good as the model: it can be wrong, and it isn't a sandbox. With a small local model, prefer accept-edits.
 
 Bypass is only available through `/mode bypass` or `--mode bypass`, and asks you to confirm. Headless mode (`-p`) can't ask, so calls that need approval are denied unless the mode or an allow rule permits them.
 
 ## The TUI
 
-Chat and a multi-line prompt editor on the left; a viewer on the right with File, Diff, Output, Context and Events tabs that follows what the agent reads, edits or runs. `/help` lists every key. Highlights:
+One column: the chat, a progress line with the task list, the prompt, and a footer with the mode, model and context. Each step shows its result, diff or first lines of output under it. A side viewer with File, Diff, Output, Plan, Context, Events and other tabs opens on the right when you ask for it (`Ctrl+O` for the last step, `Ctrl+\`). `?` in an empty prompt or `/help` lists every key. Highlights:
 
 - `Enter` sends, `Alt+Enter` / `Ctrl+J` (or `Shift+Enter` where the terminal supports it) adds a line.
 - `@` completes file paths and attaches the file; `/` opens the command palette.
@@ -252,6 +341,7 @@ Chat and a multi-line prompt editor on the left; a viewer on the right with File
 - `Alt+1/2/3` focus chat, viewer, prompt. `Ctrl+\` shows or hides the viewer.
 - Mouse wheel or `PgUp`/`PgDn` scrolls the chat or the viewer; click a panel to focus it.
 - **Copying:** drag over text in the chat or viewer and it is copied when you let go. `/copy` copies the last reply; `y` copies the selected tool's output (chat) or the whole tab without line numbers (viewer). Linux uses `wl-copy`, `xclip` or `xsel`; macOS `pbcopy`. Pigeon also sends OSC 52, so copying works over SSH in terminals that support it. Prefer your terminal's own selection? Set `mouse = false` in config.toml.
+- `Ctrl+B` lets the command the agent is waiting for go on in the background (in tmux, press it twice).
 - `Esc` interrupts the agent. `Ctrl+C` twice quits.
 
 Custom themes go in `~/.config/pigeon/themes/<name>.toml` with any of `bg`, `panel`, `border`, `fg`, `dim`, `accent`, `accent2`, `ok`, `warn`, `error`, `diff_add_bg`, `diff_add_fg`, `diff_del_bg`, `diff_del_fg`, `selection`, `status_bg` (hex colors) and `syntax` (a syntect theme name).
@@ -313,6 +403,14 @@ cargo run -p pigeon-gui --features x11 --bin pigeon-desktop   # also X11
 
 Linux build dependencies (Debian/Ubuntu): `libwayland-dev libfreetype-dev libfontconfig-dev libvulkan-dev`; for X11 also `libxkbcommon-x11-dev libxcb1-dev`.
 
+### Desktop shortcuts
+
+Ctrl K command palette · Ctrl M model picker · Ctrl N new session · Ctrl O open folder · Ctrl 1 start screen · Ctrl 2 approvals · Ctrl , settings · Ctrl . stop session · Ctrl = / Ctrl − / Ctrl 0 zoom · Ctrl Q quit.
+
+### Attach the TUI to the service
+
+`pigeon --attach` starts a new session in `pigeond` from the TUI; `pigeon --attach <id>` opens a running one (see `pigeon sessions`). Approvals can be answered in the TUI, the desktop app or with `pigeon approvals answer`. Quitting the TUI leaves the session running.
+
 ## Development
 
 ```sh
@@ -323,18 +421,8 @@ cargo fmt --all
 
 Crates: `pigeon-core` (message model, agent loop, permissions, sessions), `pigeon-providers` (adapters), `pigeon-tools` (tools and host executor), `pigeon-config` (config, keys, model resolution), `pigeon-tui`, `pigeon-cli` (the `pigeon` binary).
 
+Building the installers: [packaging/README.md](packaging/README.md).
+
 ## License
 
 Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.
-
-### Desktop shortcuts
-
-Ctrl K command palette · Ctrl M model picker · Ctrl N new session · Ctrl O open folder · Ctrl 1 start screen · Ctrl 2 approvals · Ctrl , settings · Ctrl . stop session · Ctrl = / Ctrl − / Ctrl 0 zoom · Ctrl Q quit.
-
-### Attach the TUI to the service
-
-`pigeon --attach` starts a new session in `pigeond` from the TUI; `pigeon --attach <id>` opens a running one (see `pigeon sessions`). Approvals can be answered in the TUI, the desktop app or with `pigeon approvals answer`. Quitting the TUI leaves the session running.
-
-### Install packages
-
-`.deb`, AppImage, macOS `.dmg` and Windows `.msi` builds are described in [packaging/README.md](packaging/README.md).

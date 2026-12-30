@@ -40,48 +40,8 @@ pub fn verb(tool: &str) -> &'static str {
     }
 }
 
-/// A tool's name as people read it: `read_file` → "Read",
-/// `mcp__github__create_issue` → "github · create issue".
-pub fn tool_label(name: &str) -> String {
-    let fixed = match name {
-        "read_file" => "Read",
-        "write_file" => "Write",
-        "edit_file" => "Edit",
-        "glob" => "Find files",
-        "grep" => "Search",
-        "shell" => "Run",
-        "web_fetch" => "Fetch",
-        "web_search" => "Web search",
-        "todo_write" => "Update plan",
-        "task" => "Sub Agent",
-        "ask_user" => "Ask you",
-        "memory" => "Memory",
-        "lsp" => "Code lookup",
-        "debug" => "Debug",
-        "computer" => "Computer",
-        "look" => "Look at image",
-        "pdf" => "Read PDF",
-        "process_list" => "Processes",
-        "process_output" => "Process output",
-        "process_stop" => "Stop process",
-        "skill" => "Skill",
-        "tool_search" => "Find tools",
-        "list_mcp_resources" => "List resources",
-        "read_mcp_resource" => "Read resource",
-        _ => "",
-    };
-    if !fixed.is_empty() {
-        return fixed.to_string();
-    }
-    if let Some(rest) = name.strip_prefix("mcp__")
-        && let Some((server, tool)) = rest.split_once("__")
-    {
-        return format!("{server} · {}", tool.replace('_', " "));
-    }
-    let words = name.replace('_', " ");
-    let mut c = words.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-        None => String::new(),
-    }
+pub fn mode_label(id: &str) -> String {
+    id.parse::<pigeon_core::Mode>()
+        .map(|m| m.title().to_string())
+        .unwrap_or_else(|_| id.to_string())
 }

@@ -39,7 +39,7 @@ impl Runtime {
     pub async fn context_window(&self, model_name: &str) -> u64 {
         match resolve_model(&self.cfg, model_name) {
             Ok(choice) => crate::model_context_window(&self.cfg, &choice, &self.http).await,
-            Err(_) => 32_000,
+            Err(_) => crate::DEFAULT_WINDOW,
         }
     }
 

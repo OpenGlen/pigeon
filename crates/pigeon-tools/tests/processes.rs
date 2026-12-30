@@ -155,3 +155,138 @@ async fn dropping_the_table_stops_everything() {
     };
     until(|| !alive(child)).await;
 }
+
+fn agent(
+    dir: &std::path::Path,
+    replies: Vec<Vec<pigeon_core::Event>>,
+) -> (
+    pigeon_core::Agent,
+    tokio::sync::mpsc::UnboundedReceiver<pigeon_core::AgentEvent>,
+) {
+    let mut tools = pigeon_core::ToolRegistry::default();
+    tools.register(Arc::new(Shell));
+    let perms = pigeon_core::PermissionState {
+        mode: pigeon_core::Mode::Bypass,
+        ..Default::default()
+    };
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let a = pigeon_core::Agent::new(
+        Arc::new(pigeon_core::testing::MockProvider::new(replies)),
+        tools,
+        Arc::new(std::sync::Mutex::new(perms)),
+        ctx(dir),
+        Default::default(),
+        tx,
+    );
+    a.ctx.processes.enable_wakes();
+    (a, rx)
+}
+
+fn notices(a: &pigeon_core::Agent) -> Vec<String> {
+    a.messages
+        .iter()
+        .flat_map(|m| &m.content)
+        .filter_map(|b| match b {
+            pigeon_core::Block::Notice { text } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_hears_when_a_command_finishes() {
+    use pigeon_core::testing::MockProvider as M;
+    use tokio_util::sync::CancellationToken;
+    let t = tempfile::tempdir().unwrap();
+    let bg = |c: &str| {
+        M::tool_call(
+            "b",
+            "shell",
+            json!({"command": c, "run_in_background": true}),
+        )
+    };
+    let (mut a, _rx) = agent(
+        t.path(),
+        vec![
+            bg("echo built; exit 3"),
+            // Still working when it ends: told with the next results.
+            M::tool_call("s", "shell", json!({"command": "sleep 1"})),
+            M::text("saw it"),
+            bg("sleep 0.7; echo later"),
+            M::text("waiting"),
+            M::text("woken"),
+            bg("sleep 0.7; echo last"),
+        ],
+    );
+    let table = a.ctx.processes.clone();
+    a.run("go".into(), CancellationToken::new()).await;
+    let n = notices(&a);
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert!(
+        n[0].starts_with("Background command bg_1 failed (exit code 3)") && n[0].contains("built"),
+        "{n:?}"
+    );
+    assert!(!table.should_wake());
+
+    // Idle when it ends: the agent is started again, once.
+    a.run("again".into(), CancellationToken::new()).await;
+    assert!(!table.should_wake());
+    until(|| table.should_wake()).await;
+    a.run_finished_commands(CancellationToken::new()).await;
+    assert_eq!(a.messages.last().unwrap().text(), "woken");
+    assert!(notices(&a)[1].contains("later") && !table.should_wake());
+
+    // After an interruption it waits for the user's next message.
+    let cancel = CancellationToken::new();
+    let c = cancel.clone();
+    let started = table.clone();
+    tokio::spawn(async move {
+        until(|| started.running() > 0).await;
+        c.cancel();
+    });
+    a.run("more".into(), cancel).await;
+    until(|| table.running() == 0).await;
+    assert!(!table.should_wake());
+    assert_eq!(table.take_finished().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_user_moves_a_command_to_the_background() {
+    let t = tempfile::tempdir().unwrap();
+    let c = ctx(t.path());
+    c.processes.enable_wakes();
+    assert_eq!(c.processes.detach(), 0);
+    let table = c.processes.clone();
+    let presser = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        table.detach()
+    });
+    let out = Shell
+        .call(json!({"command": "echo start; sleep 1.5; echo end"}), &c)
+        .await;
+    assert_eq!(presser.await.unwrap(), 1);
+    assert!(
+        out.content.starts_with("start\n")
+            && out.content.contains("the user moved this command")
+            && out.content.contains("You get a message when it ends"),
+        "{}",
+        out.content
+    );
+    assert_eq!(c.processes.running(), 1);
+    until(|| c.processes.should_wake()).await;
+    // Reading its end is as good as being told.
+    let rest = ProcessOutput.call(json!({"id": "bg_1"}), &c).await.content;
+    assert!(rest.contains("end"), "{rest}");
+    assert!(!c.processes.should_wake() && c.processes.take_finished().is_empty());
+
+    // One the user or agent stopped isn't reported.
+    Shell
+        .call(
+            json!({"command": "sleep 30", "run_in_background": true}),
+            &c,
+        )
+        .await;
+    c.processes.stop("bg_2");
+    until(|| c.processes.running() == 0).await;
+    assert!(!c.processes.should_wake());
+}

@@ -154,7 +154,7 @@ impl Render for ReplayView {
                             div()
                                 .font_family(MONO_FONT)
                                 .text_size(px(12.))
-                                .child(crate::views::board::tool_label(&e.name)),
+                                .child(pigeon_core::tool_label(&e.name)),
                         )
                         .child(
                             div()

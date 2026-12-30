@@ -63,9 +63,8 @@ impl Editor {
 
     pub fn restyle(&mut self, t: &Theme) {
         self.ta.set_wrap_mode(WrapMode::WordOrGlyph);
-        self.ta.set_style(Style::default().fg(t.fg).bg(t.panel));
+        self.ta.set_style(Style::default().fg(t.fg).bg(t.bg));
         self.ta.set_cursor_line_style(Style::default());
-        self.ta.set_line_number_style(Style::default().fg(t.dim));
         self.ta.set_cursor_style(Style::default().bg(t.fg).fg(t.bg));
         self.ta.set_selection_style(
             Style::default()
@@ -97,9 +96,6 @@ impl Editor {
         };
         let mut ta = TextArea::new(lines);
         ta.set_style(self.ta.style());
-        if let Some(st) = self.ta.line_number_style() {
-            ta.set_line_number_style(st);
-        }
         ta.set_cursor_style(self.ta.cursor_style());
         ta.set_selection_style(self.ta.selection_style());
         ta.set_cursor_line_style(Style::default());

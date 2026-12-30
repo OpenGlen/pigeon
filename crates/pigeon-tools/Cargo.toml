@@ -30,6 +30,7 @@ regex = "1"
 libc = "0.2"
 
 [dev-dependencies]
+pigeon-config.workspace = true
 tempfile.workspace = true
 wiremock.workspace = true
 

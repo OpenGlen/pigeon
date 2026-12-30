@@ -3,7 +3,9 @@
 
 pub mod bus;
 pub mod ledger;
+pub mod scheduler;
 pub mod server;
+mod tickets;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -56,14 +58,59 @@ struct PendingQuestion {
     reply: oneshot::Sender<pigeon_core::QuestionReply>,
 }
 
-struct AgentSlot {
+/// A message waiting for its turn.
+struct Queued {
+    text: String,
+    images: Vec<pigeon_core::ImageRef>,
+    /// Sent as it is: no `/skill`, MCP prompt or `@mention` is looked for in it.
+    raw: bool,
+    /// For this turn the model gets only this tool.
+    only_tool: Option<String>,
+}
+
+/// A session's current attempt at its ticket.
+#[derive(Clone, Debug)]
+pub(crate) struct TicketRunState {
+    pub run: String,
+    /// How often it was reminded to report.
+    pub reminded: u8,
+}
+
+impl TicketRunState {
+    pub fn new(run: &str) -> Self {
+        Self {
+            run: run.into(),
+            reminded: 0,
+        }
+    }
+}
+
+/// What only Pigeon itself decides about a new session.
+#[derive(Default)]
+pub(crate) struct SpawnOptions {
+    /// The step ticket it works on.
+    pub ticket: Option<i64>,
+}
+
+pub(crate) fn last_answer(messages: &[pigeon_core::Message]) -> String {
+    messages
+        .iter()
+        .rev()
+        .find(|m| m.role == pigeon_core::Role::Assistant && !m.text().trim().is_empty())
+        .map(|m| m.text().trim().to_string())
+        .unwrap_or_default()
+}
+
+pub(crate) struct AgentSlot {
     info: AgentInfo,
     agent: Arc<tokio::sync::Mutex<Agent>>,
     perms: Arc<Mutex<PermissionState>>,
     project: PathBuf,
     session_path: PathBuf,
     cancel: Option<CancellationToken>,
-    queue: VecDeque<(String, Vec<pigeon_core::ImageRef>)>,
+    queue: VecDeque<Queued>,
+    /// The step ticket this session is for.
+    ticket: Option<i64>,
     /// Where this agent's images are stored.
     images: Arc<pigeon_core::ImageStore>,
     busy: bool,
@@ -109,11 +156,75 @@ pub struct Inner {
     questions: Mutex<BTreeMap<String, PendingQuestion>>,
     pub bus: Arc<Bus>,
     ledger: Ledger,
+    tickets: pigeon_tickets::Tickets,
     file_guard: Arc<FileGuard>,
     pub clients: AtomicUsize,
     started: chrono::DateTime<chrono::Local>,
     last_activity: Mutex<Instant>,
     pub shutdown: CancellationToken,
+    settled: tokio::sync::broadcast::Sender<Settled>,
+    /// Sessions working on a ticket, by session id.
+    ticket_runs: Mutex<HashMap<String, TicketRunState>>,
+    /// One per project: its ticket sessions run commands one at a time.
+    command_locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
+    /// Wakes the scheduler.
+    work: tokio::sync::Notify,
+    work_due: std::sync::atomic::AtomicBool,
+    /// Ticket sessions being created.
+    launching: AtomicUsize,
+}
+
+/// A session came to rest: nothing runs and nothing is queued.
+#[derive(Clone, Debug)]
+pub struct Settled {
+    pub agent_id: String,
+    /// How its last turn ended; `None` when no turn ran.
+    pub stop: Option<StopReason>,
+}
+
+/// Makes sure a session is left idle and reported as settled, also when its
+/// turn panics.
+struct SettleGuard {
+    daemon: Daemon,
+    id: String,
+    stop: Option<StopReason>,
+    /// Cleared when the loop ended the normal way.
+    broken: bool,
+}
+
+impl Drop for SettleGuard {
+    fn drop(&mut self) {
+        if self.broken {
+            self.stop = Some(StopReason::Other("crashed".into()));
+            let mut agents = match self.daemon.0.agents.lock() {
+                Ok(a) => a,
+                Err(e) => e.into_inner(),
+            };
+            if let Some(slot) = agents.get_mut(&self.id) {
+                slot.busy = false;
+                slot.cancel = None;
+                slot.queue.clear();
+                slot.info.queued = 0;
+                // As events, so they come after what the turn already sent.
+                if let Ok(a) = slot.agent.try_lock() {
+                    let tx = a.events_sender();
+                    let _ = tx.send(AgentEvent::Error(
+                        "Pigeon crashed while working on this; send a message to try again".into(),
+                    ));
+                    let _ = tx.send(AgentEvent::TurnFinished {
+                        stop: StopReason::Other("crashed".into()),
+                        duration_ms: 0,
+                    });
+                }
+            }
+            drop(agents);
+            tracing::error!(agent = %self.id, "the session's turn crashed");
+        }
+        self.daemon.session_settled(Settled {
+            agent_id: std::mem::take(&mut self.id),
+            stop: self.stop.take(),
+        });
+    }
 }
 
 #[derive(Clone)]
@@ -165,6 +276,11 @@ impl Daemon {
         } else {
             Ledger::open(&opts.dirs.data.join("ledger.sqlite"))?
         };
+        let tickets = if opts.memory_ledger {
+            pigeon_tickets::Tickets::in_memory()?
+        } else {
+            pigeon_tickets::Tickets::open(&opts.dirs.data.join("tickets.db"))?
+        };
         let bus = Arc::new(Bus::default());
         let file_guard = Arc::new(FileGuard::default());
         let b2 = bus.clone();
@@ -182,11 +298,18 @@ impl Daemon {
             questions: Mutex::new(BTreeMap::new()),
             bus,
             ledger,
+            tickets,
             file_guard,
             clients: AtomicUsize::new(0),
             started: chrono::Local::now(),
             last_activity: Mutex::new(Instant::now()),
             shutdown: CancellationToken::new(),
+            settled: tokio::sync::broadcast::channel(256).0,
+            ticket_runs: Mutex::default(),
+            command_locks: Mutex::default(),
+            work: tokio::sync::Notify::new(),
+            work_due: Default::default(),
+            launching: AtomicUsize::new(0),
         })))
     }
 
@@ -307,7 +430,7 @@ impl Daemon {
         }
         let display = reply.display();
         let _ = pending.reply.send(reply);
-        self.set_status(&pending.info.agent_id, AgentStatus::Running, None);
+        self.resume_status(&pending.info.agent_id);
         self.0.bus.publish(
             kinds::QUESTION_RESOLVED,
             Some(&pending.info.agent_id),
@@ -345,10 +468,11 @@ impl Daemon {
             .lock()
             .unwrap()
             .values()
-            .any(|a| a.busy || a.info.status.is_active());
+            // A running command would be stopped, and its end missed.
+            .any(|a| a.busy || a.info.status.is_active() || a.processes.running() > 0);
         let pending = !self.0.approvals.lock().unwrap().is_empty()
             || !self.0.questions.lock().unwrap().is_empty();
-        !busy && !pending && self.0.clients.load(Ordering::SeqCst) == 0
+        !busy && !pending && !self.has_ticket_work() && self.0.clients.load(Ordering::SeqCst) == 0
     }
 
     pub fn idle_for(&self) -> std::time::Duration {
@@ -607,6 +731,15 @@ impl Daemon {
         Ok(())
     }
 
+    /// Move the commands an agent waits for to the background.
+    pub fn processes_background(&self, agent_id: &str) -> Result<usize> {
+        let agents = self.0.agents.lock().unwrap();
+        let slot = agents
+            .get(agent_id)
+            .ok_or_else(|| anyhow!("no agent with id {agent_id}"))?;
+        Ok(slot.processes.detach())
+    }
+
     // ------------------------------------------------------------ MCP servers
 
     fn mcp_cwd(project: Option<&str>) -> Result<PathBuf> {
@@ -717,11 +850,45 @@ impl Daemon {
             oauth: e.oauth.then_some(true),
             timeout: e.timeout,
         };
-        pigeon_mcp::edit::set_server(&self.mcp_file(req.project.as_deref())?, &req.name, &entry)
+        let file = self.mcp_file(req.project.as_deref())?;
+        self.mcp_edit(req.project.as_deref(), || {
+            pigeon_mcp::edit::set_server(&file, &req.name, &entry)
+        })
+    }
+
+    /// The user's own edits to a project's settings don't end its trust.
+    fn mcp_edit<T>(&self, project: Option<&str>, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        match project {
+            Some(p) => pigeon_config::trust::keeping(&self.0.opts.dirs, &Self::project_path(p)?, f),
+            None => f(),
+        }
+    }
+
+    /// Trust a project's own settings as the user saw them. Sessions started
+    /// from now on use them.
+    pub fn trust_project(&self, project: &str, seen: &str) -> Result<()> {
+        let path = Self::project_path(project)?;
+        pigeon_config::trust::trust(&self.0.opts.dirs, &path, seen)?;
+        let mut changed = Vec::new();
+        for (id, slot) in self.0.agents.lock().unwrap().iter_mut() {
+            if slot.project == path && !slot.info.untrusted.is_empty() {
+                slot.info.untrusted.clear();
+                changed.push((id.clone(), slot.info.clone()));
+            }
+        }
+        for (id, info) in changed {
+            self.0.bus.publish(
+                kinds::AGENT_UPDATED,
+                Some(&id),
+                serde_json::to_value(&info)?,
+            );
+        }
+        Ok(())
     }
 
     pub fn mcp_remove(&self, project: Option<&str>, name: &str) -> Result<bool> {
-        pigeon_mcp::edit::remove_server(&self.mcp_file(project)?, name)
+        let file = self.mcp_file(project)?;
+        self.mcp_edit(project, || pigeon_mcp::edit::remove_server(&file, name))
     }
 
     pub fn mcp_set_enabled(&self, name: &str, enabled: bool) -> Result<()> {
@@ -817,7 +984,7 @@ impl Daemon {
 
     fn rules_file(&self, project: Option<&str>) -> Result<PathBuf> {
         Ok(match project {
-            Some(p) => Self::project_path(p)?.join(".pigeon").join("config.toml"),
+            Some(p) => pigeon_config::trust::rules_file(&self.0.opts.dirs, &Self::project_path(p)?),
             None => self.0.opts.dirs.config_file(),
         })
     }
@@ -839,6 +1006,7 @@ impl Daemon {
                         rule: r.clone(),
                         scope: scope.into(),
                         file: file.display().to_string(),
+                        project: project.unwrap_or_default().to_string(),
                         hits: self.0.ledger.rule_hits(r),
                     });
                 }
@@ -847,10 +1015,13 @@ impl Daemon {
         };
         push(self.0.opts.dirs.config_file(), "global")?;
         if let Some(p) = project {
-            push(
-                Self::project_path(p)?.join(".pigeon").join("config.toml"),
-                "project",
-            )?;
+            let path = Self::project_path(p)?;
+            push(self.rules_file(project)?, "project")?;
+            // Its own rules, as far as they count.
+            let own = path.join(".pigeon").join("config.toml");
+            if pigeon_config::trust::is_trusted(&self.0.opts.dirs, &path) {
+                push(own, "project")?;
+            }
         }
         Ok(out)
     }
@@ -872,7 +1043,18 @@ impl Daemon {
         let changed = if add {
             rules::add_rule(&file, eff, rule)?
         } else {
-            rules::remove_rule(&file, eff, rule)?
+            let mut removed = rules::remove_rule(&file, eff, rule)?;
+            // It may be one of the project's own.
+            if let Some(p) = project {
+                let path = Self::project_path(p)?;
+                let own = path.join(".pigeon").join("config.toml");
+                if own.exists() {
+                    removed |= pigeon_config::trust::keeping(&self.0.opts.dirs, &path, || {
+                        rules::remove_rule(&own, eff, rule)
+                    })?;
+                }
+            }
+            removed
         };
         // Apply to running agents in scope.
         let scope = project.map(Self::project_path).transpose()?;
@@ -898,7 +1080,7 @@ impl Daemon {
     // ------------------------------------------------------------ agents
 
     pub async fn create_agent(&self, req: pigeon_protocol::CreateAgent) -> Result<AgentInfo> {
-        self.spawn_agent(req, None).await
+        self.spawn_agent(req, None, SpawnOptions::default()).await
     }
 
     /// Continue a saved session as a live agent.
@@ -941,22 +1123,35 @@ impl Daemon {
             )
         };
         let (_, session_model) = session::load_messages(&path)?;
+        let ticket = self.0.tickets.of_session(&path.display().to_string())?;
         let create = pigeon_protocol::CreateAgent {
             project: cwd,
             prompt: req.prompt,
             model: req.model.or(session_model.filter(|m| m != "none")),
-            mode: None,
+            // A ticket's session goes on with the mode it was given.
+            mode: ticket.as_ref().map(|(_, mode, _)| mode.clone()),
             title,
         };
-        self.spawn_agent(create, Some(path)).await
+        let opts = SpawnOptions {
+            ticket: ticket.map(|(t, _, _)| t),
+        };
+        self.spawn_agent(create, Some(path), opts).await
     }
 
     async fn spawn_agent(
         &self,
         req: pigeon_protocol::CreateAgent,
         resume: Option<PathBuf>,
+        opts: SpawnOptions,
     ) -> Result<AgentInfo> {
         let project = Self::project_path(&req.project)?;
+        // What the trust question is about, read before the settings are used.
+        let fingerprint = pigeon_config::trust::fingerprint(&project);
+        let untrusted = if pigeon_config::trust::is_trusted(&self.0.opts.dirs, &project) {
+            Vec::new()
+        } else {
+            pigeon_config::trust::wants(&project)
+        };
         let runtime = self.runtime_for(&project)?;
         let cfg = runtime.cfg.clone();
         let model_name = match req.model.clone().or(cfg.model.clone()) {
@@ -991,11 +1186,25 @@ impl Daemon {
             self.0.opts.dirs.state.join("processes").join(&id),
         ));
         let processes = ctx.processes.clone();
+        processes.enable_wakes();
         ctx.file_guard = self.0.file_guard.clone();
         ctx.agent_id = id.clone();
         let mut settings = BTreeMap::new();
         if let Some(u) = &cfg.web_search.searxng_url {
             settings.insert("searxng_url".to_string(), u.clone());
+        }
+        if opts.ticket.is_some() {
+            ctx.claims = Some(scheduler::file_claims(self, &id, &project));
+            ctx.command_lock = Some(
+                self.0
+                    .command_locks
+                    .lock()
+                    .unwrap()
+                    .entry(project.clone())
+                    .or_default()
+                    .clone(),
+            );
+            settings.insert(pigeon_core::tool::UNATTENDED.into(), "1".into());
         }
         ctx.settings = Arc::new(settings);
         let images = Arc::new(pigeon_config::image_store(&cfg, &self.0.opts.dirs));
@@ -1033,6 +1242,12 @@ impl Daemon {
             &mut tools,
             pigeon_config::subagents::discover(&self.0.opts.dirs, &project, &cfg.subagents.models),
         );
+        if let Some(t) = opts.ticket {
+            let t = self.0.tickets.get(t)?;
+            let tree = self.0.tickets.tree(t.root)?;
+            system_prompt.push_str(&scheduler::instructions(&t, &tree));
+            tools.register(scheduler::ticket_tool(self, &id));
+        }
         let perms = Arc::new(Mutex::new({
             let mut p = PermissionState::new(mode, &cfg.permissions.allow, &cfg.permissions.deny);
             p.desktop = pigeon_config::desktop_policy(&cfg);
@@ -1058,6 +1273,8 @@ impl Daemon {
             } else {
                 runtime.context_window(&label).await
             },
+            context_window_guessed: self.0.opts.provider_factory.is_none()
+                && pigeon_config::pricing::window_guessed(&label),
             compaction: {
                 let (auto, threshold, keep_recent_turns) = pigeon_config::compaction(&cfg);
                 pigeon_core::compact::CompactSettings {
@@ -1192,6 +1409,10 @@ impl Daemon {
                 .as_deref()
                 .map(session::load_todos)
                 .unwrap_or_default(),
+            plan: resume.as_deref().and_then(session::load_plan),
+            ticket: opts.ticket.and_then(|t| self.ticket_tag(t)),
+            untrusted,
+            fingerprint,
             mcp: mcp
                 .as_ref()
                 .map(|h| h.statuses().iter().map(mcp_state).collect())
@@ -1213,6 +1434,7 @@ impl Daemon {
                 session_path,
                 cancel: None,
                 queue: VecDeque::new(),
+                ticket: opts.ticket,
                 busy: false,
                 runtime,
                 calls: HashMap::new(),
@@ -1294,8 +1516,49 @@ impl Daemon {
                 };
                 refs.push(r.map_err(|e| anyhow!("can't use an attached image: {e:#}"))?);
             }
-            slot.queue.push_back((text, refs));
-            slot.info.queued = slot.queue.len().saturating_sub(usize::from(!slot.busy));
+            self.queue(
+                id,
+                slot,
+                Queued {
+                    text,
+                    images: refs,
+                    raw: false,
+                    only_tool: None,
+                },
+            );
+        }
+        self.kick(id);
+        Ok(())
+    }
+
+    fn queue(&self, id: &str, slot: &mut AgentSlot, q: Queued) {
+        self.rejoin_ticket(id, slot);
+        slot.queue.push_back(q);
+        slot.info.queued = slot.queue.len().saturating_sub(usize::from(!slot.busy));
+    }
+
+    /// Pigeon's own message: nothing in it is expanded.
+    pub(crate) fn send_raw(&self, id: &str, text: String) -> Result<()> {
+        self.send_own(id, text, None)
+    }
+
+    /// With `only_tool`, the model can do nothing else in this turn.
+    pub(crate) fn send_own(&self, id: &str, text: String, only_tool: Option<String>) -> Result<()> {
+        {
+            let mut agents = self.0.agents.lock().unwrap();
+            let slot = agents
+                .get_mut(id)
+                .ok_or_else(|| anyhow!("no agent with id {id}"))?;
+            self.queue(
+                id,
+                slot,
+                Queued {
+                    text,
+                    images: Vec::new(),
+                    raw: true,
+                    only_tool,
+                },
+            );
         }
         self.kick(id);
         Ok(())
@@ -1307,7 +1570,7 @@ impl Daemon {
             let Some(slot) = agents.get_mut(id) else {
                 return;
             };
-            if slot.busy || slot.queue.is_empty() {
+            if slot.busy || (slot.queue.is_empty() && !slot.processes.should_wake()) {
                 return;
             }
             slot.busy = true;
@@ -1317,10 +1580,18 @@ impl Daemon {
         let d = self.clone();
         let id = id.to_string();
         tokio::spawn(async move {
+            let mut guard = SettleGuard {
+                daemon: d.clone(),
+                id: id.clone(),
+                stop: None,
+                broken: true,
+            };
             loop {
                 let (prompt, cancel) = {
                     let mut agents = d.0.agents.lock().unwrap();
                     let Some(slot) = agents.get_mut(&id) else {
+                        // Archived meanwhile.
+                        guard.broken = false;
                         return;
                     };
                     match slot.queue.pop_front() {
@@ -1328,20 +1599,37 @@ impl Daemon {
                             let c = CancellationToken::new();
                             slot.cancel = Some(c.clone());
                             slot.info.queued = slot.queue.len();
-                            (p, c)
+                            (Some(p), c)
+                        }
+                        // Background commands finished: the agent goes on.
+                        None if slot.processes.should_wake() => {
+                            let c = CancellationToken::new();
+                            slot.cancel = Some(c.clone());
+                            (None, c)
                         }
                         None => {
                             slot.busy = false;
                             slot.cancel = None;
+                            guard.broken = false;
                             return;
                         }
                     }
                 };
+                let Some(prompt) = prompt else {
+                    guard.stop = Some(agent.lock().await.run_finished_commands(cancel).await);
+                    d.touch();
+                    continue;
+                };
                 // Status changes come from the agent's own events (TurnStarted /
                 // TurnFinished) in the event relay, so they stay in order with its messages.
                 // MCP prompts (`/mcp__server__prompt …`) and `@server:uri` resources.
-                let (prompt, images) = prompt;
-                let prompt = match &hub {
+                let Queued {
+                    text: prompt,
+                    images,
+                    raw,
+                    only_tool,
+                } = prompt;
+                let prompt = match hub.as_ref().filter(|_| !raw) {
                     Some(h) => {
                         let p = match h.expand_prompt(&prompt).await {
                             Some(Ok(text)) => text,
@@ -1354,11 +1642,14 @@ impl Daemon {
                     }
                     None => prompt,
                 };
-                agent
-                    .lock()
-                    .await
-                    .run_with_images(prompt, images, cancel)
-                    .await;
+                let stop = {
+                    let mut a = agent.lock().await;
+                    a.only_tool = only_tool;
+                    let stop = a.run_with_images(prompt, images, cancel).await;
+                    a.only_tool = None;
+                    stop
+                };
+                guard.stop = Some(stop);
                 d.touch();
             }
         });
@@ -1385,6 +1676,55 @@ impl Daemon {
             Some(id),
             serde_json::to_value(&info).unwrap_or(Value::Null),
         );
+    }
+
+    /// Sessions as they come to rest.
+    pub fn watch_settled(&self) -> tokio::sync::broadcast::Receiver<Settled> {
+        self.0.settled.subscribe()
+    }
+
+    fn session_settled(&self, s: Settled) {
+        tracing::debug!(agent = %s.agent_id, stop = ?s.stop, "session settled");
+        self.ticket_settled(&s);
+        let _ = self.0.settled.send(s);
+    }
+
+    /// Something a session waited for was answered: it runs again, unless it
+    /// waits for something else too.
+    fn resume_status(&self, id: &str) {
+        if !self.waiting(id) {
+            self.set_status(id, AgentStatus::Running, None);
+        }
+    }
+
+    fn waiting(&self, id: &str) -> bool {
+        self.0
+            .approvals
+            .lock()
+            .unwrap()
+            .values()
+            .any(|p| p.info.agent_id == id)
+            || self
+                .0
+                .questions
+                .lock()
+                .unwrap()
+                .values()
+                .any(|p| p.info.agent_id == id)
+    }
+
+    /// Stop every session and wait a little for them to end.
+    pub async fn stop_all(&self) {
+        let ids: Vec<String> = self.0.agents.lock().unwrap().keys().cloned().collect();
+        for id in &ids {
+            let _ = self.stop(id);
+        }
+        for _ in 0..30 {
+            if !self.0.agents.lock().unwrap().values().any(|a| a.busy) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
     }
 
     fn spawn_forwarder(
@@ -1465,6 +1805,10 @@ impl Daemon {
                     slot.info.todos = t.clone();
                     changed = true;
                 }
+                AgentEvent::Plan(p) => {
+                    slot.info.plan = Some((**p).clone());
+                    changed = true;
+                }
                 AgentEvent::Diagnostics(d) => {
                     slot.info.problems = d.clone();
                     changed = true;
@@ -1528,20 +1872,7 @@ impl Daemon {
                 AgentEvent::TurnStarted { turn: 1 } => {
                     // Events are handled after the fact: an approval or question
                     // may already be waiting, and that status must stay.
-                    let waiting = self
-                        .0
-                        .approvals
-                        .lock()
-                        .unwrap()
-                        .values()
-                        .any(|p| p.info.agent_id == id)
-                        || self
-                            .0
-                            .questions
-                            .lock()
-                            .unwrap()
-                            .values()
-                            .any(|p| p.info.agent_id == id);
+                    let waiting = self.waiting(id);
                     if !waiting {
                         slot.info.status = AgentStatus::Running;
                         changed = true;
@@ -1632,6 +1963,9 @@ impl Daemon {
                 Some(id),
                 serde_json::to_value(&info).unwrap_or(Value::Null),
             );
+        }
+        if matches!(ev, AgentEvent::Process(p) if !p.running) {
+            self.kick(id);
         }
     }
 
@@ -1839,6 +2173,7 @@ impl Daemon {
                 let mut a = agent.lock().await;
                 a.config.vision = v;
                 a.config.context_window = w;
+                a.config.context_window_guessed = pigeon_config::pricing::window_guessed(&l);
             });
         }
         let info = {
@@ -1906,7 +2241,7 @@ impl Daemon {
             }
         };
         let _ = pending.reply.send(reply);
-        self.set_status(&pending.info.agent_id, AgentStatus::Running, None);
+        self.resume_status(&pending.info.agent_id);
         self.0.bus.publish(
             kinds::APPROVAL_RESOLVED,
             Some(&pending.info.agent_id),
@@ -2117,7 +2452,9 @@ pub async fn run_foreground(endpoint: Option<PathBuf>) -> anyhow::Result<()> {
         let _ = tokio::signal::ctrl_c().await;
         d2.0.shutdown.cancel();
     });
+    let d3 = d.clone();
     server::serve(d).await?;
+    d3.stop_all().await;
     tracing::info!("pigeond stopped");
     Ok(())
 }

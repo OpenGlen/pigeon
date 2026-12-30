@@ -129,6 +129,17 @@ pub trait Executor: Send + Sync {
     fn kill_tree(&self, _pid: u32) {}
 }
 
+/// Keeps sessions that work on tickets at the same time off each other's files.
+pub trait FileClaims: Send + Sync {
+    /// May this session change `path` now? It has the file from here on. An
+    /// error says who has it.
+    fn take(&self, path: &Path) -> Result<(), String>;
+}
+
+/// In `ToolCtx::settings` when a session works on a ticket on its own: tools
+/// don't offer extras (such as installing something) it would wait for.
+pub const UNATTENDED: &str = "unattended";
+
 /// Shared state tools can use.
 #[derive(Clone)]
 pub struct ToolCtx {
@@ -142,8 +153,14 @@ pub struct ToolCtx {
     /// Shared by every agent in a process: serializes writes to one path and
     /// notices when two agents edit the same file.
     pub file_guard: Arc<FileGuard>,
+    /// Set for sessions that work on a ticket.
+    pub claims: Option<Arc<dyn FileClaims>>,
+    /// Set for those too: commands run one at a time in a project.
+    pub command_lock: Option<Arc<tokio::sync::Mutex<()>>>,
     /// Which agent this context belongs to (for conflict reports).
     pub agent_id: String,
+    /// A sub-agent's context.
+    pub subagent: bool,
     pub cancel: CancellationToken,
     /// Live output of the running tool, forwarded to the UI.
     pub output: Option<mpsc::UnboundedSender<String>>,
@@ -236,11 +253,14 @@ impl ToolCtx {
             read_files: Arc::new(Mutex::new(HashMap::new())),
             file_guard: Arc::new(FileGuard::default()),
             agent_id: "main".into(),
+            subagent: false,
             cancel: CancellationToken::new(),
             output: None,
             settings: Arc::new(BTreeMap::new()),
             services: None,
             read_roots: Arc::new(Vec::new()),
+            claims: None,
+            command_lock: None,
             code_intel: None,
             on_stop: Arc::new(Mutex::new(Vec::new())),
             debug_stop: None,
@@ -343,6 +363,9 @@ impl FileGuard {
     /// Record that `agent` wrote `path`. Returns the other agent if a
     /// different one wrote it recently.
     pub fn record_write(&self, path: &Path, agent: &str) -> Option<String> {
+        fn root(id: &str) -> &str {
+            id.split('/').next().unwrap_or(id)
+        }
         let key = normalize(path);
         let previous = self
             .writers
@@ -350,7 +373,8 @@ impl FileGuard {
             .unwrap()
             .insert(key.clone(), (agent.to_string(), Instant::now()));
         let other = previous
-            .filter(|(a, t)| a != agent && t.elapsed() < CONFLICT_WINDOW)
+            // A session and its sub-agents (`id/name`) are one.
+            .filter(|(a, t)| root(a) != root(agent) && t.elapsed() < CONFLICT_WINDOW)
             .map(|(a, _)| a);
         if let Some(o) = &other
             && let Some(cb) = self.on_conflict.lock().unwrap().as_ref()
@@ -465,9 +489,67 @@ impl ToolRegistry {
     }
 }
 
+/// A tool's name as people read it: `read_file` → "Read",
+/// `mcp__github__create_issue` → "github · create issue".
+pub fn tool_label(name: &str) -> String {
+    let fixed = match name {
+        "read_file" => "Read",
+        "write_file" => "Write",
+        "edit_file" => "Edit",
+        "glob" => "Find files",
+        "grep" => "Search",
+        "shell" => "Run",
+        "web_fetch" => "Fetch",
+        "web_search" => "Web search",
+        "todo_write" => "Update plan",
+        "task" => "Sub Agent",
+        "ask_user" => "Ask you",
+        "memory" => "Memory",
+        "lsp" => "Code lookup",
+        "debug" => "Debug",
+        "computer" => "Computer",
+        "look" => "Look at image",
+        "pdf" => "Read PDF",
+        "process_list" => "Processes",
+        "process_output" => "Process output",
+        "process_stop" => "Stop process",
+        "skill" => "Skill",
+        "tool_search" => "Find tools",
+        "list_mcp_resources" => "List resources",
+        "read_mcp_resource" => "Read resource",
+        _ => "",
+    };
+    if !fixed.is_empty() {
+        return fixed.to_string();
+    }
+    if let Some(rest) = name.strip_prefix("mcp__")
+        && let Some((server, tool)) = rest.split_once("__")
+    {
+        return format!("{server} · {}", tool.replace('_', " "));
+    }
+    let words = name.replace('_', " ");
+    let mut c = words.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_labels_are_readable() {
+        assert_eq!(tool_label("read_file"), "Read");
+        assert_eq!(tool_label("todo_write"), "Update plan");
+        assert_eq!(
+            tool_label("mcp__github__create_issue"),
+            "github · create issue"
+        );
+        assert_eq!(tool_label("my_tool"), "My tool");
+        assert_eq!(tool_label(""), "");
+    }
 
     #[test]
     fn file_guard_reports_other_writers() {
@@ -486,6 +568,12 @@ mod tests {
             Some("one")
         );
         assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(g.record_write(Path::new("/p/b.rs"), "one"), None);
+        assert_eq!(g.record_write(Path::new("/p/b.rs"), "one/general"), None);
+        assert!(
+            g.record_write(Path::new("/p/b.rs"), "two/general")
+                .is_some()
+        );
         assert!(Arc::ptr_eq(
             &g.lock_for(Path::new("/p/a.rs")),
             &g.lock_for(Path::new("/p/x/../a.rs"))

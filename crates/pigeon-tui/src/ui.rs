@@ -1,83 +1,73 @@
-//! Drawing. Two columns: chat + prompt editor on the left, the viewer on the right.
+//! Drawing. One column: the chat, a status line, the prompt and a footer. The
+//! viewer (files, diffs, output…) opens on the right when asked for.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{
-    Block, BorderType, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
-};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 
 use crate::app::{
-    App, Focus, Item, Level, Overlay, PopupKind, TABS, Tab, ToolState, context_window, human_tokens,
+    App, Focus, Item, Level, Overlay, PopupKind, TABS, Tab, ToolItem, ToolState, context_window,
+    human_tokens,
 };
 use crate::render::{clip, highlight, markdown, width, wrap};
 use crate::theme::Theme;
-use pigeon_core::{Mode, ToolKind, model_name, tool_label};
+use pigeon_core::{Mode, Preview, TodoStatus, ToolKind, model_name, tool_label};
 
-const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const SPIN: [&str; 8] = ["·", "✢", "*", "✶", "✻", "✶", "*", "✢"];
 pub const NARROW: u16 = 100;
+/// Rows of command output shown under a finished step.
+const OUTPUT_ROWS: usize = 3;
+/// Rows of an applied edit shown under its step.
+const DIFF_ROWS: usize = 12;
+/// Rows of the task list above the prompt.
+const TODO_ROWS: usize = 6;
+/// Rows of the `/` and `@` menus.
+const MENU_ROWS: usize = 8;
 
-fn pane<'a>(app: &App, title: &str, focused: bool) -> Block<'a> {
-    let t = &app.theme;
-    Block::bordered()
-        .border_type(if app.plain_borders {
-            BorderType::Plain
-        } else {
-            BorderType::Rounded
-        })
-        .border_style(Style::default().fg(if focused { t.accent } else { t.border }))
-        .style(Style::default().bg(t.panel).fg(t.fg))
-        .title(Span::styled(
-            format!(" {title} "),
-            Style::default().fg(if focused { t.accent } else { t.dim }),
-        ))
+fn border_type(app: &App) -> BorderType {
+    if app.plain_borders {
+        BorderType::Plain
+    } else {
+        BorderType::Rounded
+    }
 }
 
-/// "▸ 2/5 · fix the parser" above the prompt.
-fn plan_line(f: &mut Frame, app: &App, area: Rect) {
-    let t = &app.theme;
-    let (done, total, cur) = pigeon_core::todo_progress(&app.todos);
-    let mut spans = vec![
-        Span::styled(" ▸ ", Style::default().fg(t.accent)),
-        Span::styled(
-            format!("{done}/{total}"),
-            Style::default().fg(t.fg).add_modifier(Modifier::BOLD),
-        ),
-    ];
-    if let Some(c) = cur {
-        spans.push(Span::styled(
-            format!(" · {}", clip(&c, area.width.saturating_sub(12) as usize)),
-            Style::default().fg(t.fg),
-        ));
+fn spans_width(spans: &[Span]) -> usize {
+    spans.iter().map(|s| width(&s.content)).sum()
+}
+
+/// Cut a row of spans to `w` columns.
+fn clip_spans(spans: Vec<Span<'static>>, w: usize) -> Vec<Span<'static>> {
+    let mut out = Vec::new();
+    let mut left = w;
+    for s in spans {
+        let sw = width(&s.content);
+        if sw <= left {
+            left -= sw;
+            out.push(s);
+            continue;
+        }
+        if left > 0 {
+            out.push(Span::styled(clip(&s.content, left), s.style));
+        }
+        break;
     }
-    spans.push(Span::styled("  (Plan tab)", Style::default().fg(t.dim)));
-    f.render_widget(Paragraph::new(Line::from(spans)), area);
+    out
 }
 
 pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
-    let t = app.theme.clone();
-    f.render_widget(Block::default().style(t.base()), area);
-    let rows = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Min(6),
-        Constraint::Length(1),
-    ])
-    .split(area);
-    header(f, app, rows[0]);
-    status(f, app, rows[2]);
-
+    f.render_widget(Block::default().style(app.theme.base()), area);
     let body = Rect {
-        x: rows[1].x + 1,
-        y: rows[1].y,
-        width: rows[1].width.saturating_sub(2),
-        height: rows[1].height,
+        x: area.x + 1,
+        width: area.width.saturating_sub(2),
+        ..area
     };
     let wide = area.width >= NARROW;
     app.last_wide = wide;
-    let show_side = wide && app.show_viewer;
-    let (left, right) = if show_side {
+    let (left, right) = if wide && app.show_viewer {
         let cols = Layout::horizontal([
             Constraint::Percentage(app.split),
             Constraint::Percentage(100 - app.split),
@@ -88,24 +78,49 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     } else {
         (body, None)
     };
-    let editor_h = (app.editor.line_count().clamp(1, 12) as u16) + 2;
-    // One line of task progress while the list has open items.
-    let plan_h = u16::from(
-        app.todos
-            .iter()
-            .any(|t| t.status != pigeon_core::TodoStatus::Done),
-    );
+
+    // Prompt text sits between two rules, after "❯ ".
+    let text_w = left.width.saturating_sub(3).max(1) as usize;
+    let rows: usize = app
+        .editor
+        .ta
+        .lines()
+        .iter()
+        .map(|l| width(l) / text_w + 1)
+        .sum();
+    let max_rows = (area.height / 3).clamp(1, 12);
+    let editor_h = (rows as u16).clamp(1, max_rows) + 2;
+    let activity = activity_lines(app, left.width as usize, area.height);
+    let activity_h = match activity.len() {
+        0 => 0,
+        n => n as u16 + 1,
+    };
+    let footer_h = match &app.popup {
+        Some(p) => p.items.len().min(MENU_ROWS) as u16,
+        None => 1,
+    };
     let lc = Layout::vertical([
         Constraint::Min(3),
-        Constraint::Length(plan_h),
+        Constraint::Length(activity_h),
         Constraint::Length(editor_h),
+        Constraint::Length(footer_h),
     ])
     .split(left);
     chat(f, app, lc[0]);
-    if plan_h > 0 {
-        plan_line(f, app, lc[1]);
+    if activity_h > 0 {
+        let r = Rect {
+            y: lc[1].y + 1,
+            height: lc[1].height.saturating_sub(1),
+            ..lc[1]
+        };
+        f.render_widget(Paragraph::new(activity), r);
     }
     editor(f, app, lc[2]);
+    if app.popup.is_some() {
+        menu(f, app, lc[3]);
+    } else {
+        footer(f, app, lc[3]);
+    }
     app.chat_rect = lc[0];
     app.editor_rect = lc[2];
     app.viewer_rect = Rect::default();
@@ -115,6 +130,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         app.viewer_rect = r;
     } else if !wide && app.narrow_viewer {
         f.render_widget(Clear, lc[0]);
+        f.render_widget(Block::default().style(app.theme.base()), lc[0]);
         viewer(f, app, lc[0]);
         app.viewer_rect = lc[0];
         app.chat_rect = Rect::default();
@@ -136,127 +152,156 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             }
         }
     }
-    if app.popup.is_some() {
-        popup(f, app, lc[1]);
-    }
     if app.overlay.is_some() {
-        // Dim everything behind the overlay.
-        let buf = f.buffer_mut();
-        for y in rows[1].y..rows[1].y + rows[1].height {
-            for x in rows[1].x..rows[1].x + rows[1].width {
-                if let Some(c) = buf.cell_mut((x, y)) {
-                    c.set_fg(t.border);
-                }
-            }
+        overlay(f, app, body);
+    }
+}
+
+/// "✻ Working… (12s · esc to interrupt)" and the open task list.
+fn activity_lines(app: &App, w: usize, screen_h: u16) -> Vec<Line<'static>> {
+    let t = &app.theme;
+    let dim = Style::default().fg(t.dim);
+    let mut out = Vec::new();
+    let (done, total, current) = pigeon_core::todo_progress(&app.todos);
+    let waiting = app.ask.is_some() || app.question.is_some() || app.step.is_some();
+    if app.busy && !waiting {
+        let secs = app.turn_started.map(|s| s.elapsed().as_secs()).unwrap_or(0);
+        let time = if secs >= 60 {
+            format!("{}m {}s", secs / 60, secs % 60)
+        } else {
+            format!("{secs}s")
+        };
+        let mut note = format!(" ({time} · esc to interrupt");
+        if !app.queue.is_empty() {
+            note.push_str(&format!(" · {} queued", app.queue.len()));
         }
-        overlay(f, app, rows[1]);
+        note.push(')');
+        let what = clip(
+            current.as_deref().unwrap_or("Working"),
+            w.saturating_sub(width(&note) + 3),
+        );
+        out.push(Line::from(vec![
+            Span::styled(
+                format!("{} ", SPIN[app.spinner / 2 % SPIN.len()]),
+                Style::default().fg(t.accent),
+            ),
+            Span::styled(format!("{what}…"), Style::default().fg(t.accent)),
+            Span::styled(note, dim),
+        ]));
     }
+    if done == total {
+        return out;
+    }
+    // A question or permission prompt needs the room, and so do short screens.
+    if waiting || screen_h < 24 {
+        out.push(Line::from(Span::styled(
+            clip(&format!("  {done} of {total} tasks done"), w),
+            dim,
+        )));
+        return out;
+    }
+    let rows = pigeon_core::todo_rows(&app.todos);
+    let next = rows
+        .iter()
+        .position(|(_, td)| td.status != TodoStatus::Done)
+        .unwrap_or(0);
+    let start = next
+        .saturating_sub(1)
+        .min(rows.len().saturating_sub(TODO_ROWS));
+    for (depth, td) in rows.iter().skip(start).take(TODO_ROWS) {
+        let pad = "  ".repeat(depth + 1);
+        let text = clip(&td.content, w.saturating_sub(width(&pad) + 2));
+        let mut l = vec![Span::raw(pad)];
+        l.extend(todo_spans(t, td.status, text));
+        out.push(Line::from(l));
+    }
+    let hidden = rows.len().saturating_sub(TODO_ROWS);
+    if hidden > 0 {
+        out.push(Line::from(Span::styled(
+            format!("  {done} of {total} tasks done · {hidden} more rows in the Plan tab"),
+            dim,
+        )));
+    }
+    out
 }
 
-fn header(f: &mut Frame, app: &App, r: Rect) {
-    let t = &app.theme;
-    let mut left = vec![
-        Span::styled(
-            " ◆ pigeon ",
-            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+fn todo_spans(t: &Theme, status: TodoStatus, text: String) -> Vec<Span<'static>> {
+    let (mark, mark_style, style) = match status {
+        TodoStatus::Done => (
+            "✓ ",
+            Style::default().fg(t.ok),
+            Style::default()
+                .fg(t.dim)
+                .add_modifier(Modifier::CROSSED_OUT),
         ),
-        Span::styled(format!(" {} ", app.project), Style::default().fg(t.fg)),
-    ];
-    if let Some(b) = &app.branch {
-        left.push(Span::styled(format!(" ⎇ {b} "), Style::default().fg(t.dim)));
-    }
-    let right = format!(
-        "{}  ·  session {} ",
-        model_name(&app.model_label),
-        app.session_short()
-    );
-    let lw: usize = left.iter().map(|s| width(&s.content)).sum();
-    let pad = (r.width as usize).saturating_sub(lw + width(&right));
-    left.push(Span::raw(" ".repeat(pad)));
-    left.push(Span::styled(right, Style::default().fg(t.dim)));
-    f.render_widget(
-        Paragraph::new(Line::from(left)).style(Style::default().bg(t.bg)),
-        r,
-    );
+        TodoStatus::InProgress => (
+            "■ ",
+            Style::default().fg(t.accent),
+            Style::default().fg(t.fg).add_modifier(Modifier::BOLD),
+        ),
+        TodoStatus::Pending => ("□ ", Style::default().fg(t.dim), Style::default().fg(t.fg)),
+    };
+    vec![Span::styled(mark, mark_style), Span::styled(text, style)]
 }
 
-fn status(f: &mut Frame, app: &App, r: Rect) {
+/// The line under the prompt: mode and anything that needs attention on the
+/// left, model and context on the right. A toast takes the right side.
+fn footer(f: &mut Frame, app: &App, r: Rect) {
     let t = &app.theme;
+    let dim = Style::default().fg(t.dim);
+    let warn = Style::default().fg(t.warn);
+    let mut left: Vec<Span<'static>> = Vec::new();
+    let mut add = |text: String, st: Style| {
+        if !left.is_empty() {
+            left.push(Span::styled(" · ", dim));
+        }
+        left.push(Span::styled(text, st));
+    };
+    // Computer use comes first: it must stay visible on narrow screens.
+    if let Some(c) = &app.computer {
+        let text = match c.state.as_str() {
+            "controlling" if app.busy => Some(" controlling your computer · Esc stops "),
+            "observing" if app.busy => Some(" looking at your screen · Esc stops "),
+            "stopped" => Some(" computer use paused: you took over "),
+            _ => None,
+        };
+        if let Some(text) = text {
+            add(
+                text.to_string(),
+                Style::default()
+                    .fg(t.bg)
+                    .bg(t.warn)
+                    .add_modifier(Modifier::BOLD),
+            );
+        }
+    }
     let mode = app.mode();
-    let bar_bg = if mode == Mode::Bypass {
-        t.error
-    } else {
-        t.status_bg
-    };
-    let chip_bg = match mode {
-        Mode::Default => t.accent,
-        Mode::AcceptEdits => t.warn,
-        Mode::Plan => t.accent2,
-        Mode::Bypass => t.error,
-    };
-    let chip_label = format!(" {} ", mode.title());
-    let sep = Span::styled("│", Style::default().fg(t.border).bg(bar_bg));
-    let seg = |s: String| Span::styled(s, Style::default().fg(t.fg).bg(bar_bg));
-    let mut spans = vec![Span::styled(
-        chip_label,
-        Style::default()
-            .fg(t.bg)
-            .bg(chip_bg)
-            .add_modifier(Modifier::BOLD),
-    )];
-    let ctx = match context_window(&app.model_label) {
-        Some(w) => format!(
-            " ctx {} / {}{} ",
-            human_tokens(app.ctx_tokens),
-            if pigeon_config::pricing::window_guessed(&app.model_label) {
-                "~"
-            } else {
-                ""
-            },
-            human_tokens(w)
+    let label = mode.title().to_lowercase();
+    match mode {
+        Mode::Default => {}
+        Mode::AcceptEdits => add(format!("⏵⏵ {label}"), warn),
+        Mode::Auto => add(format!("⏵⏵ {label} mode"), Style::default().fg(t.accent)),
+        Mode::Plan => add(format!("⏸ {label}"), Style::default().fg(t.accent2)),
+        Mode::Bypass => add(
+            format!("⏵⏵ {label}: everything runs without asking"),
+            Style::default().fg(t.error).add_modifier(Modifier::BOLD),
         ),
-        None => format!(" ctx {} ", human_tokens(app.ctx_tokens)),
-    };
-    spans.push(seg(ctx));
+    }
     let errs = app
         .problems
         .iter()
         .filter(|d| d.severity == "error")
         .count();
     if errs > 0 {
-        spans.push(sep.clone());
-        spans.push(Span::styled(
-            format!(" {errs} errors "),
-            Style::default().fg(t.error).bg(bar_bg),
-        ));
+        let s = if errs == 1 { "" } else { "s" };
+        add(format!("{errs} error{s}"), Style::default().fg(t.error));
     }
     let bg = app.processes.iter().filter(|p| p.running).count();
     if bg > 0 {
-        spans.push(sep.clone());
-        spans.push(Span::styled(
-            format!(" {bg} background · /tasks "),
-            Style::default().fg(t.accent).bg(bar_bg),
-        ));
-    }
-    if let Some(c) = &app.computer {
-        let text = match c.state.as_str() {
-            "controlling" if app.busy => {
-                Some(" controlling your computer · Esc stops ".to_string())
-            }
-            "observing" if app.busy => Some(" looking at your screen · Esc stops ".to_string()),
-            "stopped" => Some(" computer use paused: you took over ".to_string()),
-            _ => None,
-        };
-        if let Some(text) = text {
-            spans.push(sep.clone());
-            spans.push(Span::styled(
-                text,
-                Style::default()
-                    .fg(t.bg)
-                    .bg(t.warn)
-                    .add_modifier(Modifier::BOLD),
-            ));
-        }
+        add(
+            format!("{bg} background /tasks"),
+            Style::default().fg(t.accent),
+        );
     }
     if let Some(d) = &app.debug
         && matches!(d.state.as_str(), "starting" | "stopped" | "running")
@@ -271,11 +316,7 @@ fn status(f: &mut Frame, app: &App, r: Rect) {
             ),
             _ => String::new(),
         };
-        spans.push(sep.clone());
-        spans.push(Span::styled(
-            format!(" debugging {}{at} · /debug ", d.state),
-            Style::default().fg(t.warn).bg(bar_bg),
-        ));
+        add(format!("debugging {}{at} /debug", d.state), warn);
     }
     // MCP servers that aren't ready yet (or failed).
     if let Some(h) = &app.mcp {
@@ -289,97 +330,338 @@ fn status(f: &mut Frame, app: &App, r: Rect) {
             .filter(|s| matches!(s.status, pigeon_mcp::Status::Ready { .. }))
             .count();
         if ready < on.len() {
-            spans.push(sep.clone());
-            spans.push(Span::styled(
-                format!(" MCP {ready}/{} · /mcp ", on.len()),
-                Style::default().fg(t.warn).bg(bar_bg),
-            ));
+            add(format!("MCP {ready}/{} /mcp", on.len()), warn);
         }
     }
-    spans.push(sep.clone());
-    // Tokens this session (dollar amounts are hidden for now).
-    let used = pigeon_core::budget::weighted(&app.usage);
-    if used > 0 {
-        spans.push(seg(format!(
-            " {} tokens ",
-            pigeon_core::budget::human(used)
-        )));
-        spans.push(sep.clone());
-    }
-    if app.busy {
-        let secs = app.turn_started.map(|s| s.elapsed().as_secs()).unwrap_or(0);
-        spans.push(Span::styled(
-            format!(
-                " {} {secs}s · Esc interrupts ",
-                SPIN[app.spinner % SPIN.len()]
-            ),
-            Style::default().fg(t.warn).bg(bar_bg),
-        ));
-        spans.push(sep.clone());
-    }
-    if !app.queue.is_empty() {
-        spans.push(seg(format!(" {} queued ", app.queue.len())));
-        spans.push(sep.clone());
-    }
-    let right = match &app.toast {
-        Some((m, _)) => Span::styled(
-            format!(" {m} "),
-            Style::default()
-                .fg(t.accent)
-                .bg(bar_bg)
-                .add_modifier(Modifier::BOLD),
-        ),
-        None => Span::styled(
-            " ⇧⇥ mode · ^P model · Alt+1/2/3 focus · ^\\ viewer · F12 events · /help ",
-            Style::default().fg(t.dim).bg(bar_bg),
-        ),
+    let hint = match app.focus {
+        Focus::Chat => Some("↑↓ select a step · enter open · y copy · esc back"),
+        Focus::Viewer => Some("←→ tabs · f pin · d side by side · y copy · esc back"),
+        Focus::Editor if app.read_only => Some("read-only"),
+        Focus::Editor if app.mode() == Mode::Default => Some("? for shortcuts"),
+        Focus::Editor => Some("shift+tab to cycle"),
     };
-    let used: usize = spans.iter().map(|s| width(&s.content)).sum();
-    let avail = (r.width as usize).saturating_sub(used);
-    let right_text = clip(&right.content, avail);
-    let pad = avail.saturating_sub(width(&right_text));
-    spans.push(Span::styled(" ".repeat(pad), Style::default().bg(bar_bg)));
-    spans.push(Span::styled(right_text, right.style));
-    f.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::default().bg(bar_bg)),
-        r,
+    if let Some(h) = hint {
+        add(h.to_string(), dim);
+    }
+
+    let w = r.width as usize;
+    let right = match &app.toast {
+        Some((m, _)) => Span::styled(clip(m, w), Style::default().fg(t.accent)),
+        None => {
+            let ctx = match context_window(&app.model_label) {
+                Some(win) => format!(
+                    "{} / {}{}",
+                    human_tokens(app.ctx_tokens),
+                    if pigeon_config::pricing::window_guessed(&app.model_label) {
+                        "~"
+                    } else {
+                        ""
+                    },
+                    human_tokens(win)
+                ),
+                None => human_tokens(app.ctx_tokens),
+            };
+            let text = if app.ctx_tokens > 0 {
+                format!("{} · {ctx} context", model_name(&app.model_label))
+            } else {
+                model_name(&app.model_label)
+            };
+            Span::styled(text, dim)
+        }
+    };
+    let rw = width(&right.content);
+    // A toast always shows; the model gives way to the left side.
+    let show_right = app.toast.is_some() || spans_width(&left) + rw + 2 <= w;
+    let mut spans = clip_spans(
+        left,
+        if show_right {
+            w.saturating_sub(rw + 2)
+        } else {
+            w
+        },
     );
+    if show_right {
+        let pad = w.saturating_sub(spans_width(&spans) + rw);
+        spans.push(Span::raw(" ".repeat(pad)));
+        spans.push(right);
+    }
+    f.render_widget(Paragraph::new(Line::from(spans)), r);
 }
 
-fn tool_icon(app: &App, st: ToolState) -> Span<'static> {
+/// The first column of a step: its state.
+fn step_mark(app: &App, st: ToolState) -> Span<'static> {
     let t = &app.theme;
     match st {
-        ToolState::Done => Span::styled("●", Style::default().fg(t.ok)),
-        ToolState::Running => {
-            Span::styled(SPIN[app.spinner % SPIN.len()], Style::default().fg(t.warn))
+        ToolState::Done => Span::styled("● ", Style::default().fg(t.ok)),
+        // Blinks about once a second.
+        ToolState::Running if (app.spinner / 5).is_multiple_of(2) => {
+            Span::styled("● ", Style::default().fg(t.dim))
         }
-        ToolState::Waiting => Span::styled(
-            "?",
-            Style::default().fg(t.warn).add_modifier(Modifier::BOLD),
-        ),
-        ToolState::Error => Span::styled("✕", Style::default().fg(t.error)),
-        ToolState::Denied => Span::styled("⊘", Style::default().fg(t.error)),
+        ToolState::Running => Span::raw("  "),
+        ToolState::Waiting => Span::styled("● ", Style::default().fg(t.warn)),
+        ToolState::Error | ToolState::Denied => Span::styled("● ", Style::default().fg(t.error)),
     }
+}
+
+/// "Read(src/main.rs)", cut to `w` columns.
+fn step_title(t: &Theme, tool: &ToolItem, w: usize) -> Vec<Span<'static>> {
+    let name = clip(&tool_label(&tool.name), w);
+    let room = w.saturating_sub(width(&name) + 2);
+    let mut v = vec![Span::styled(
+        name,
+        Style::default().fg(t.fg).add_modifier(Modifier::BOLD),
+    )];
+    let summary = tool.summary.trim();
+    if !summary.is_empty() && room > 1 {
+        v.push(Span::styled(
+            format!("({})", clip(summary, room)),
+            Style::default().fg(t.fg),
+        ));
+    }
+    v
+}
+
+/// Result lines under a step: the first starts with "⎿".
+struct Under {
+    lines: Vec<Line<'static>>,
+    dim: Style,
+}
+
+impl Under {
+    fn push(&mut self, spans: Vec<Span<'static>>) {
+        let lead = if self.lines.is_empty() {
+            "  ⎿  "
+        } else {
+            "     "
+        };
+        let mut l = vec![Span::styled(lead, self.dim)];
+        l.extend(spans);
+        self.lines.push(Line::from(l));
+    }
+}
+
+fn plural(n: usize, one: &str) -> String {
+    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+}
+
+/// Rows of a diff without its hunk header (kept between hunks).
+fn diff_rows(t: &Theme, unified: &str, w: usize) -> Vec<Line<'static>> {
+    let mut rows = diff_lines(t, unified, w, false);
+    if unified.lines().any(|l| l.starts_with("@@")) && !rows.is_empty() {
+        rows.remove(0);
+    }
+    rows
+}
+
+fn step_lines(app: &App, idx: usize, tool: &ToolItem, w: usize, out: &mut Vec<Line<'static>>) {
+    let t = &app.theme;
+    let dim = Style::default().fg(t.dim);
+    let err = Style::default().fg(t.error);
+    let selected = app.selected_tool == Some(idx);
+    let mut title = vec![step_mark(app, tool.state)];
+    title.extend(step_title(t, tool, w.saturating_sub(2)));
+    out.push(Line::from(title).style(if selected {
+        Style::default().bg(t.selection)
+    } else {
+        Style::default()
+    }));
+
+    let room = w.saturating_sub(5);
+    let mut under = Under {
+        lines: Vec::new(),
+        dim,
+    };
+    let last = app.items.iter().rposition(|i| matches!(i, Item::Tool(_))) == Some(idx);
+    let more = |n: usize| {
+        let hint = if last { " (ctrl+o to expand)" } else { "" };
+        format!("… +{}{hint}", plural(n, "line"))
+    };
+    let took = match tool.ms {
+        Some(ms) if ms >= 1000 => format!(" · {:.1}s", ms as f64 / 1000.0),
+        _ => String::new(),
+    };
+    let meta = tool.meta.clone().unwrap_or_default();
+    let output: Vec<&str> = tool
+        .output
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    match tool.state {
+        ToolState::Waiting => {}
+        ToolState::Running if tool.children.is_empty() => {
+            if tool.name == "shell" {
+                let skip = output.len().saturating_sub(OUTPUT_ROWS);
+                for l in &output[skip..] {
+                    let l = l.replace('\t', "    ");
+                    under.push(vec![Span::styled(clip(&l, room), dim)]);
+                }
+            }
+            let secs = tool.started.elapsed().as_secs();
+            if under.lines.is_empty() {
+                let s = if secs >= 2 {
+                    format!("Running… {secs}s")
+                } else {
+                    "Running…".into()
+                };
+                under.push(vec![Span::styled(s, dim)]);
+            } else if output.len() > OUTPUT_ROWS {
+                let s = format!(
+                    "+{} above · {secs}s",
+                    plural(output.len() - OUTPUT_ROWS, "line")
+                );
+                under.push(vec![Span::styled(s, dim)]);
+            }
+        }
+        ToolState::Running => {}
+        ToolState::Error | ToolState::Denied => {
+            let head = if meta.is_empty() {
+                if tool.state == ToolState::Denied {
+                    "Denied"
+                } else {
+                    "Failed"
+                }
+                .to_string()
+            } else {
+                meta
+            };
+            under.push(vec![Span::styled(
+                clip(&format!("{head}{took}"), room),
+                err,
+            )]);
+            let body: Vec<&&str> = output.iter().filter(|l| !l.starts_with('[')).collect();
+            for l in body.iter().take(OUTPUT_ROWS) {
+                let l = l.replace('\t', "    ");
+                under.push(vec![Span::styled(clip(&l, room), err)]);
+            }
+            if body.len() > OUTPUT_ROWS {
+                under.push(vec![Span::styled(more(body.len() - OUTPUT_ROWS), dim)]);
+            }
+        }
+        ToolState::Done => match &tool.preview {
+            Some(Preview::Diff {
+                unified,
+                added,
+                removed,
+                ..
+            }) => {
+                let what = match (*added, *removed) {
+                    (a, 0) => format!("Added {}", plural(a, "line")),
+                    (0, d) => format!("Removed {}", plural(d, "line")),
+                    (a, d) => {
+                        format!("Added {}, removed {}", plural(a, "line"), plural(d, "line"))
+                    }
+                };
+                let s = format!("{what}{took}");
+                under.push(vec![Span::styled(clip(&s, room), dim)]);
+                let rows = diff_rows(t, unified, room);
+                let hidden = rows.len().saturating_sub(DIFF_ROWS);
+                for l in rows.into_iter().take(DIFF_ROWS) {
+                    under.push(l.spans);
+                }
+                if hidden > 0 {
+                    under.push(vec![Span::styled(more(hidden), dim)]);
+                }
+            }
+            _ if tool.name == "shell" => {
+                let body: Vec<&&str> = output
+                    .iter()
+                    .filter(|l| !l.starts_with("[exit code"))
+                    .collect();
+                for l in body.iter().take(OUTPUT_ROWS) {
+                    let l = l.replace('\t', "    ");
+                    under.push(vec![Span::styled(clip(&l, room), dim)]);
+                }
+                if body.len() > OUTPUT_ROWS {
+                    under.push(vec![Span::styled(
+                        format!("{}{took}", more(body.len() - OUTPUT_ROWS)),
+                        dim,
+                    )]);
+                } else if body.is_empty() {
+                    under.push(vec![Span::styled(format!("(no output){took}"), dim)]);
+                }
+            }
+            _ if !meta.is_empty() => {
+                under.push(vec![Span::styled(
+                    clip(&format!("{meta}{took}"), room),
+                    dim,
+                )]);
+            }
+            _ => {}
+        },
+    }
+
+    // A sub-agent's steps: the latest while it runs, all of them when selected.
+    let working = matches!(tool.state, ToolState::Running | ToolState::Waiting);
+    let n = tool.children.len();
+    let shown = if selected {
+        n
+    } else if working {
+        3
+    } else {
+        0
+    };
+    let from = n.saturating_sub(shown);
+    if working && from > 0 {
+        under.push(vec![Span::styled(
+            format!("… {}", plural(from, "earlier step")),
+            dim,
+        )]);
+    }
+    for (i, c) in tool.children.iter().enumerate() {
+        // Whatever waits for an answer is always on screen.
+        if i < from && c.state != ToolState::Waiting {
+            continue;
+        }
+        let mut l = vec![step_mark(app, c.state)];
+        l.extend(step_title(t, c, room.saturating_sub(2)));
+        let l = clip_spans(l, room);
+        let free = room.saturating_sub(spans_width(&l) + 2);
+        let mut l = l;
+        if let Some(m) = c.meta.as_ref().filter(|m| width(m) <= free) {
+            l.push(Span::styled(format!("  {m}"), dim));
+        }
+        under.push(l);
+        prompt_lines(app, &c.id, w, &mut under.lines);
+    }
+    out.extend(under.lines);
+    prompt_lines(app, &tool.id, w, out);
+}
+
+fn choice_line(t: &Theme, on: bool, text: String, w: usize) -> Vec<Span<'static>> {
+    let st = if on {
+        Style::default().fg(t.accent).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(t.fg)
+    };
+    vec![
+        Span::raw("  "),
+        Span::styled(
+            clip(
+                &format!("{} {text}", if on { "❯" } else { " " }),
+                w.saturating_sub(2),
+            ),
+            st,
+        ),
+    ]
 }
 
 /// The question card or permission prompt waiting on tool call `id`, if any.
 fn prompt_lines(app: &App, id: &str, w: usize, out: &mut Vec<Line<'static>>) {
     let t = &app.theme;
+    let dim = Style::default().fg(t.dim);
+    let bold = Style::default().fg(t.fg).add_modifier(Modifier::BOLD);
+    let pad = || vec![Span::raw("  ")];
     if let Some(q) = app.question.as_ref().filter(|q| q.ask.question.id == id) {
-        let bar = Span::styled("   ┃ ", Style::default().fg(t.accent2));
         let qq = &q.ask.question;
-        out.extend(crate::render::wrap(
-            vec![Span::styled(
-                qq.question.clone(),
-                Style::default().fg(t.fg).add_modifier(Modifier::BOLD),
-            )],
+        out.push(Line::default());
+        out.extend(wrap(
+            vec![Span::styled(qq.question.clone(), bold)],
             w,
-            vec![bar.clone()],
-            vec![bar.clone()],
+            pad(),
+            pad(),
         ));
         let n = qq.options.len();
         for i in 0..=n {
-            let on = i == q.sel;
             let (label, desc) = if i < n {
                 (
                     qq.options[i].label.clone(),
@@ -393,39 +675,56 @@ fn prompt_lines(app: &App, id: &str, w: usize, out: &mut Vec<Line<'static>>) {
             } else {
                 ""
             };
-            let text = format!("{} {}. {tick}{label}", if on { "❯" } else { " " }, i + 1);
-            let st = if on {
-                Style::default()
-                    .fg(t.accent)
-                    .bg(t.selection)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(t.fg)
-            };
-            let used = width(&text) + 5;
-            let mut spans = vec![bar.clone(), Span::styled(text, st)];
-            if !desc.is_empty() {
-                spans.push(Span::styled(
-                    format!("  {}", clip(&desc, w.saturating_sub(used + 2))),
-                    Style::default().fg(t.dim),
-                ));
+            let mut spans = choice_line(t, i == q.sel, format!("{}. {tick}{label}", i + 1), w);
+            let free = w.saturating_sub(spans_width(&spans) + 2);
+            if !desc.is_empty() && free > 8 {
+                spans.push(Span::styled(format!("  {}", clip(&desc, free)), dim));
             }
             out.push(Line::from(spans));
         }
         let hint = if q.typing {
-            "Type your answer in the prompt below · Enter sends · Esc goes back"
+            "Type your answer below · enter to send · esc to go back"
         } else if qq.multi_select {
-            "↑↓ move · Space tick · Enter confirm · 1-9 · Esc dismiss"
+            "space to tick · enter to confirm · esc to dismiss"
         } else {
-            "↑↓ choose · Enter confirm · 1-9 · Esc dismiss"
+            "enter to confirm · esc to dismiss"
         };
-        out.push(Line::from(vec![
-            bar,
-            Span::styled(hint, Style::default().fg(t.dim)),
-        ]));
+        out.push(Line::default());
+        out.push(Line::from(Span::styled(clip(&format!("  {hint}"), w), dim)));
     }
     if let Some(a) = app.ask.as_ref().filter(|a| a.ask.call_id == id) {
-        let bar = Span::styled("   ┃ ", Style::default().fg(t.warn));
+        // What is being approved, in full: the viewer may be closed.
+        match &a.ask.preview {
+            Some(Preview::Diff { unified, .. }) => {
+                out.push(Line::default());
+                let rows = diff_rows(t, unified, w.saturating_sub(2));
+                out.extend(rows.into_iter().map(|l| {
+                    let mut s = pad();
+                    s.extend(l.spans);
+                    Line::from(s)
+                }));
+            }
+            // The step's title already shows a short command in full.
+            Some(Preview::Command { command, .. })
+                if *command == a.ask.summary
+                    && !command.contains('\n')
+                    && width(command) + 12 <= w => {}
+            Some(Preview::Command { command, .. }) => {
+                out.push(Line::default());
+                for l in command.lines() {
+                    out.extend(wrap(
+                        vec![Span::styled(
+                            l.replace('\t', "    "),
+                            Style::default().fg(t.fg),
+                        )],
+                        w,
+                        vec![Span::raw("    ")],
+                        vec![Span::raw("    ")],
+                    ));
+                }
+            }
+            _ => {}
+        }
         let q = match a.ask.kind {
             ToolKind::Write => format!("Apply this change to {}?", a.ask.summary),
             ToolKind::Execute => "Run this command?".to_string(),
@@ -434,76 +733,133 @@ fn prompt_lines(app: &App, id: &str, w: usize, out: &mut Vec<Line<'static>>) {
             ToolKind::Observe => "Take a screenshot of your screen?".to_string(),
             ToolKind::Control => format!("Control your mouse/keyboard: {}?", a.ask.summary),
         };
-        out.push(Line::from(vec![
-            bar.clone(),
-            Span::styled(q, Style::default().fg(t.fg).add_modifier(Modifier::BOLD)),
-        ]));
-        if a.ask.outside_project {
-            out.push(Line::from(vec![
-                bar.clone(),
-                Span::styled(
-                    "This is outside the project directory.",
+        out.push(Line::default());
+        out.extend(wrap(vec![Span::styled(q, bold)], w, pad(), pad()));
+        if let Some(why) = &a.ask.reason {
+            out.extend(wrap(
+                vec![Span::styled(
+                    format!("Auto mode asks: {why}"),
                     Style::default().fg(t.warn),
-                ),
-            ]));
+                )],
+                w,
+                pad(),
+                pad(),
+            ));
+        }
+        if a.ask.outside_project {
+            out.push(Line::from(Span::styled(
+                clip("  This is outside the project directory.", w),
+                Style::default().fg(t.warn),
+            )));
         }
         for (i, o) in app.ask_options().iter().enumerate() {
-            let on = i == a.sel;
-            let text = format!("{} {}. {o}", if on { "❯" } else { " " }, i + 1);
-            let st = if on {
-                Style::default()
-                    .fg(t.accent)
-                    .bg(t.selection)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(t.fg)
-            };
-            out.push(Line::from(vec![bar.clone(), Span::styled(text, st)]));
+            out.push(Line::from(choice_line(
+                t,
+                i == a.sel,
+                format!("{}. {o}", i + 1),
+                w,
+            )));
         }
         let hint = if a.noting {
-            "Type your note in the prompt below · Enter sends · Esc denies without a note"
+            "Type your note below · enter to send · esc to deny without a note"
         } else {
-            "↑↓ choose · Enter confirm · 1/2/3 · Esc deny · d side-by-side diff"
+            "enter to confirm · esc to deny · d for details"
         };
-        out.push(Line::from(vec![
-            bar,
-            Span::styled(hint, Style::default().fg(t.dim)),
-        ]));
+        out.push(Line::default());
+        out.push(Line::from(Span::styled(clip(&format!("  {hint}"), w), dim)));
     }
+}
+
+/// Logo, model and folder at the top of the conversation.
+fn welcome(app: &App, w: usize) -> Vec<Line<'static>> {
+    let t = &app.theme;
+    let dim = Style::default().fg(t.dim);
+    let dir = match std::env::var("HOME") {
+        Ok(h) if !h.is_empty() => match app.cwd.strip_prefix(&h) {
+            Ok(p) if p.as_os_str().is_empty() => "~".to_string(),
+            Ok(p) => format!("~/{}", p.display()),
+            Err(_) => app.cwd.display().to_string(),
+        },
+        _ => app.cwd.display().to_string(),
+    };
+    let place = match &app.branch {
+        Some(b) => format!("{dir} · {b}"),
+        None => dir,
+    };
+    let mut model = model_name(&app.model_label);
+    let id = app.session_short();
+    if !id.is_empty() {
+        model.push_str(&format!(" · session {id}"));
+    }
+    let mut out = vec![
+        Line::default(),
+        Line::from(vec![
+            Span::styled("◆ ", Style::default().fg(t.accent)),
+            Span::styled(
+                "Pigeon",
+                Style::default().fg(t.fg).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!(" v{}", env!("CARGO_PKG_VERSION")), dim),
+        ]),
+        Line::from(Span::styled(clip(&format!("  {model}"), w), dim)),
+        Line::from(Span::styled(clip(&format!("  {place}"), w), dim)),
+    ];
+    if app.items.is_empty() && !app.busy {
+        out.push(Line::default());
+        out.extend(wrap(
+            vec![Span::styled(
+                "Describe a task to start. @ adds files, / lists commands, ? shows the keys.",
+                Style::default().fg(t.fg),
+            )],
+            w,
+            vec![Span::raw("  ")],
+            vec![Span::raw("  ")],
+        ));
+    }
+    out
+}
+
+/// Markdown with "● " in front of its first line.
+fn reply_lines(text: &str, t: &Theme, w: usize) -> Vec<Line<'static>> {
+    let mut lines = markdown(text, t, w, 2);
+    if let Some(l) = lines
+        .iter_mut()
+        .find(|l| l.spans.iter().any(|s| !s.content.trim().is_empty()))
+        && let Some(first) = l.spans.first_mut()
+        && let Some(rest) = first.content.strip_prefix("  ")
+    {
+        *first = Span::styled(rest.to_string(), first.style);
+        l.spans
+            .insert(0, Span::styled("● ", Style::default().fg(t.fg)));
+    }
+    lines
 }
 
 fn chat_lines(app: &App, w: usize) -> Vec<Line<'static>> {
     let t = &app.theme;
-    let mut out: Vec<Line<'static>> = Vec::new();
-    let mut prev_tool = false;
+    let dim = Style::default().fg(t.dim);
+    let mut out = welcome(app, w);
     for (idx, item) in app.items.iter().enumerate() {
-        let is_tool = matches!(item, Item::Tool(_));
-        let consecutive_tools = is_tool && prev_tool;
-        if !out.is_empty() && !consecutive_tools {
-            out.push(Line::default());
-        }
-        prev_tool = is_tool;
+        out.push(Line::default());
         match item {
             Item::User(text) => {
                 let st = Style::default().fg(t.fg).bg(t.selection);
                 for (i, l) in text.lines().enumerate() {
                     let prefix = if i == 0 {
-                        Span::styled(
-                            "› ",
-                            Style::default()
-                                .fg(t.accent2)
-                                .bg(t.selection)
-                                .add_modifier(Modifier::BOLD),
-                        )
+                        Span::styled("❯ ", Style::default().fg(t.dim).bg(t.selection))
                     } else {
                         Span::styled("  ", st)
                     };
-                    out.extend(wrap(
+                    let mut rows = wrap(
                         vec![Span::styled(l.to_string(), st)],
-                        w,
+                        w.saturating_sub(1),
                         vec![prefix],
                         vec![Span::styled("  ", st)],
-                    ));
+                    );
+                    for r in &mut rows {
+                        r.spans.push(Span::styled(" ", st));
+                    }
+                    out.extend(rows);
                 }
             }
             Item::Assistant { text, cache } => {
@@ -512,7 +868,7 @@ fn chat_lines(app: &App, w: usize) -> Vec<Line<'static>> {
                     .as_ref()
                     .is_some_and(|(cw, len, _)| *cw == w && *len == text.len());
                 if !fresh {
-                    *c = Some((w, text.len(), markdown(text, t, w, 2)));
+                    *c = Some((w, text.len(), reply_lines(text, t, w)));
                 }
                 out.extend(c.as_ref().unwrap().2.iter().cloned());
             }
@@ -522,124 +878,25 @@ fn chat_lines(app: &App, w: usize) -> Vec<Line<'static>> {
                     Level::Warn => ("! ", t.warn),
                     Level::Error => ("✕ ", t.error),
                 };
+                let st = Style::default().fg(color);
                 for (i, line) in text.lines().enumerate() {
                     // The first line has the mark; indented lines stay indented.
                     let body = line.trim_start();
                     let pad = " ".repeat(line.len() - body.len());
                     let first = if i == 0 {
-                        vec![Span::styled(
-                            format!("  {mark}"),
-                            Style::default().fg(color),
-                        )]
+                        Span::styled(mark, st)
                     } else {
-                        vec![Span::raw(format!("    {pad}"))]
+                        Span::raw(format!("  {pad}"))
                     };
                     out.extend(wrap(
-                        vec![Span::styled(body.to_string(), Style::default().fg(color))],
+                        vec![Span::styled(body.to_string(), st)],
                         w,
-                        first,
-                        vec![Span::raw(format!("    {pad}"))],
+                        vec![first],
+                        vec![Span::raw(format!("  {pad}"))],
                     ));
                 }
             }
-            Item::Tool(tool) => {
-                let selected = app.selected_tool == Some(idx);
-                let meta = match (tool.state, &tool.meta) {
-                    (ToolState::Running, _) => {
-                        format!("running {:.1} s", tool.started.elapsed().as_secs_f32())
-                    }
-                    (ToolState::Waiting, _) => "waiting for you".into(),
-                    (_, Some(m)) => match tool.ms {
-                        Some(ms) if ms >= 1000 => format!("{m} · {:.1} s", ms as f64 / 1000.0),
-                        Some(ms) if ms > 0 => format!("{m} · {ms} ms"),
-                        _ => m.clone(),
-                    },
-                    (_, None) => String::new(),
-                };
-                let meta_style = match tool.state {
-                    ToolState::Error | ToolState::Denied => Style::default().fg(t.error),
-                    ToolState::Waiting | ToolState::Running => Style::default().fg(t.warn),
-                    _ => Style::default().fg(t.dim),
-                };
-                let name = format!("{} ", tool_label(&tool.name));
-                let fixed = 3 + width(&name) + width(&meta) + 2;
-                let summary = clip(&tool.summary, w.saturating_sub(fixed));
-                let used = 3 + width(&name) + width(&summary);
-                let pad = w.saturating_sub(used + width(&meta));
-                let bg = if selected { t.selection } else { t.panel };
-                let line = Line::from(vec![
-                    Span::raw(" "),
-                    tool_icon(app, tool.state),
-                    Span::raw(" "),
-                    Span::styled(name, Style::default().fg(t.fg).add_modifier(Modifier::BOLD)),
-                    Span::styled(summary, Style::default().fg(t.fg)),
-                    Span::raw(" ".repeat(pad)),
-                    Span::styled(meta, meta_style),
-                ])
-                .style(Style::default().bg(bg));
-                out.push(line);
-                if tool.state == ToolState::Running
-                    && tool.name == "shell"
-                    && !tool.output.trim().is_empty()
-                {
-                    let lines: Vec<&str> = tool
-                        .output
-                        .lines()
-                        .filter(|l| !l.trim().is_empty())
-                        .collect();
-                    for l in lines.iter().rev().take(3).rev() {
-                        out.push(Line::from(vec![
-                            Span::styled("   │ ", Style::default().fg(t.border)),
-                            Span::styled(clip(l, w.saturating_sub(6)), Style::default().fg(t.dim)),
-                        ]));
-                    }
-                }
-                if matches!(tool.state, ToolState::Error | ToolState::Denied)
-                    && let Some(l) = tool
-                        .output
-                        .lines()
-                        .find(|l| !l.trim().is_empty() && !l.starts_with('['))
-                {
-                    out.push(Line::from(vec![
-                        Span::styled("   └ ", Style::default().fg(t.border)),
-                        Span::styled(clip(l, w.saturating_sub(6)), Style::default().fg(t.error)),
-                    ]));
-                }
-                prompt_lines(app, &tool.id, w, &mut out);
-                // A sub-agent's steps, under its task step.
-                let n = tool.children.len();
-                if n > 6 {
-                    out.push(Line::from(vec![
-                        Span::styled("   │ ", Style::default().fg(t.border)),
-                        Span::styled(
-                            format!("… {} earlier steps", n - 6),
-                            Style::default().fg(t.dim),
-                        ),
-                    ]));
-                }
-                for c in tool.children.iter().skip(n.saturating_sub(6)) {
-                    let meta = match (c.state, &c.meta) {
-                        (ToolState::Running, _) => "running".to_string(),
-                        (ToolState::Waiting, _) => "waiting for you".to_string(),
-                        (_, Some(m)) => m.clone(),
-                        _ => String::new(),
-                    };
-                    let name = format!("{} ", tool_label(&c.name));
-                    let fixed = 5 + width(&name) + width(&meta) + 2;
-                    out.push(Line::from(vec![
-                        Span::styled("   │ ", Style::default().fg(t.border)),
-                        tool_icon(app, c.state),
-                        Span::raw(" "),
-                        Span::styled(name, Style::default().fg(t.fg)),
-                        Span::styled(
-                            clip(&c.summary, w.saturating_sub(fixed)),
-                            Style::default().fg(t.dim),
-                        ),
-                        Span::styled(format!("  {meta}"), Style::default().fg(t.dim)),
-                    ]));
-                    prompt_lines(app, &c.id, w, &mut out);
-                }
-            }
+            Item::Tool(tool) => step_lines(app, idx, tool, w, &mut out),
         }
     }
     // A question that belongs to no step on screen: show it at the end.
@@ -649,51 +906,24 @@ fn chat_lines(app: &App, w: usize) -> Vec<Line<'static>> {
             |i| matches!(i, Item::Tool(t) if t.id == id || t.children.iter().any(|c| c.id == id)),
         );
         if !shown {
-            out.push(Line::default());
             prompt_lines(app, &id, w, &mut out);
         }
     }
     if let Some(s) = &app.step {
         out.push(Line::default());
-        let bar = Span::styled("   ┃ ", Style::default().fg(t.accent2));
-        out.push(Line::from(vec![
-            bar.clone(),
-            Span::styled(
+        out.extend(wrap(
+            vec![Span::styled(
                 format!("Step mode: next is {}", s.what),
                 Style::default().fg(t.fg).add_modifier(Modifier::BOLD),
-            ),
-        ]));
-        out.push(Line::from(vec![
-            bar,
-            Span::styled(
-                "c / Enter continue · s skip · a / Esc abort",
-                Style::default().fg(t.dim),
-            ),
-        ]));
-    }
-    if app.busy
-        && !app.streaming
-        && app.ask.is_none()
-        && app.step.is_none()
-        && app.question.is_none()
-    {
-        let running_tool =
-            matches!(app.items.last(), Some(Item::Tool(tl)) if tl.state == ToolState::Running);
-        if !running_tool {
-            out.push(Line::default());
-            out.push(Line::from(Span::styled(
-                format!("  {} thinking…", SPIN[app.spinner % SPIN.len()]),
-                Style::default().fg(t.dim),
-            )));
-        }
-    }
-    if app.items.is_empty() && !app.busy {
-        out.push(Line::default());
+            )],
+            w,
+            vec![Span::raw("  ")],
+            vec![Span::raw("  ")],
+        ));
         out.push(Line::from(Span::styled(
-            "  What should we work on?",
-            Style::default().fg(t.fg).add_modifier(Modifier::BOLD),
+            clip("  enter to continue · s to skip · esc to abort", w),
+            dim,
         )));
-        out.extend(wrap(vec![Span::styled("Type a task below. @ attaches files, / shows commands, Ctrl+P picks a model, /help lists keys.", Style::default().fg(t.dim))], w, vec![Span::raw("  ")], vec![Span::raw("  ")]));
     }
     out
 }
@@ -715,39 +945,30 @@ fn cells(f: &mut Frame, r: Rect) -> Vec<Vec<String>> {
 }
 
 fn chat(f: &mut Frame, app: &mut App, r: Rect) {
-    let focused = app.focus == Focus::Chat;
-    let block = pane(app, "Chat", focused);
-    let inner = block.inner(r);
-    f.render_widget(block, r);
-    let inner = Rect {
-        x: inner.x + 1,
-        width: inner.width.saturating_sub(2),
-        ..inner
-    };
-    let lines = chat_lines(app, inner.width.saturating_sub(1) as usize);
-    let h = inner.height as usize;
+    let lines = chat_lines(app, r.width as usize);
+    let h = r.height as usize;
     let max_scroll = lines.len().saturating_sub(h);
     app.chat_scroll = app.chat_scroll.min(max_scroll);
     let start = lines.len().saturating_sub(h + app.chat_scroll);
     let visible: Vec<Line> = lines[start..(start + h).min(lines.len())].to_vec();
-    f.render_widget(Paragraph::new(visible), inner);
-    app.chat_text_rect = inner;
-    app.chat_cells = cells(f, inner);
-    if max_scroll > 0 {
-        let mut st = ScrollbarState::new(max_scroll).position(max_scroll - app.chat_scroll);
-        f.render_stateful_widget(
-            Scrollbar::new(ScrollbarOrientation::VerticalRight)
-                .begin_symbol(None)
-                .end_symbol(None)
-                .thumb_style(Style::default().fg(app.theme.dim))
-                .track_style(Style::default().fg(app.theme.border)),
+    f.render_widget(Paragraph::new(visible), r);
+    app.chat_text_rect = r;
+    app.chat_cells = cells(f, r);
+    if app.chat_scroll > 0 && r.height > 0 {
+        // Scrolled up: say so where the newest lines would be.
+        let text = format!(" ↓ {} below ", plural(app.chat_scroll, "line"));
+        let tw = (width(&text) as u16).min(r.width);
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                text,
+                Style::default().fg(app.theme.dim).bg(app.theme.selection),
+            )),
             Rect {
-                x: r.x + r.width - 1,
-                y: r.y + 1,
-                width: 1,
-                height: r.height.saturating_sub(2),
+                x: r.x + r.width - tw,
+                y: r.y + r.height - 1,
+                width: tw,
+                height: 1,
             },
-            &mut st,
         );
     }
 }
@@ -757,11 +978,11 @@ fn editor(f: &mut Frame, app: &mut App, r: Rect) {
     let typing = app.question.as_ref().is_some_and(|q| q.typing);
     let noting = app.ask.as_ref().is_some_and(|a| a.noting) || typing;
     let focused = app.focus == Focus::Editor || noting;
-    let with_images;
+    // The rule carries a title only when there is something to say.
     let title = if typing {
-        "Your answer"
+        Some("Your answer".to_string())
     } else if noting {
-        "Tell Pigeon what to do instead"
+        Some("Tell Pigeon what to do instead".to_string())
     } else if !app.attachments.is_empty() {
         let list: Vec<String> = app
             .attachments
@@ -769,21 +990,35 @@ fn editor(f: &mut Frame, app: &mut App, r: Rect) {
             .enumerate()
             .map(|(i, im)| format!("[Image #{} {}×{}]", i + 1, im.width, im.height))
             .collect();
-        with_images = format!("Prompt · {} · Backspace removes", list.join(" "));
-        with_images.as_str()
+        Some(format!("{} · backspace removes", list.join(" ")))
     } else {
-        "Prompt"
+        None
     };
-    let hints = if app.read_only {
-        " read-only ".to_string()
+    let rule = if noting {
+        t.accent
+    } else if focused {
+        t.dim
     } else {
-        " Enter send · Alt+Enter new line · @ files · Ctrl+V image · / commands · ↑ history "
-            .to_string()
+        t.border
     };
-    let block = pane(app, title, focused)
-        .title_bottom(Line::from(Span::styled(hints, Style::default().fg(t.dim))).right_aligned());
+    let mut block = Block::new()
+        .borders(Borders::TOP | Borders::BOTTOM)
+        .border_style(Style::default().fg(rule));
+    if let Some(s) = title {
+        block = block.title(Span::styled(
+            format!(" {s} "),
+            Style::default().fg(t.accent),
+        ));
+    }
     let inner = block.inner(r);
     f.render_widget(block, r);
+    f.render_widget(
+        Paragraph::new(Span::styled(
+            "❯",
+            Style::default().fg(if focused { t.fg } else { t.dim }),
+        )),
+        Rect { height: 1, ..inner },
+    );
     app.editor
         .ta
         .set_cursor_style(if focused && !app.read_only {
@@ -792,70 +1027,46 @@ fn editor(f: &mut Frame, app: &mut App, r: Rect) {
             Style::default()
         });
     let inner = Rect {
-        x: inner.x + 1,
-        width: inner.width.saturating_sub(1),
+        x: inner.x + 2,
+        width: inner.width.saturating_sub(2),
         ..inner
     };
     f.render_widget(&app.editor.ta, inner);
 }
 
-fn popup(f: &mut Frame, app: &App, editor: Rect) {
+/// The `/` and `@` menu, under the prompt.
+fn menu(f: &mut Frame, app: &App, r: Rect) {
     let Some(p) = &app.popup else { return };
     let t = &app.theme;
-    let h = (p.items.len() as u16 + 2).min(editor.y.saturating_sub(1));
-    if h < 3 {
-        return;
-    }
-    let w = editor.width.saturating_sub(4).min(76);
-    let r = Rect {
-        x: editor.x + 2,
-        y: editor.y - h,
-        width: w,
-        height: h,
-    };
-    f.render_widget(Clear, r);
-    let title = if p.kind == PopupKind::Files {
-        " files · Tab accept "
+    let h = r.height as usize;
+    let w = r.width as usize;
+    let start = (p.sel + 1).saturating_sub(h);
+    let col = if p.kind == PopupKind::Slash {
+        let longest = p.items.iter().map(|(a, _)| width(a)).max().unwrap_or(0);
+        longest.clamp(10, 28) + 2
     } else {
-        " commands · Tab accept "
+        0
     };
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(t.accent))
-        .style(Style::default().bg(t.panel).fg(t.fg))
-        .title(Span::styled(title, Style::default().fg(t.dim)));
-    let inner = block.inner(r);
-    f.render_widget(block, r);
     let lines: Vec<Line> = p
         .items
         .iter()
         .enumerate()
+        .skip(start)
+        .take(h)
         .map(|(i, (a, b))| {
-            let on = i == p.sel;
-            let st = if on {
-                Style::default()
-                    .fg(t.accent)
-                    .bg(t.selection)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(t.fg)
-            };
-            let left = format!("{} {a}", if on { "❯" } else { " " });
-            let colw: usize = if p.kind == PopupKind::Slash { 12 } else { 0 };
-            let pad = colw.saturating_sub(width(&left)).max(2);
+            let st = Style::default().fg(if i == p.sel { t.accent } else { t.dim });
+            let name = clip(a, w.saturating_sub(2));
+            let pad = col.saturating_sub(width(&name)).max(2);
+            let free = w.saturating_sub(2 + width(&name) + pad);
             Line::from(vec![
-                Span::styled(left, st),
+                Span::raw("  "),
+                Span::styled(name, st),
                 Span::raw(" ".repeat(pad)),
-                Span::styled(b.clone(), Style::default().fg(t.dim)),
+                Span::styled(clip(b.lines().next().unwrap_or(""), free), st),
             ])
-            .style(if on {
-                Style::default().bg(t.selection)
-            } else {
-                Style::default()
-            })
         })
         .collect();
-    f.render_widget(Paragraph::new(lines), inner);
+    f.render_widget(Paragraph::new(lines), r);
 }
 
 fn diff_lines(t: &Theme, unified: &str, w: usize, side: bool) -> Vec<Line<'static>> {
@@ -976,35 +1187,49 @@ fn diff_lines(t: &Theme, unified: &str, w: usize, side: bool) -> Vec<Line<'stati
 fn viewer(f: &mut Frame, app: &mut App, r: Rect) {
     let t = app.theme.clone();
     let focused = app.focus == Focus::Viewer;
-    let block = pane(app, "Viewer", focused);
+    let block = Block::new()
+        .borders(Borders::LEFT)
+        .border_type(border_type(app))
+        .border_style(Style::default().fg(if focused { t.accent } else { t.border }));
     let inner = block.inner(r);
     f.render_widget(block, r);
     let inner = Rect {
         x: inner.x + 1,
-        width: inner.width.saturating_sub(2),
+        width: inner.width.saturating_sub(1),
         ..inner
     };
     if inner.height < 4 {
         return;
     }
     let w = inner.width as usize;
-    // Tabs
+    // Tabs, starting late enough that the open one fits.
+    let on = TABS
+        .iter()
+        .position(|tab| *tab == app.viewer.tab)
+        .unwrap_or(0);
+    let mut first = 0;
+    while first < on
+        && TABS[first..=on]
+            .iter()
+            .map(|tab| width(tab.label()) + 2)
+            .sum::<usize>()
+            > w
+    {
+        first += 1;
+    }
     let mut tabs = Vec::new();
-    for (i, tab) in TABS.iter().enumerate() {
-        let on = *tab == app.viewer.tab;
-        let st = if on {
-            Style::default()
-                .fg(t.fg)
-                .bg(t.selection)
-                .add_modifier(Modifier::BOLD)
+    for (i, tab) in TABS.iter().enumerate().skip(first) {
+        let st = if i == on {
+            Style::default().fg(t.accent).add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(t.dim)
         };
-        tabs.push(Span::styled(format!(" {} ", tab.label()), st));
-        if i + 1 < TABS.len() {
-            tabs.push(Span::raw(" "));
+        if i > first {
+            tabs.push(Span::raw("  "));
         }
+        tabs.push(Span::styled(tab.label(), st));
     }
+    let tabs = clip_spans(tabs, w);
     f.render_widget(
         Paragraph::new(Line::from(tabs)),
         Rect { height: 1, ..inner },
@@ -1196,29 +1421,9 @@ fn viewer(f: &mut Frame, app: &mut App, r: Rect) {
                     pigeon_core::todo_rows(&app.todos)
                         .into_iter()
                         .map(|(depth, td)| {
-                            use pigeon_core::TodoStatus;
-                            let (mark, style) = match td.status {
-                                TodoStatus::Done => (
-                                    "✓ ",
-                                    Style::default()
-                                        .fg(t.dim)
-                                        .add_modifier(Modifier::CROSSED_OUT),
-                                ),
-                                TodoStatus::InProgress => (
-                                    "▸ ",
-                                    Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
-                                ),
-                                TodoStatus::Pending => ("○ ", Style::default().fg(t.fg)),
-                            };
-                            let mark_style = match td.status {
-                                TodoStatus::Done => Style::default().fg(t.ok),
-                                _ => style,
-                            };
-                            Line::from(vec![
-                                Span::raw("  ".repeat(depth)),
-                                Span::styled(mark, mark_style),
-                                Span::styled(td.content.clone(), style),
-                            ])
+                            let mut l = vec![Span::raw("  ".repeat(depth))];
+                            l.extend(todo_spans(&t, td.status, td.content.clone()));
+                            Line::from(l)
                         })
                         .collect()
                 };
@@ -1412,24 +1617,11 @@ fn viewer(f: &mut Frame, app: &mut App, r: Rect) {
     app.viewer_cells = cells(f, body_r);
 }
 
-fn centered(r: Rect, w: u16, h: u16) -> Rect {
-    let w = w.min(r.width.saturating_sub(4));
-    let h = h.min(r.height.saturating_sub(2));
-    Rect {
-        x: r.x + (r.width - w) / 2,
-        y: r.y + (r.height - h) / 2,
-        width: w,
-        height: h,
-    }
-}
-
+/// Pickers and dialogs: a sheet at the bottom, over the prompt.
 fn overlay(f: &mut Frame, app: &App, area: Rect) {
     let t = &app.theme;
     let Some(ov) = &app.overlay else { return };
-    let sel_st = Style::default()
-        .fg(t.accent)
-        .bg(t.selection)
-        .add_modifier(Modifier::BOLD);
+    let sel_st = Style::default().fg(t.accent).add_modifier(Modifier::BOLD);
     let norm = Style::default().fg(t.fg);
     let dim = Style::default().fg(t.dim);
     let (title, mut lines, footer, sel_line): (&str, Vec<Line>, &str, Option<usize>) = match ov {
@@ -1440,9 +1632,10 @@ fn overlay(f: &mut Frame, app: &App, area: Rect) {
                 ("Esc", "interrupt the agent · close · back to the prompt"),
                 (
                     "Shift+Tab",
-                    "cycle permission mode (Ask first → Accept edits → Plan only)",
+                    "cycle permission mode (Ask first → Accept edits → Auto → Plan only)",
                 ),
                 ("Ctrl+P", "model picker"),
+                ("? / /help", "this list (? in an empty prompt)"),
                 ("/", "commands (at the start of the prompt)"),
                 ("@", "attach a file"),
                 ("Alt+1 / Alt+2 / Alt+3", "focus chat / viewer / prompt"),
@@ -1459,7 +1652,7 @@ fn overlay(f: &mut Frame, app: &App, area: Rect) {
                     "Ctrl+← / Ctrl+→",
                     "resize the columns (chat or viewer focused)",
                 ),
-                ("Ctrl+\\", "show or hide the viewer"),
+                ("Ctrl+\\", "show or hide the viewer (files, diffs, output…)"),
                 ("Ctrl+O", "open the last tool call in the viewer"),
                 ("F12", "Events tab"),
                 (
@@ -1491,7 +1684,7 @@ fn overlay(f: &mut Frame, app: &App, area: Rect) {
                 .collect();
             l.push(Line::default());
             l.push(Line::from(Span::styled(
-                "Commands: /model /mode /theme /resume /clear /context /cost /debug /help /exit",
+                "Commands: /model /mode /skills /theme /resume /clear /context /cost /debug /help /exit",
                 dim,
             )));
             ("Keys", l, "any key closes", None)
@@ -1517,6 +1710,82 @@ fn overlay(f: &mut Frame, app: &App, area: Rect) {
                 l,
                 "↑↓ choose · Enter set · Esc close",
                 Some(*sel),
+            )
+        }
+        Overlay::Skills { filter, sel } => {
+            let rows = app.skill_rows(filter);
+            let mut l = vec![
+                Line::from(vec![
+                    Span::styled("⌕ ", dim),
+                    Span::styled(filter.clone(), norm),
+                    Span::styled("▏", Style::default().fg(t.accent)),
+                    Span::styled(
+                        if filter.is_empty() {
+                            "  type to search"
+                        } else {
+                            ""
+                        },
+                        dim,
+                    ),
+                ]),
+                Line::default(),
+            ];
+            if rows.is_empty() {
+                let none = if app.skills.is_empty() {
+                    "No skills yet. Put a folder with a SKILL.md in .pigeon/skills or ~/.config/pigeon/skills."
+                } else {
+                    "No skill matches."
+                };
+                l.push(Line::from(Span::styled(none, dim)));
+            }
+            let col = rows
+                .iter()
+                .map(|s| width(&s.name))
+                .max()
+                .unwrap_or(0)
+                .clamp(10, 32);
+            let w = area.width as usize;
+            for (i, s) in rows.iter().enumerate() {
+                let on = i == *sel;
+                let name = clip(&s.name, col);
+                let gap = " ".repeat(col - width(&name) + 2);
+                let place = s.source.label();
+                let about = s.description.lines().next().unwrap_or("");
+                l.push(Line::from(vec![
+                    Span::styled(
+                        format!("{} ", if on { "❯" } else { " " }),
+                        if on { sel_st } else { norm },
+                    ),
+                    if s.enabled {
+                        Span::styled("✓ ", Style::default().fg(t.ok))
+                    } else {
+                        Span::styled("  ", dim)
+                    },
+                    Span::styled(
+                        name,
+                        if on {
+                            sel_st
+                        } else if s.enabled {
+                            norm
+                        } else {
+                            dim
+                        },
+                    ),
+                    Span::raw(gap),
+                    Span::styled(
+                        clip(
+                            &format!("{}{place} · {about}", if s.enabled { "" } else { "off · " }),
+                            w.saturating_sub(col + 6),
+                        ),
+                        dim,
+                    ),
+                ]));
+            }
+            (
+                "Skills",
+                l,
+                "↑↓ move · Enter start · Space on/off · Esc close",
+                Some(*sel + 2),
             )
         }
         Overlay::Remember { text, sel } => {
@@ -1752,9 +2021,9 @@ fn overlay(f: &mut Frame, app: &App, area: Rect) {
             )
         }
     };
-    let width = 96u16;
-    let max_h = area.height.saturating_sub(2);
-    let content_h = max_h.saturating_sub(4) as usize;
+    // Rule, title, blank, content, blank, footer.
+    let max_h = area.height.saturating_sub(1);
+    let content_h = max_h.saturating_sub(5) as usize;
     // Keep the selected row visible.
     if let Some(s) = sel_line
         && lines.len() > content_h
@@ -1763,35 +2032,334 @@ fn overlay(f: &mut Frame, app: &App, area: Rect) {
         let cut = s + 1 - content_h;
         lines.drain(..cut.min(lines.len()));
     }
-    let h = (lines.len() as u16 + 4).min(max_h);
-    let r = centered(area, width, h);
-    f.render_widget(Clear, r);
-    let block = Block::bordered()
-        .border_type(if app.plain_borders {
-            BorderType::Plain
-        } else {
-            BorderType::Rounded
-        })
-        .border_style(
-            Style::default().fg(if matches!(ov, Overlay::BypassConfirm { .. }) {
-                t.error
-            } else {
-                t.accent
-            }),
-        )
-        .style(Style::default().bg(t.panel).fg(t.fg))
-        .title(Span::styled(
-            format!(" {title} "),
-            Style::default().fg(t.fg).add_modifier(Modifier::BOLD),
-        ))
-        .title_bottom(Line::from(Span::styled(format!(" {footer} "), dim)).right_aligned());
-    let inner = block.inner(r);
-    f.render_widget(block, r);
-    let inner = Rect {
-        x: inner.x + 1,
-        y: inner.y + 1,
-        width: inner.width.saturating_sub(2),
-        height: inner.height.saturating_sub(1),
+    lines.truncate(content_h);
+    let h = (lines.len() as u16 + 5).min(max_h);
+    let r = Rect {
+        y: area.y + area.height - h,
+        height: h,
+        ..area
     };
-    f.render_widget(Paragraph::new(lines), inner);
+    let color = if matches!(ov, Overlay::BypassConfirm { .. }) {
+        t.error
+    } else {
+        t.accent
+    };
+    let mut all = vec![
+        Line::from(Span::styled(
+            title,
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        )),
+        Line::default(),
+    ];
+    all.extend(lines);
+    all.push(Line::default());
+    all.push(Line::from(Span::styled(footer, dim)));
+    f.render_widget(Clear, r);
+    f.render_widget(
+        Paragraph::new(all).block(
+            Block::new()
+                .borders(Borders::TOP)
+                .border_style(Style::default().fg(color))
+                .style(t.base()),
+        ),
+        r,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use pigeon_core::testing::MockProvider;
+    use pigeon_core::{
+        Agent, AgentConfig, AgentEvent, PermissionAsk, PermissionState, Todo, ToolCtx, ToolRegistry,
+    };
+    use ratatui::{Terminal, backend::TestBackend};
+    use serde_json::json;
+
+    use super::*;
+
+    fn app() -> (App, tempfile::TempDir) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = pigeon_config::Dirs {
+            config: tmp.path().join("cfg"),
+            data: tmp.path().join("data"),
+            state: tmp.path().join("state"),
+        };
+        let cwd = tmp.path().join("proj");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let agent = Agent::new(
+            Arc::new(MockProvider::new(vec![])),
+            ToolRegistry::default(),
+            Arc::new(Mutex::new(PermissionState::default())),
+            ToolCtx::new(cwd.clone(), Arc::new(pigeon_tools::HostExecutor::new())),
+            AgentConfig::default(),
+            tx,
+        );
+        let rt = pigeon_config::Runtime::new(Default::default(), dirs.clone());
+        (App::new(agent, Arc::new(rt), dirs, cwd, false, false), tmp)
+    }
+
+    fn screen(app: &mut App, w: u16, h: u16) -> String {
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| draw(f, app)).unwrap();
+        let b = t.backend().buffer().clone();
+        (0..h)
+            .map(|y| {
+                let l: String = (0..w).map(|x| b[(x, y)].symbol()).collect();
+                format!("{}\n", l.trim_end())
+            })
+            .collect()
+    }
+
+    fn started(app: &mut App, id: &str, name: &str, summary: &str) {
+        app.on_agent_event(AgentEvent::ToolCallStarted {
+            id: id.into(),
+            name: name.into(),
+            summary: summary.into(),
+            input: json!({"command": summary}),
+        });
+    }
+
+    fn finished(app: &mut App, id: &str, name: &str, output: &str, preview: Option<Preview>) {
+        app.on_agent_event(AgentEvent::ToolCallFinished {
+            id: id.into(),
+            name: name.into(),
+            is_error: false,
+            duration_ms: 5,
+            summary: Some("exit 0".into()),
+            output: output.into(),
+            preview,
+        });
+    }
+
+    fn ask(app: &mut App, id: &str, tool: &str, kind: ToolKind, summary: &str, p: Preview) {
+        let (a, _rx) =
+            PermissionAsk::new(id.into(), tool.into(), kind, summary.into(), Some(p), false);
+        app.on_agent_event(AgentEvent::PermissionRequest(a));
+    }
+
+    fn key(app: &mut App, c: char, m: KeyModifiers) {
+        app.on_key(KeyEvent::new(KeyCode::Char(c), m));
+    }
+
+    fn diff() -> Preview {
+        Preview::Diff {
+            path: "a.rs".into(),
+            unified: "--- a\n+++ b\n@@ -1,2 +1,2 @@\n fn a() {\n-    old();\n+    new();\n".into(),
+            added: 1,
+            removed: 1,
+        }
+    }
+
+    #[test]
+    fn steps_show_their_result_and_the_viewer_stays_closed() {
+        let (mut app, _t) = app();
+        app.items.push(Item::User("fix it".into()));
+        started(&mut app, "1", "edit_file", "a.rs");
+        finished(&mut app, "1", "edit_file", "ok", Some(diff()));
+        started(&mut app, "2", "shell", "seq 9");
+        finished(&mut app, "2", "shell", "1\n2\n3\n4\n5\n[exit code 0]", None);
+        let s = screen(&mut app, 120, 40);
+        for want in [
+            "❯ fix it",
+            "● Edit(a.rs)",
+            "⎿  Added 1 line, removed 1 line",
+            "+     new();",
+            "● Run(seq 9)",
+            "… +2 lines (ctrl+o to expand)",
+        ] {
+            assert!(s.contains(want), "{want}\n{s}");
+        }
+        // No line numbers in the prompt.
+        assert!(
+            s.contains("❯  Ask Pigeon") || s.contains("❯ Ask Pigeon"),
+            "{s}"
+        );
+        assert!(!s.contains("Problems") && !s.contains("@@") && !s.contains("exit code"));
+        key(&mut app, 'o', KeyModifiers::CONTROL);
+        assert!(screen(&mut app, 120, 40).contains("Problems"));
+        // The open tab is on screen however narrow the viewer is.
+        app.viewer.tab = Tab::Events;
+        assert!(screen(&mut app, 100, 40).contains("Events"));
+        app.editor.set_text("hello");
+        assert!(screen(&mut app, 120, 40).contains("❯ hello"));
+        app.editor.set_text("");
+        // Closing it gives the keyboard back to the prompt.
+        app.focus = Focus::Viewer;
+        key(&mut app, '\\', KeyModifiers::CONTROL);
+        assert!(app.focus == Focus::Editor && !app.viewer_open());
+        // Narrow screens show the viewer over the chat.
+        screen(&mut app, 80, 30);
+        key(&mut app, 'o', KeyModifiers::CONTROL);
+        assert!(screen(&mut app, 80, 30).contains("Problems"));
+    }
+
+    #[test]
+    fn permission_prompts_show_everything_being_approved() {
+        let (mut app, _t) = app();
+        let long = format!("echo {}\nrm -rf build && echo last", "word ".repeat(60));
+        started(&mut app, "1", "shell", "echo word");
+        let p = Preview::Command {
+            command: long,
+            cwd: "/x".into(),
+        };
+        ask(&mut app, "1", "shell", ToolKind::Execute, "echo word", p);
+        let s = screen(&mut app, 80, 40);
+        assert_eq!(s.matches("word").count() - 2, 60, "{s}");
+        for want in ["rm -rf build && echo last", "Run this command?", "❯ 1. Yes"] {
+            assert!(s.contains(want), "{want}\n{s}");
+        }
+        let p = Preview::Command {
+            command: "ls -la".into(),
+            cwd: "/x".into(),
+        };
+        app.ask = None;
+        started(&mut app, "3", "shell", "ls -la");
+        ask(&mut app, "3", "shell", ToolKind::Execute, "ls -la", p);
+        let s = screen(&mut app, 80, 40);
+        assert!(s.contains("● Run(ls -la)"), "{s}");
+        // d opens the viewer, and closes it again where it hides the prompt.
+        key(&mut app, 'd', KeyModifiers::NONE);
+        assert!(!screen(&mut app, 80, 40).contains("Run this command?"));
+        key(&mut app, 'd', KeyModifiers::NONE);
+        assert!(screen(&mut app, 80, 40).contains("Run this command?"));
+
+        app.ask.as_mut().unwrap().ask.reason = Some("It deploys.".into());
+        assert!(screen(&mut app, 80, 40).contains("Auto mode asks: It deploys."));
+        app.set_mode(Mode::Auto);
+        assert!(screen(&mut app, 80, 40).contains("⏵⏵ auto mode"));
+
+        app.ask = None;
+        started(&mut app, "2", "edit_file", "a.rs");
+        ask(&mut app, "2", "edit_file", ToolKind::Write, "a.rs", diff());
+        let s = screen(&mut app, 80, 40);
+        assert!(s.contains("+     new();") && s.contains("Apply this change to a.rs?"));
+    }
+
+    #[test]
+    fn question_mark_opens_help_only_in_an_empty_prompt() {
+        let (mut app, _t) = app();
+        key(&mut app, 'a', KeyModifiers::NONE);
+        key(&mut app, '?', KeyModifiers::NONE);
+        assert_eq!(app.editor.text(), "a?");
+        app.editor.set_text("");
+        key(&mut app, '?', KeyModifiers::NONE);
+        assert!(matches!(app.overlay, Some(Overlay::Help)));
+        assert!(screen(&mut app, 120, 50).contains("any key closes"));
+    }
+
+    #[test]
+    fn a_command_typed_in_full_is_the_one_that_runs() {
+        let (mut app, _t) = app();
+        for c in "/mode".chars() {
+            key(&mut app, c, KeyModifiers::NONE);
+        }
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(app.overlay, Some(Overlay::Modes { sel: 0 })));
+        assert!(screen(&mut app, 120, 40).contains("Auto"));
+    }
+
+    #[test]
+    fn skills_can_be_found_started_and_switched_off() {
+        let (mut app, tmp) = app();
+        for (n, d) in [("zz-deploy", "Ship it"), ("zz-notes", "Write notes")] {
+            let dir = tmp.path().join("cfg/skills").join(n);
+            std::fs::create_dir_all(&dir).unwrap();
+            let text = format!("---\nname: {n}\ndescription: {d}\n---\nDo it.");
+            std::fs::write(dir.join("SKILL.md"), text).unwrap();
+        }
+        let press = |app: &mut App, c| app.on_key(KeyEvent::new(c, KeyModifiers::NONE));
+        app.run_command("/skills zz-");
+        let s = screen(&mut app, 120, 40);
+        assert!(
+            s.contains("❯ ✓ zz-deploy") && s.contains("Write notes"),
+            "{s}"
+        );
+        press(&mut app, KeyCode::Char(' '));
+        assert!(screen(&mut app, 120, 40).contains("off · "));
+        let saved = std::fs::read_to_string(tmp.path().join("cfg/config.toml")).unwrap();
+        assert!(saved.contains("zz-deploy"));
+        // One that is off doesn't start.
+        press(&mut app, KeyCode::Enter);
+        assert!(app.overlay.is_some());
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.overlay.is_none());
+        assert_eq!(app.editor.text(), "/zz-notes ");
+    }
+
+    #[test]
+    fn the_mode_picker_reaches_every_mode() {
+        let (mut app, _t) = app();
+        app.run_command("/mode");
+        for _ in 0..9 {
+            app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        }
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(app.overlay, Some(Overlay::BypassConfirm { .. })));
+    }
+
+    #[test]
+    fn progress_tasks_and_toasts() {
+        let (mut app, _t) = app();
+        app.busy = true;
+        app.todos = (0..10)
+            .map(|i| {
+                Todo::new(
+                    format!("task {i}"),
+                    match i {
+                        0..=4 => TodoStatus::Done,
+                        5 => TodoStatus::InProgress,
+                        _ => TodoStatus::Pending,
+                    },
+                )
+            })
+            .collect();
+        let s = screen(&mut app, 120, 40);
+        assert!(s.contains("task 5… (0s · esc to interrupt)"), "{s}");
+        assert!(s.contains("■ task 5") && s.contains("5 of 10 tasks done"));
+        app.set_mode(Mode::Bypass);
+        app.toast("Press Ctrl+C again to quit.");
+        let s = screen(&mut app, 50, 20);
+        assert!(s.contains("Press Ctrl+C again to quit."), "{s}");
+    }
+
+    #[test]
+    fn copied_text_has_no_marks() {
+        let (mut app, _t) = app();
+        app.on_agent_event(AgentEvent::TextDelta("one\n\n- two".into()));
+        let s = screen(&mut app, 80, 30);
+        let y = s.lines().position(|l| l.contains("● one")).unwrap() as u16;
+        app.selection = Some(crate::app::Selection {
+            pane: crate::app::Pane::Chat,
+            anchor: (1, y),
+            head: (60, y + 2),
+            dragging: false,
+        });
+        assert!(
+            app.selected_text().starts_with("one\n"),
+            "{:?}",
+            app.selected_text()
+        );
+    }
+
+    #[test]
+    fn small_screens_do_not_panic() {
+        let (mut app, _t) = app();
+        started(&mut app, "1", "edit_file", "a.rs");
+        ask(&mut app, "1", "edit_file", ToolKind::Write, "a.rs", diff());
+        app.busy = true;
+        app.show_viewer = true;
+        app.narrow_viewer = true;
+        for (w, h) in [(1, 1), (5, 3), (20, 6), (40, 10), (100, 5)] {
+            app.overlay = None;
+            screen(&mut app, w, h);
+            app.overlay = Some(Overlay::Help);
+            screen(&mut app, w, h);
+        }
+    }
 }

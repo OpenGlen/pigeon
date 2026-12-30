@@ -31,6 +31,9 @@ pub struct ApprovalRequest {
     pub subject: String,
     pub preview: Option<Preview>,
     pub outside_project: bool,
+    /// Why the automatic check (auto mode) left this to the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// Answers permission questions. Without one, the agent emits
@@ -50,6 +53,8 @@ pub struct PermissionAsk {
     pub summary: String,
     pub preview: Option<Preview>,
     pub outside_project: bool,
+    /// Why the automatic check (auto mode) left this to the user.
+    pub reason: Option<String>,
     reply: Arc<Mutex<Option<oneshot::Sender<PermissionReply>>>>,
 }
 
@@ -71,6 +76,7 @@ impl PermissionAsk {
                 summary,
                 preview,
                 outside_project,
+                reason: None,
                 reply: Arc::new(Mutex::new(Some(tx))),
             },
             rx,

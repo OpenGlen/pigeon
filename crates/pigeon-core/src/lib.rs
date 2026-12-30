@@ -4,6 +4,7 @@
 //! Nothing in this crate knows about a specific model API or about the screen.
 
 pub mod agent;
+pub mod auto;
 pub mod events;
 pub mod message;
 pub mod permission;

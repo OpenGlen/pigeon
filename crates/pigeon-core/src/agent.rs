@@ -132,6 +132,16 @@ pub struct Agent {
     pub tool_sources: Vec<Arc<dyn crate::tool::ToolSource>>,
 }
 
+/// What auto mode made of a call.
+#[derive(PartialEq)]
+enum AutoCheck {
+    /// Not auto mode, or nothing for it to decide.
+    Off,
+    Allowed,
+    /// Left to the user, and why.
+    Ask(String),
+}
+
 struct ToolCallReq {
     id: String,
     name: String,
@@ -217,7 +227,7 @@ impl Agent {
                 .map(|p| p.display().to_string())
                 .unwrap_or_default()
         );
-        payload["cwd"] = json!(self.ctx.cwd.lock().unwrap().display().to_string());
+        payload["cwd"] = json!(self.ctx.project_root.display().to_string());
         payload["permission_mode"] = json!(self.permissions.lock().unwrap().mode.label());
         payload["hook_event_name"] = json!(event);
         let out = hooks.run(event, tool, payload).await;
@@ -248,7 +258,7 @@ impl Agent {
         let payload = json!({
             "session_id": self.session_id().unwrap_or(""),
             "transcript_path": self.session_path().map(|p| p.display().to_string()).unwrap_or_default(),
-            "cwd": self.ctx.cwd.lock().unwrap().display().to_string(),
+            "cwd": self.ctx.project_root.display().to_string(),
             "hook_event_name": "Notification",
             "message": message,
         });
@@ -1077,6 +1087,146 @@ impl Agent {
         Ok((b, i, stop))
     }
 
+    fn auto_mode(&self) -> bool {
+        self.permissions.lock().unwrap().mode == Mode::Auto
+    }
+
+    /// Auto mode's say on a call the rules allow or would ask about.
+    #[allow(clippy::too_many_arguments)]
+    async fn auto_check(
+        &mut self,
+        verdict: Verdict,
+        call: &ToolCallReq,
+        tool: &Arc<dyn Tool>,
+        kind: ToolKind,
+        subject: &str,
+        outside: bool,
+        cancel: &CancellationToken,
+    ) -> (Verdict, AutoCheck) {
+        match (&verdict, kind) {
+            // Edits run, except to files that change what runs later.
+            (Verdict::Allow, ToolKind::Write) => {
+                let ruled = self
+                    .permissions
+                    .lock()
+                    .unwrap()
+                    .matching_allow(&call.name, subject)
+                    .is_some();
+                let paths = tool.paths(&call.input, &self.ctx);
+                if !ruled && paths.iter().any(|p| crate::auto::protected(p)) {
+                    let why = "It changes settings that decide what runs later.";
+                    return (Verdict::Ask, AutoCheck::Ask(why.into()));
+                }
+                (verdict, AutoCheck::Off)
+            }
+            // Outside the project the user decides, and always about the desktop.
+            (Verdict::Ask, ToolKind::Execute | ToolKind::Network | ToolKind::Write) if !outside => {
+                match self.auto_review(call, kind, subject, cancel).await {
+                    Ok(()) => (Verdict::Allow, AutoCheck::Allowed),
+                    Err(why) => (verdict, AutoCheck::Ask(why)),
+                }
+            }
+            _ => (verdict, AutoCheck::Off),
+        }
+    }
+
+    /// Ask the model, in a request of its own, whether a call can run without
+    /// the user. `Err` says why the user should decide.
+    async fn auto_review(
+        &mut self,
+        call: &ToolCallReq,
+        kind: ToolKind,
+        subject: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), String> {
+        if kind == ToolKind::Execute
+            && let Some(why) = crate::auto::always_ask(subject)
+        {
+            return Err(why.into());
+        }
+        let folders = format!(
+            "{} (commands start in {})",
+            self.ctx.project_root.display(),
+            self.ctx.cwd.lock().unwrap().display()
+        );
+        let ask = crate::auto::question(
+            &self.messages,
+            self.config.subagent,
+            &folders,
+            &call.name,
+            kind,
+            &call.input,
+        )?;
+        let req = ProviderRequest {
+            model: self.config.model.clone(),
+            system: crate::auto::REVIEW_PROMPT.into(),
+            messages: vec![Message::user_text(ask)],
+            tools: vec![],
+            max_tokens: 2_000,
+            effort: None,
+        };
+        let provider = self.provider.clone();
+        let mut text = String::new();
+        let mut used = Usage::default();
+        let run = async {
+            let mut stream = provider.stream(req).await?;
+            let mut stop = None;
+            while let Some(ev) = stream.next().await {
+                match ev? {
+                    Event::TextDelta { text: t } => text.push_str(&t),
+                    Event::Usage { usage } => used.add(&usage),
+                    Event::Stop { reason } => stop = Some(reason),
+                    _ => {}
+                }
+            }
+            anyhow::Ok(stop)
+        };
+        let done = tokio::select! {
+            r = tokio::time::timeout(std::time::Duration::from_secs(45), run) => r,
+            _ = cancel.cancelled() => return Err("Cancelled.".into()),
+        };
+        self.count_review(&call.id, used);
+        match done {
+            Ok(Ok(Some(StopReason::EndTurn))) => crate::auto::answer(&text),
+            Ok(Ok(_)) => Err("The automatic check gave no clear answer.".into()),
+            Ok(Err(e)) => {
+                tracing::warn!("auto mode check failed: {e:#}");
+                Err("The automatic check failed.".into())
+            }
+            Err(_) => Err("The automatic check took too long.".into()),
+        }
+    }
+
+    /// The check's tokens count towards usage and budgets, not towards how
+    /// full this conversation's context is.
+    fn count_review(&mut self, call_id: &str, usage: Usage) {
+        if usage == Usage::default() {
+            return;
+        }
+        self.usage.add(&usage);
+        if let Some(sink) = &self.usage_sink {
+            sink.record(
+                &self.config.model_label,
+                self.session_id().unwrap_or(""),
+                &usage,
+            );
+        }
+        self.record(Record::Usage {
+            usage: usage.clone(),
+        });
+        let ev = AgentEvent::Usage(usage);
+        self.emit(if self.config.subagent {
+            ev
+        } else {
+            AgentEvent::SubAgent {
+                call_id: call_id.into(),
+                agent: "auto".into(),
+                model: self.config.model_label.clone(),
+                event: Box::new(ev),
+            }
+        });
+    }
+
     async fn run_tools(
         &mut self,
         calls: Vec<ToolCallReq>,
@@ -1152,6 +1302,15 @@ impl Agent {
                 (None, b) => b,
             };
 
+            let hook_spoke = hook.as_ref().is_some_and(|o| o.permission.is_some());
+            let (verdict, auto) = if hook_spoke || !self.auto_mode() {
+                (verdict, AutoCheck::Off)
+            } else {
+                self.flush_batch(&mut batch, &mut results, cancel).await;
+                self.auto_check(verdict, &call, &tool, kind, &subject, outside, cancel)
+                    .await
+            };
+
             if let Verdict::Deny(reason) = &verdict {
                 self.flush_batch(&mut batch, &mut results, cancel).await;
                 let msg = format!("Permission denied: {reason}.");
@@ -1187,6 +1346,17 @@ impl Agent {
             self.flush_batch(&mut batch, &mut results, cancel).await;
 
             let mut decision = "allowed";
+            if auto == AutoCheck::Allowed {
+                decision = "allowed by auto mode";
+                self.emit(AgentEvent::PermissionDecided {
+                    id: call.id.clone(),
+                    decision: decision.into(),
+                });
+            }
+            let reason = match auto {
+                AutoCheck::Ask(r) => Some(r),
+                _ => None,
+            };
             if verdict == Verdict::Ask {
                 let preview = match tool.preview(&call.input, &self.ctx).await {
                     Ok(p) => p,
@@ -1201,7 +1371,11 @@ impl Agent {
                     }
                 };
                 if !self.config.interactive {
-                    let msg = "Permission denied: this call needs the user's approval, and Pigeon is running non-interactively. Allow it with --mode or an allow rule in config.toml.";
+                    let mut msg = "Permission denied: this call needs the user's approval, and Pigeon is running non-interactively. Allow it with --mode or an allow rule in config.toml.".to_string();
+                    if let Some(r) = &reason {
+                        msg.push_str(&format!(" The automatic check said: {r}"));
+                    }
+                    let msg = msg.as_str();
                     self.emit(AgentEvent::PermissionDecided {
                         id: call.id.clone(),
                         decision: "denied (non-interactive)".into(),
@@ -1222,13 +1396,14 @@ impl Agent {
                         subject: subject.clone(),
                         preview,
                         outside_project: outside,
+                        reason,
                     };
                     tokio::select! {
                         r = handler.ask(req) => r,
                         _ = cancel.cancelled() => PermissionReply::Deny { note: Some("cancelled".into()) },
                     }
                 } else {
-                    let (ask, rx) = PermissionAsk::new(
+                    let (mut ask, rx) = PermissionAsk::new(
                         call.id.clone(),
                         call.name.clone(),
                         kind,
@@ -1236,6 +1411,7 @@ impl Agent {
                         preview,
                         outside,
                     );
+                    ask.reason = reason;
                     self.notify_hook(format!("Pigeon needs your permission to use {}", call.name));
                     self.emit(AgentEvent::PermissionRequest(ask));
                     tokio::select! {
@@ -1883,6 +2059,82 @@ mod tests {
         a.run("go".into(), CancellationToken::new()).await;
         assert!(
             matches!(&a.messages[2].content[0], Block::ToolResult { is_error: true, output, .. } if output.contains("non-interactively"))
+        );
+    }
+
+    /// Runs one `run` call in auto mode. Returns (ran, the reason the user was
+    /// asked with, model requests).
+    async fn auto_run(command: &str, check: Vec<Event>) -> (bool, Option<String>, usize) {
+        let (mut a, mut rx, reqs) = agent(
+            vec![
+                MockProvider::tool_call("x", "run", json!({"text": command})),
+                check,
+                MockProvider::text("ok"),
+                MockProvider::text("ok"),
+            ],
+            Mode::Auto,
+            true,
+        );
+        let asked = Arc::new(Mutex::new(None));
+        let seen = asked.clone();
+        let h = tokio::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                if let AgentEvent::PermissionRequest(ask) = ev {
+                    *seen.lock().unwrap() = ask.reason.clone();
+                    ask.reply(PermissionReply::Deny { note: None });
+                }
+            }
+        });
+        a.run("go".into(), CancellationToken::new()).await;
+        h.abort();
+        let ran = matches!(
+            &a.messages[2].content[0],
+            Block::ToolResult {
+                is_error: false,
+                ..
+            }
+        );
+        let reason = asked.lock().unwrap().clone();
+        let n = reqs.lock().unwrap().len();
+        (ran, reason, n)
+    }
+
+    #[tokio::test]
+    async fn auto_mode_runs_what_the_check_allows() {
+        let say = |s: &str| MockProvider::text(s);
+        let (ran, asked, n) = auto_run("cargo test", say(r#"{"decision":"allow"}"#)).await;
+        assert!(ran && asked.is_none() && n == 3);
+        let no = r#"{"decision":"ask","reason":"It deploys."}"#;
+        let (ran, asked, _) = auto_run("make it live", say(no)).await;
+        assert!(!ran && asked.as_deref() == Some("It deploys."));
+        // Unclear, cut off or failed: the user decides.
+        let (ran, asked, _) = auto_run("cargo test", say("sure, go ahead")).await;
+        assert!(!ran && asked.is_some());
+        let mut cut = say(r#"{"decision":"allow"}"#);
+        cut.pop();
+        cut.push(Event::Stop {
+            reason: StopReason::MaxTokens,
+        });
+        let (ran, asked, _) = auto_run("cargo test", cut).await;
+        assert!(!ran && asked.is_some());
+        // Some commands never get to the check.
+        let (ran, asked, n) = auto_run("git push", say(r#"{"decision":"allow"}"#)).await;
+        assert!(!ran && asked.unwrap().contains("pushes") && n == 2);
+    }
+
+    #[tokio::test]
+    async fn auto_mode_denies_in_headless_runs() {
+        let (mut a, _rx, _) = agent(
+            vec![
+                MockProvider::tool_call("x", "run", json!({"text": "sudo ls"})),
+                MockProvider::text("ok"),
+            ],
+            Mode::Auto,
+            false,
+        );
+        a.run("go".into(), CancellationToken::new()).await;
+        assert!(
+            matches!(&a.messages[2].content[0], Block::ToolResult { is_error: true, output, .. } if output.contains("administrator"))
         );
     }
 

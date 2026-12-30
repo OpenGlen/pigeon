@@ -894,6 +894,12 @@ impl AgentView {
                     verb(&p.request.tool),
                     p.request.summary
                 )))
+                .children(p.request.reason.as_ref().map(|why| {
+                    div()
+                        .text_size(px(12.))
+                        .text_color(t.yellow)
+                        .child(format!("Auto mode asks: {why}"))
+                }))
                 .child(if p.request.outside_project {
                     div()
                         .text_size(px(12.))

@@ -22,7 +22,7 @@ pub struct Args {
     #[arg(short, long)]
     pub model: Option<String>,
 
-    /// Permission mode: default, accept-edits, plan, bypass
+    /// Permission mode: default, accept-edits, auto, plan, bypass
     #[arg(long)]
     pub mode: Option<String>,
 

@@ -221,11 +221,13 @@ All paths are resolved against the project root. Paths outside it always need pe
 |---|---|---|---|---|
 | **default** | auto | ask | ask | ask |
 | **accept-edits** | auto | auto | ask | ask |
+| **auto** | auto | auto | checked | checked |
 | **plan** | auto | blocked | blocked | ask |
 | **bypass** | auto | auto | auto | auto |
 
 - Plan mode tells the model to investigate and propose a plan only. Leaving plan mode is the user's choice.
-- Bypass needs an explicit confirmation when turned on and shows a red status bar.
+- Auto mode (`pigeon-core/src/auto.rs`): a call that would ask goes to a separate, tool-less request to the session's model first. The check sees the call and the user's own messages, never tool output or the agent's text, and answers allow or ask. Only a clear allow runs; anything else (unclear, cut off, failed, over 45 s, over 12,000 characters) asks the user and shows the reason, or is denied in headless mode. A fixed list (`sudo`, `git push`, recursive deletes, …), protected files (`.git`, `.pigeon`, …) and paths outside the project skip the check and ask. Deny rules and hooks come first. Its tokens count towards usage and budgets. It isn't containment; that's the sandbox's job.
+- Bypass needs an explicit confirmation when turned on and shows a red warning in the footer.
 
 ### 7.2 Prompt choices
 
@@ -313,41 +315,48 @@ Built with ratatui and crossterm. Screens and states are shown in the mockups.
 ### 10.1 Layout
 
 ```
-┌ header: pigeon · project · branch ─────────────────────────── model ┐
-│ ╭ Chat ─────────────────────────╮ ╭ Viewer ─────────────────────────╮ │
-│ │ messages, tool calls,         │ │ tabs: File · Diff · Output ·    │ │
-│ │ permission prompts            │ │       Context · Events          │ │
-│ │                               │ │ follows what the agent reads,   │ │
-│ ├ Prompt ───────────────────────┤ │ edits or runs                   │ │
-│ │ 1 │ multi-line editor         │ │                                 │ │
-│ ╰───────────────────────────────╯ ╰─────────────────────────────────╯ │
-└ status bar: mode · context · cost · key hints ────────────────────────┘
+◆ Pigeon v0.1.0                                  logo, model, folder · branch
+  Qwen Plus · session 0192f3ab
+  ~/work/shop · main
+
+❯ fix the cart total                             message
+
+● Edit(src/cart.rs)                              step, colored by its state
+  ⎿  Added 3 lines, removed 1 line               its result, diff or output
+
+✻ Run the tests… (34s · esc to interrupt)        progress and open tasks
+  ■ Run the tests
+──────────────────────────────────────────
+❯ prompt                                         grows up to 12 lines
+──────────────────────────────────────────
+? for shortcuts            model · context       footer
 ```
 
-- **Left column:** chat on top, prompt editor below. The editor grows with its content up to 12 lines, then scrolls.
-- **Right column (viewer):** shows the file, diff or command output for the most recent tool call. It **follows the agent** by default; pressing `f` pins the current view. Tabs:
+- **Footer:** the mode (when it isn't Ask first) and anything that needs attention (computer use, errors, background commands, debugger, MCP) on the left; model and context on the right. Short messages take the right side.
+- **Viewer:** closed at the start. `Ctrl+O` opens the last step in it, `Ctrl+\` shows or hides it, and `/context`, `/events`, `/tasks` and `/debug` open their tab. It **follows the agent** by default; pressing `f` pins the current view. Tabs:
   - **File:** syntax-highlighted file the agent read, scrolled to the lines it read.
   - **Diff:** the pending or last applied edit, unified or side by side (`d` toggles).
   - **Output:** live stdout/stderr of the running or last shell command.
+  - **Plan, Processes, Problems, Debug:** the task list, background commands, language-server diagnostics and the debug session.
   - **Context:** what the next request will contain (same as `/context`).
   - **Events:** raw AgentEvent stream (the debug panel).
-- **Split:** default 55 / 45. `Ctrl+←` / `Ctrl+→` resize. Below 100 columns the viewer is hidden and `Ctrl+\` toggles it as a full-width overlay.
-- **Focus:** `Alt+1` chat, `Alt+2` viewer, `Alt+3` editor. The editor has focus by default. The focused panel has an accent border.
-- **Chat details:** line breaks from the model are kept as written; markdown rendering (`pulldown-cmark`), code highlighting (`syntect`), streaming text, one line per tool call with state (running, done, error, denied); selecting a tool call opens it in the viewer.
-- **Permission prompts:** shown inline in the chat; the viewer switches to the diff or command being approved.
-- **Overlays:** model picker, slash command palette, session picker, theme picker; drawn centered over a dimmed layout.
+- **Split:** default 55 / 45. `Ctrl+←` / `Ctrl+→` resize. Below 100 columns the viewer covers the chat.
+- **Focus:** `Alt+1` chat, `Alt+2` viewer, `Alt+3` editor. The editor has focus by default. The footer lists the focused part's keys.
+- **Chat details:** line breaks from the model are kept as written; markdown rendering (`pulldown-cmark`), code highlighting (`syntect`), streaming text. A step shows up to 3 lines of output or 12 of a diff; a sub agent shows its latest 3 steps while it works, and all of them when selected.
+- **Permission prompts:** shown inline in the chat with the whole diff or command; `d` opens the details in the viewer.
+- **Pickers:** model, mode, theme, session and plan open as a sheet at the bottom, over the prompt. The `/` and `@` menus are plain lists under the prompt.
 
 ### 10.2 Prompt editor
 
 A real multi-line text editor (built on `ratatui-textarea`, the maintained successor of `tui-textarea`), standard keys, no vim mode.
 
-- Line numbers, soft wrap, cursor movement by character, word (`Alt+←/→`), line and page.
+- Soft wrap, cursor movement by character, word (`Alt+←/→`), line and page.
 - Selection with `Shift` + arrows; `Ctrl+A` selects all; cut, copy and paste with `Ctrl+X`, `Ctrl+C` (when text is selected), `Ctrl+V`.
 - Undo and redo: `Ctrl+Z`, `Ctrl+Y` (or `Ctrl+Shift+Z`).
 - `Home` / `End` line start and end; `Ctrl+Backspace` deletes a word; `Ctrl+K` deletes to end of line.
 - **Enter** sends. **Shift+Enter** inserts a new line where the terminal reports it (kitty keyboard protocol, Windows Terminal, WezTerm, iTerm2); **Alt+Enter** and **Ctrl+J** always work.
 - Bracketed paste: a paste longer than 10 lines becomes a chip (`[pasted 214 lines #1]`); `Ctrl+E` expands chips in place; the full text is always sent.
-- `@` opens fuzzy file completion; the highlighted file previews in the viewer. Chosen files are attached as references.
+- `@` opens fuzzy file completion; the highlighted file previews in the viewer when it is open. Chosen files are attached as references.
 - `/` at the start of the prompt opens the command palette.
 - `↑` on the first line and `↓` on the last line browse prompt history (per project).
 - A draft is kept when switching sessions or quitting by accident.
@@ -373,6 +382,8 @@ A real multi-line text editor (built on `ratatui-textarea`, the maintained succe
 | @ | File completion |
 | Alt+1 / Alt+2 / Alt+3 | Focus chat / viewer / editor |
 | Ctrl+← / Ctrl+→ | Resize the split (when chat or viewer is focused) |
+| ? | Keys and commands (in an empty prompt) |
+| Ctrl+O | Open the last step in the viewer |
 | Ctrl+\ | Show or hide the viewer |
 | f | Viewer: follow the agent or pin the current view |
 | d | Viewer: unified or side-by-side diff |

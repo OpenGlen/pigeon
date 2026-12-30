@@ -7147,6 +7147,7 @@ dependencies = [
  "pigeon-mcp",
  "pigeon-protocol",
  "pigeon-providers",
+ "pigeon-tools",
  "pulldown-cmark",
  "ratatui",
  "ratatui-textarea",

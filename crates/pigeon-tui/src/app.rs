@@ -193,6 +193,10 @@ pub enum Overlay {
     Modes {
         sel: usize,
     },
+    Skills {
+        filter: String,
+        sel: usize,
+    },
     BypassConfirm {
         sel: usize,
     },
@@ -225,6 +229,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/mode", "change permission mode"),
     ("/plan", "the plan waiting for approval"),
     ("/tickets", "this project's tickets"),
+    (
+        "/skills",
+        "skills for this project: start one, switch them on or off",
+    ),
     ("/theme", "change theme"),
     ("/resume", "open a previous session"),
     (
@@ -275,7 +283,6 @@ pub struct App {
     pub runtime: Arc<Runtime>,
     pub dirs: Dirs,
     pub cwd: PathBuf,
-    pub project: String,
     pub branch: Option<String>,
     pub themes: Vec<Theme>,
     pub theme_id: String,
@@ -465,10 +472,6 @@ impl App {
             .map(session::load_todos)
             .unwrap_or_default();
         let items = items_from_history(&agent.messages);
-        let project = cwd
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| cwd.display().to_string());
         let branch = std::fs::read_to_string(cwd.join(".git/HEAD"))
             .ok()
             .and_then(|h| h.trim().strip_prefix("ref: refs/heads/").map(String::from));
@@ -479,7 +482,6 @@ impl App {
             runtime,
             dirs,
             cwd: cwd.clone(),
-            project,
             branch,
             themes,
             theme_id,
@@ -520,7 +522,7 @@ impl App {
             toast: None,
             quit_armed: None,
             should_quit: false,
-            show_viewer: true,
+            show_viewer: false,
             narrow_viewer: false,
             last_wide: true,
             chat_rect: Default::default(),
@@ -1116,7 +1118,7 @@ impl App {
             } => self.on_sub_agent(&call_id, &agent, *event),
             AgentEvent::Diagnostics(items) => self.problems = items,
             AgentEvent::Debug(d) => {
-                // Show the Debug tab when a session starts.
+                // The viewer turns to the Debug tab when a session starts.
                 if self
                     .debug
                     .as_ref()
@@ -1126,7 +1128,6 @@ impl App {
                 {
                     self.viewer.tab = Tab::Debug;
                     self.viewer.scroll = 0;
-                    self.show_viewer = true;
                 }
                 self.debug = Some(d);
             }
@@ -1135,7 +1136,7 @@ impl App {
                 None => self.processes.push(p),
             },
             AgentEvent::Todos(t) => {
-                // Show the Plan tab when a list first appears.
+                // The viewer turns to the Plan tab when a list first appears.
                 if self.todos.is_empty() && !t.is_empty() && self.viewer.follow {
                     self.viewer.tab = Tab::Plan;
                     self.viewer.scroll = 0;
@@ -1494,15 +1495,18 @@ impl App {
                 Ok(Mode::Bypass) => self.overlay = Some(Overlay::BypassConfirm { sel: 0 }),
                 Ok(m) => self.set_mode(m),
                 Err(_) => {
-                    let sel = match self.mode() {
-                        Mode::Default => 0,
-                        Mode::AcceptEdits => 1,
-                        Mode::Plan => 2,
-                        Mode::Bypass => 3,
-                    };
+                    let now = self.mode();
+                    let sel = Mode::ALL.iter().position(|m| *m == now).unwrap_or(0);
                     self.overlay = Some(Overlay::Modes { sel });
                 }
             },
+            "/skills" => {
+                self.reload_skills();
+                self.overlay = Some(Overlay::Skills {
+                    filter: arg.to_string(),
+                    sel: 0,
+                });
+            }
             "/theme" => {
                 let sel = self
                     .themes
@@ -1550,7 +1554,7 @@ impl App {
             "/debug" => self.debug_command(arg),
             "/context" => {
                 self.viewer.tab = Tab::Context;
-                self.show_viewer = true;
+                self.open_viewer();
                 if let Ok(a) = self.agent.try_lock() {
                     self.viewer.context = Some(a.context_breakdown());
                 }
@@ -1576,12 +1580,49 @@ impl App {
             },
             "/events" => {
                 self.viewer.tab = Tab::Events;
-                self.show_viewer = true;
+                self.open_viewer();
             }
             "/help" => self.overlay = Some(Overlay::Help),
             "/exit" | "/quit" => self.should_quit = true,
             _ => self.toast(format!("Unknown command {name}. Type / to see the list.")),
         }
+    }
+
+    /// Look for skills again, with the settings as they are now.
+    fn reload_skills(&mut self) {
+        let disabled = match pigeon_config::load(&self.dirs, &self.cwd) {
+            Ok(l) => l.config.skills.disabled,
+            Err(_) => self.runtime.cfg.skills.disabled.clone(),
+        };
+        self.skills = pigeon_config::skills::discover(&self.dirs, &self.cwd, &disabled);
+    }
+
+    /// The skills the picker shows for `filter`.
+    pub fn skill_rows(&self, filter: &str) -> Vec<&pigeon_core::skills::SkillEntry> {
+        let f = filter.trim().to_lowercase();
+        self.skills
+            .iter()
+            .filter(|s| {
+                s.name.to_lowercase().contains(&f) || s.description.to_lowercase().contains(&f)
+            })
+            .collect()
+    }
+
+    fn switch_skill(&mut self, name: &str, on: bool) {
+        if let Err(e) = pigeon_config::skills::set_enabled(&self.dirs, name, on) {
+            self.toast(format!("Can't change {name}: {e:#}"));
+            return;
+        }
+        self.reload_skills();
+        let now = self.skills.iter().any(|s| s.name == name && s.enabled);
+        self.toast(if now != on {
+            format!("{name} stays off: this project's settings switch it off.")
+        } else {
+            format!(
+                "{name} is {}. The agent sees the change in new sessions.",
+                if on { "on" } else { "off" }
+            )
+        });
     }
 
     /// Save a `#` note: 0 project memory, 1 global memory, 2 the project's PIGEON.md.
@@ -1913,6 +1954,14 @@ impl App {
                 // A wide character fills two cells; skip the filler.
                 skip = crate::render::width(cell).saturating_sub(1);
             }
+            // The chat's marks aren't part of the text.
+            if sel.pane == Pane::Chat {
+                for mark in ["● ", "❯ "] {
+                    if let Some(rest) = line.strip_prefix(mark) {
+                        line = format!("  {rest}");
+                    }
+                }
+            }
             lines.push(line.trim_end().to_string());
         }
         while lines.last().is_some_and(|l| l.is_empty()) {
@@ -2099,7 +2148,7 @@ impl App {
             }
             KeyCode::F(12) => {
                 self.viewer.tab = Tab::Events;
-                self.show_viewer = true;
+                self.open_viewer();
                 return;
             }
             KeyCode::Char('o') if ctrl => {
@@ -2115,8 +2164,7 @@ impl App {
             }
             KeyCode::Char('2') if alt => {
                 self.focus = Focus::Viewer;
-                self.show_viewer = true;
-                self.narrow_viewer = true;
+                self.open_viewer();
                 return;
             }
             KeyCode::Char('3') if alt => {
@@ -2149,12 +2197,40 @@ impl App {
         }
     }
 
-    fn toggle_viewer(&mut self) {
+    pub fn viewer_open(&self) -> bool {
         if self.last_wide {
-            self.show_viewer = !self.show_viewer;
+            self.show_viewer
         } else {
-            self.narrow_viewer = !self.narrow_viewer;
+            self.narrow_viewer
         }
+    }
+
+    /// Show the viewer: beside the chat, or over it on narrow screens.
+    fn open_viewer(&mut self) {
+        if self.last_wide {
+            self.show_viewer = true;
+        } else {
+            self.narrow_viewer = true;
+        }
+    }
+
+    fn toggle_viewer(&mut self) {
+        if !self.viewer_open() {
+            self.open_viewer();
+            return;
+        }
+        self.show_viewer = false;
+        self.narrow_viewer = false;
+        if self.focus == Focus::Viewer {
+            self.focus = Focus::Editor;
+        }
+    }
+
+    /// Select a step; the viewer shows it if it is open.
+    fn select_tool(&mut self, idx: usize) {
+        let open = (self.show_viewer, self.narrow_viewer);
+        self.open_tool(idx);
+        (self.show_viewer, self.narrow_viewer) = open;
     }
 
     fn open_tool(&mut self, idx: usize) {
@@ -2167,7 +2243,7 @@ impl App {
             );
             self.selected_tool = Some(idx);
             self.viewer.follow = false;
-            self.show_viewer = true;
+            self.open_viewer();
             self.show_preview(&id, &name, &out, prev.as_ref(), true);
         }
     }
@@ -2190,14 +2266,14 @@ impl App {
                     Some(s) => tools.iter().rev().find(|&&i| i < s).copied().or(Some(s)),
                 };
                 if let Some(n) = next {
-                    self.open_tool(n);
+                    self.select_tool(n);
                 }
             }
             KeyCode::Down => {
                 if let Some(s) = self.selected_tool
                     && let Some(n) = tools.iter().find(|&&i| i > s).copied()
                 {
-                    self.open_tool(n);
+                    self.select_tool(n);
                 }
             }
             KeyCode::Home => self.chat_scroll = usize::MAX / 2,
@@ -2315,6 +2391,13 @@ impl App {
         match k.code {
             KeyCode::Enter if shift || alt => self.editor.insert_newline(),
             KeyCode::Enter => self.submit(),
+            KeyCode::Char('?')
+                if self.editor.text().is_empty()
+                    && self.ask.is_none()
+                    && self.question.is_none() =>
+            {
+                self.overlay = Some(Overlay::Help);
+            }
             _ => {
                 if let EditorAction::Unhandled = self.editor.handle_key(k) {
                     match k.code {
@@ -2406,6 +2489,8 @@ impl App {
                     .filter(|s| s.enabled && format!("/{}", s.name).starts_with(tok.as_str()))
                     .map(|s| (format!("/{}", s.name), format!("skill · {}", s.description))),
             );
+            // A command typed in full comes first: `/mode` before `/model`.
+            items.sort_by_key(|(c, _)| *c != tok);
             if items.is_empty() {
                 self.popup = None;
             } else {
@@ -2669,7 +2754,7 @@ impl App {
             return;
         }
         self.viewer.tab = Tab::Debug;
-        self.show_viewer = true;
+        self.open_viewer();
         if self.debug.is_none() {
             self.toast("No debug session.");
         }
@@ -2691,7 +2776,7 @@ impl App {
             return;
         }
         self.viewer.tab = Tab::Processes;
-        self.show_viewer = true;
+        self.open_viewer();
         if self.processes.is_empty() {
             self.toast("No background commands.");
         }
@@ -2933,8 +3018,26 @@ impl App {
                 st.ask.reply(PermissionReply::Deny { note: None });
                 return true;
             }
+            // Show or hide the viewer.
+            KeyCode::Char('\\') | KeyCode::Char('4')
+                if k.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
+                return false;
+            }
+            // The first press opens the viewer; then it switches the diff's
+            // layout, or closes the viewer where it covers the prompt.
             KeyCode::Char('d') => {
-                self.viewer.side_by_side = !self.viewer.side_by_side;
+                let open = if self.last_wide {
+                    self.show_viewer
+                } else {
+                    self.narrow_viewer
+                };
+                if !open || !self.last_wide {
+                    self.toggle_viewer();
+                    return true;
+                } else {
+                    self.viewer.side_by_side = !self.viewer.side_by_side;
+                }
                 None
             }
             KeyCode::PageUp | KeyCode::PageDown => return false,
@@ -3018,7 +3121,7 @@ impl App {
             }
             Overlay::Modes { sel } => match k.code {
                 KeyCode::Up => *sel = sel.saturating_sub(1),
-                KeyCode::Down => *sel = (*sel + 1).min(3),
+                KeyCode::Down => *sel = (*sel + 1).min(Mode::ALL.len() - 1),
                 KeyCode::Enter => {
                     let m = Mode::ALL[*sel];
                     if m == Mode::Bypass {
@@ -3031,6 +3134,50 @@ impl App {
                 KeyCode::Esc => self.overlay = None,
                 _ => {}
             },
+            Overlay::Skills { filter, sel } => {
+                let (f, i) = (filter.clone(), *sel);
+                match k.code {
+                    KeyCode::Up => *sel = sel.saturating_sub(1),
+                    KeyCode::Down => {
+                        let n = self.skill_rows(&f).len();
+                        if let Some(Overlay::Skills { sel, .. }) = &mut self.overlay {
+                            *sel = (i + 1).min(n.saturating_sub(1));
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        filter.pop();
+                        *sel = 0;
+                    }
+                    KeyCode::Esc => self.overlay = None,
+                    KeyCode::Enter | KeyCode::Char(' ') => {
+                        let Some((name, on)) = self
+                            .skill_rows(&f)
+                            .get(i)
+                            .map(|s| (s.name.clone(), s.enabled))
+                        else {
+                            return;
+                        };
+                        if k.code == KeyCode::Char(' ') {
+                            self.switch_skill(&name, !on);
+                        } else if on {
+                            self.overlay = None;
+                            self.focus = Focus::Editor;
+                            self.editor.set_text(&format!("/{name} "));
+                        } else {
+                            self.toast(format!("{name} is off. Space switches it on."));
+                        }
+                    }
+                    KeyCode::Char(c)
+                        if !k
+                            .modifiers
+                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                    {
+                        filter.push(c);
+                        *sel = 0;
+                    }
+                    _ => {}
+                }
+            }
             Overlay::Remember { text, sel } => match k.code {
                 KeyCode::Up => *sel = sel.saturating_sub(1),
                 KeyCode::Down => *sel = (*sel + 1).min(2),
@@ -3091,7 +3238,7 @@ impl App {
                             ));
                             self.viewer.tab = Tab::Output;
                             self.viewer.follow = false;
-                            self.show_viewer = true;
+                            self.open_viewer();
                         }
                         Err(e) => self.notice(Level::Error, format!("{e:#}")),
                     }
